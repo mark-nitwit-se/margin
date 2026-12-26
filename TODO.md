@@ -43,8 +43,9 @@ BookOrbit is the model for how the project is packaged and run, as well as for t
 
 ### Reading
 
-- [ ] **PDF text view.** Reflow a PDF into ordinary text, so that the typography settings apply. Also a snapshot tool for figures, and a download with annotations.
-- [ ] **Text to speech.** Open question: Reader uses AI voices, which is out of scope. The system voices of each platform are an option.
+- [ ] **PDF text view.** Reflow a PDF into ordinary text, so that the typography settings apply. Also a snapshot tool for figures, and a download with annotations. Listening could work with it too: the text layer of a PDF has no reliable order, so today only articles can be read aloud.
+- [ ] **Listen with media keys and on the lock screen.** The Media Session API needs an audio element, and the speech of the browser has none.
+- [ ] **The language of a page.** The server does not keep the `lang` of a saved page, only that of parts of the text. So the reader guesses the language for the voice (`language.ts`: 12 languages and some alphabets). A short text, or one in another language, gets the voice of the device.
 
 ### Highlights and notes
 
@@ -74,6 +75,16 @@ Small things: bugs, gaps and polish. Most are a few lines to a few hours.
 
 - [ ] A large import holds the counter of its user until it is stored, and the other changes of that user wait for it. Store it in parts if somebody notices.
 - [ ] The time of the last fetch of a feed is old in a local copy: it does not count as a change, or every poll would wake every client.
+
+### To check by hand with a real voice
+
+No agent has heard a voice: the browser of an agent has voices, but no sound. All of "Listen" was tested with a simulated one. In this order:
+
+1. [ ] In the console of Safari, `speechSynthesis.getVoices().filter(v => v.default).length`. More than 1 means that Safari calls several voices the default, as `voiceFor` expects.
+2. [ ] Listen to a long article (`P`) in Chrome, Safari, Firefox, Margin.app and on an iPhone. It starts at once, in a voice of the right language, and nothing is cut off or said twice. Try the speeds 0.75, 2 and 3, another voice, "Pages" (a page turns at the right word), and a scroll with a push while it speaks. The voice stops when the window closes.
+3. [ ] Pause for 60 seconds and go on.
+4. [ ] In Chrome, allow the online voices, and listen to a long sentence with a Google voice at 0.75. It must not fall silent after 15 seconds. Without a connection, the message about the voice shows.
+5. [ ] Lock the phone while it speaks, and come back. Then put a tab in the background for 10 minutes.
 
 ### To check by hand in Margin.app
 
@@ -208,7 +219,7 @@ The phone layout was only seen in a browser pane of 375 and 320 px that emulates
 
 - [ ] In the paged layouts, a selection cannot go over the end of a page, so a highlight cannot either. Make it in the scroll layout, or make two. Accepted for now.
 - [ ] In the paged layouts, a double click on a word in the outer 15 % of the text selects nothing. It turns one page, or two if its clicks are more than a quarter of a second apart. A wait for the second click would make each turn slow.
-- [ ] Beside the panel, in a window of 900 to 1050 px, the bar has no room for the print button. `Cmd/Ctrl+P` and the palette work there.
+- [ ] Beside the panel, in a window of 900 to 1050 px, the bar has no room for the buttons "Listen" and "Print" (up to 1100 px for "Print"), and at 900 px the others are narrower than they should be. The key of "Listen" works. `Cmd/Ctrl+P` and the palette work there.
 - [ ] Links to a place inside an article do nothing in any layout: the sanitizer takes the ids out. The direction of right-to-left text (`dir`) goes too.
 - [ ] A server that hangs in place of being off makes a start without a connection take about 3.4 seconds. In an open app, a list waits for it for up to 19 seconds before the copy shows it: a shorter wait would call a slow server offline. A window in which nobody does anything sees up to 45 seconds late that the server is gone, if the connection ends without a word (the heartbeat of `GET /api/events` is missed for 40 seconds).
 - [ ] Check in the window of the desktop app that a change on another device shows within a second (`GET /api/events`). By its source, `tauri-plugin-http` gives a body as it comes. If it did not, the app would ask every 30 seconds as before.

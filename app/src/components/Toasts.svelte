@@ -70,6 +70,10 @@
   :global(body:has(.pager)) .toasts {
     bottom: calc(60px + env(safe-area-inset-bottom, 0px));
   }
+  /* Above the bar of the voice, whatever else is there. */
+  :global(body:has(.listen-place)) .toasts {
+    margin-bottom: 52px;
+  }
   /* Above the button "Highlight" of a finger selection. */
   :global(body:has(.touch-highlight)) .toasts {
     bottom: calc(68px + env(safe-area-inset-bottom, 0px));

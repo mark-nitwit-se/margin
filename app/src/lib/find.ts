@@ -129,10 +129,10 @@ export function foldQuery(query: string): string {
 }
 
 /** The text nodes of a text, with their places in it. */
-type Piece = { node: Text; start: number };
+export type Piece = { node: Text; start: number };
 
 /** The range of a match. Null if its nodes are not there. */
-function rangeOf(pieces: Piece[], { start, end }: Match): Range | null {
+export function rangeOf(pieces: Piece[], { start, end }: Match): Range | null {
   // The first piece that ends after the start, and the last one that starts before the end.
   const first = pieces[firstIndex(pieces.length, (i) => pieces[i].start + pieces[i].node.data.length > start)];
   const last = pieces[firstIndex(pieces.length, (i) => pieces[i].start >= end) - 1];
@@ -144,7 +144,7 @@ function rangeOf(pieces: Piece[], { start, end }: Match): Range | null {
 }
 
 /** The first number below `count` for which this is true, or `count`. It must stay true after that. */
-function firstIndex(count: number, isTrue: (i: number) => boolean): number {
+export function firstIndex(count: number, isTrue: (i: number) => boolean): number {
   let low = 0;
   let high = count;
   while (low < high) {
@@ -158,7 +158,7 @@ function firstIndex(count: number, isTrue: (i: number) => boolean): number {
 // ---------------------------------------------------------------- marks
 
 /** Null in a browser without the API. */
-const registry = () => (typeof Highlight === 'undefined' ? null : (CSS.highlights ?? null));
+export const registry = () => (typeof Highlight === 'undefined' ? null : (CSS.highlights ?? null));
 
 /** Marks all matches, in place of those from before. */
 function markAll(ranges: Range[]) {

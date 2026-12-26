@@ -4,11 +4,13 @@ import { copy } from './copy';
 import { NeedsServer } from './filter';
 import { hideSection, homeSections, moveSection, putViewLast, readLayout, type HomeSection } from './home';
 import { readLayoutSetting } from './pages';
+import { player } from './player.svelte';
 import { findAction, mainKeySign, readShortcuts, resolveKeys, type ActionId, type Scope } from './shortcuts';
 import type { AccountLink, Counts, Digest, Doc, Feed, FeedFolder, HomeLayout, ImportRecord, Layout, LibraryMode, Location, Metadata, SavedView, Settings, Shortcuts, SignedIn, Tag, User, View } from './types';
 import { count } from './drafts';
 import { localName } from './local';
 import { StuckError } from './order';
+import { readRate } from './speech';
 import { Reloads } from './reload';
 import { sync } from './sync.svelte';
 import type { Changed } from './syncrules';
@@ -56,6 +58,8 @@ const DEFAULT_SETTINGS: Settings = {
   width: 680,
   layout: 'scroll',
   autoHighlight: true,
+  speechRate: 1,
+  onlineVoices: false,
   afterMove: 'next',
   openFolders: [],
   home: { order: [], hidden: [] },
@@ -160,6 +164,10 @@ export interface OpenReader {
   readonly canPrint: 'article' | 'file' | null;
   /** `plain`: without highlights and notes. */
   print(plain?: boolean): void;
+  /** There is an article to read aloud. `player` says if the device can do it. */
+  readonly canListen: boolean;
+  /** Starts, pauses or goes on. */
+  listen(): void;
   /** Something of the library changed on another device, and the local copy has it now. */
   synced(changed: Changed): void;
   /** The connection is there again. */
@@ -543,9 +551,11 @@ class AppState {
   }
 
   private takeSettings(settings: Partial<Settings>) {
-    this.settings = { ...DEFAULT_SETTINGS, ...settings, theme: readTheme(settings.theme), home: readLayout(settings.home), layout: readLayoutSetting(settings.layout), shortcuts: readShortcuts(settings.shortcuts) };
+    this.settings = { ...DEFAULT_SETTINGS, ...settings, theme: readTheme(settings.theme), home: readLayout(settings.home), layout: readLayoutSetting(settings.layout), speechRate: readRate(settings.speechRate), onlineVoices: settings.onlineVoices === true, shortcuts: readShortcuts(settings.shortcuts) };
     this.savedHome = this.settings.home;
     applyTheme(this.settings.theme);
+    if (this.rateHere === null) player.setRate(this.settings.speechRate);
+    player.setOnline(this.settings.onlineVoices);
   }
 
   /** The connection is there again: the server answers in place of the copy. */
@@ -576,6 +586,7 @@ class AppState {
       this.user = user;
       this.takeSettings(settings);
       if (held && Object.keys(held).length) this.updateSettings(held, 0);
+      if (this.rateHere !== null) this.setSpeechRate(this.rateHere);
     } catch {
       setTimeout(() => epoch === this.epoch && this.held && !connection.away && this.refreshAccount(), 5000);
     }
@@ -706,6 +717,8 @@ class AppState {
   private reset(keepCopy = false): boolean {
     let deleted = false;
     closePdfPrint();
+    player.drop();
+    this.rateHere = null;
     sync.stop();
     dropChanges();
     connection.stop();
@@ -1550,6 +1563,21 @@ class AppState {
     }
     clearTimeout(this.settingsTimer);
     this.settingsTimer = setTimeout(() => this.saveSettings(), wait);
+  }
+
+  /** The speed that the user chose without a connection. Reading aloud works there too, so it counts at once and is saved later. */
+  private rateHere: number | null = null;
+
+  setSpeechRate(rate: number) {
+    player.setRate(rate);
+    this.rateHere = connection.offline ? rate : null;
+    if (this.rateHere === null) this.updateSettings({ speechRate: rate });
+  }
+
+  setOnlineVoices(on: boolean) {
+    this.updateSettings({ onlineVoices: on });
+    // Offline, nothing changed.
+    player.setOnline(this.settings.onlineVoices);
   }
 
   /** Sends one save at a time, so that the last one wins on the server. */

@@ -92,15 +92,15 @@ export function boxOf(el: HTMLElement | undefined, view: HTMLElement): Box | nul
 
 /**
  * The same in a paged layout: positions in the flow (`pages.ts`). `view` shows the columns, and an element can go on in the next ones.
- * What is in a table takes the column of the table, because a wide one scrolls on its own.
+ * Also of a range. What is in a table takes the column of the table, because a wide one scrolls on its own.
  */
-export function flowBoxes(elements: HTMLElement[], view: HTMLElement, sheet: Sheet): (Box | null)[] {
+export function flowBoxes(elements: (HTMLElement | Range)[], view: HTMLElement, sheet: Sheet): (Box | null)[] {
   const { left, top } = view.getBoundingClientRect();
   const start = left - view.scrollLeft;
   return elements.map((el) => {
     const parts = [...el.getClientRects()].filter((r) => r.height > 0);
     if (!parts.length) return null;
-    const table = el.closest('table');
+    const table = el instanceof Range ? null : el.closest('table');
     const across = (r: DOMRect) => {
       const at = table && table !== el ? table.getBoundingClientRect() : r;
       return at.left + Math.min(at.width, sheet.width) / 2 - start;

@@ -9,8 +9,11 @@
   import { adoptCopies, prepareArticle, StoredImages } from '../lib/images';
   import { narrow, phone, shortBar, tightBar } from '../lib/layout.svelte';
   import type { PageAnchor } from '../lib/pdftext';
-  import { clickEdge, edgeAt, fits, LAYOUTS, linesOf, nextLayout, pageAt, pageAtMiddle, pageCount, pageTops, perPage, pressEdge, reachesLast, sheetOf, swipeOf, TWO_COLUMNS, unread, wheelPixels, wheelTurn, type Clicks, type Lines, type Sheet, type Wheel } from '../lib/pages';
-  import { atTheEnd, FAR, farOf, isSummary, placeAfterAnswer, placeOf, readPage, readUpTo, renew, SAME_PLACE, screenOf, STAY, topOf, visit, type Gap, type Visits } from '../lib/place';
+  import { player } from '../lib/player.svelte';
+  import { followTop, offsetOf, sentenceAt, startsAtPicked, type Utterance } from '../lib/speech';
+  import { firstSentence, markSpoken, readAloud, spokenRange, type Spoken } from '../lib/spoken';
+  import { between, clickEdge, edgeAt, fits, LAYOUTS, linesOf, nextLayout, pageAt, pageAtMiddle, pageCount, pageTops, perPage, pressEdge, reachesLast, sheetOf, swipeOf, TWO_COLUMNS, unread, wheelPixels, wheelTurn, type Clicks, type Lines, type Sheet, type Wheel } from '../lib/pages';
+  import { atTheEnd, FAR, farOf, heardPlace, isSummary, spokenPlace, placeAfterAnswer, placeOf, readPage, readUpTo, renew, runFrom, SAME_PLACE, screenOf, STAY, topOf, visit, type Gap, type Run, type Visits } from '../lib/place';
   import { applyTags, newId, tagChange } from '../lib/queue';
   import { isFindKey, isPrintKey } from '../lib/shortcuts';
   import { app, LOCATION_LABEL, withTimeout, type OpenReader } from '../lib/state.svelte';
@@ -19,11 +22,12 @@
   import type { Doc, Highlight, Layout, Location } from '../lib/types';
   import { closePdfPrint, printBegins, copyText, isTyping, MAC, openExternal, PRINT_KEY, printPage, printPdf, publishedInWords, readingTime, relativeDate, saveFile } from '../lib/util';
   import {
-    Archive, ArrowDown, ArrowDownToLine, ArrowLeft, ArrowUp, ALargeSmall, ChevronLeft, ChevronRight, Clock, Copy, Download, Ellipsis, ExternalLink, Highlighter, Inbox, Info, LoaderCircle, Minus, NotebookPen, Pencil, Plus, Printer, RotateCw, Search, Star, Tag, Trash2,
+    Archive, ArrowDown, ArrowDownToLine, ArrowLeft, ArrowUp, ALargeSmall, ChevronLeft, ChevronRight, Clock, Copy, Download, Ellipsis, ExternalLink, Headphones, Highlighter, Inbox, Info, LoaderCircle, Minus, NotebookPen, Pencil, Plus, Printer, RotateCw, Search, Star, Tag, Trash2,
     TriangleAlert, Heart, Undo2, X, ZoomIn, ZoomOut,
   } from '@lucide/svelte';
   import FindBar from './FindBar.svelte';
   import HighlightTags from './HighlightTags.svelte';
+  import ListenBar from './ListenBar.svelte';
   import NoteField from './NoteField.svelte';
   import TagEditor from './TagEditor.svelte';
   import ThemeChoice from './ThemeChoice.svelte';
@@ -151,6 +155,10 @@
         return canPrint;
       },
       print,
+      get canListen() {
+        return isArticle;
+      },
+      listen: pressListen,
       synced,
       back,
       noteSent,
@@ -159,6 +167,9 @@
     localCopy.reading = id;
     load();
     return () => {
+      // It saves the place of the voice.
+      stopListening();
+      markSpoken(null);
       closed = true;
       if (app.reader === handle) app.reader = null;
       if (localCopy.reading === id) localCopy.reading = null;
@@ -228,7 +239,7 @@
           // The height is that of the new text only when it is on the page.
           await tick();
           if (closed) return;
-          if (!moved) restorePlace();
+          if (!moved) restorePlace(true);
         }
       }
       if (!compared) {
@@ -414,6 +425,7 @@
     const list = highlights;
     if (!articleEl || html === undefined) return;
     if (html !== painted) {
+      untrack(dropListening);
       anchor = null;
       remade = null;
       stale = true;
@@ -429,20 +441,22 @@
     anchors = anchorsIn(articleEl);
     // The marks of the find were on the old nodes.
     untrack(() => findOpen && finder?.refresh());
+    untrack(readAgain);
     if (remade) untrack(() => keepPlace(false));
     // The same text on the same pages. Images that come once more can move it for a moment.
     else if (sheet && !stale && scrollEl) scrollEl.scrollLeft = page * sheet.view;
     painted = html;
     if (!restored) {
       restored = true;
-      tick().then(restorePlace);
+      tick().then(() => restorePlace());
     }
   });
 
-  function restorePlace() {
+  /** `again`: the text is somewhere already. Then the top is a place to go to, too. */
+  function restorePlace(again = false) {
     const waiting = gaps();
     if (paged) keepPlace(true);
-    if (progress > 0.01) scrollToPlace(progress, paged ? gaps() : waiting);
+    if (progress > 0.01 || again) scrollToPlace(progress, paged ? gaps() : waiting);
     holdPlace(paged ? gaps() : waiting);
     openedAt = performance.now();
     measureFar();
@@ -676,6 +690,8 @@
     renewPlace();
     measureFar();
     watchEnd();
+    // The sentence can be on another page now.
+    if (listening && following) follow();
   }
 
   /** The place that the user turned to is another number on the new pages. */
@@ -723,11 +739,14 @@
     openedAt = null;
     moved = byHand = true;
     looking = false;
+    if (player.state !== 'playing') spoken = false;
+    followedAt = -Infinity;
     if (to !== page) {
       popover = null;
       lastMade = null;
     }
     showPage(to);
+    lookForVoice();
     holdPlace(gaps());
     takePlace(gaps());
   }
@@ -741,6 +760,7 @@
   /** Code goes to a page, for a match or a highlight. Call `jumping` first. */
   function landOn(to: number) {
     showPage(to);
+    lookForVoice();
     holdPlace(gaps());
     takePlace(gaps());
   }
@@ -762,8 +782,8 @@
     turnTo: landOn,
   };
 
-  /** The parts of an element that are on the screen. */
-  function partsInView(el: Element): DOMRect[] {
+  /** The parts of an element or a range that are on the screen. */
+  function partsInView(el: Element | Range): DOMRect[] {
     const view = scrollEl!.getBoundingClientRect();
     return [...el.getClientRects()].filter((r) => r.height > 0 && r.right > view.left && r.left < view.right && r.bottom > view.top && r.top < view.bottom);
   }
@@ -966,6 +986,7 @@
     const waiting = gaps();
     if (sheet && toEnd) showPage(lastPage());
     else scrollToPlace(to, waiting);
+    lookForVoice();
     holdPlace(waiting);
     if (sheet) {
       to = placeNow();
@@ -1014,6 +1035,7 @@
 
   /** The text is a different one now, and the places in the old one mean nothing in it. Nothing is saved until `measurePlace`. */
   function forgetPlaces() {
+    dropListening();
     clearTimeout(saveTimer);
     unsaved = false;
     looking = true;
@@ -1050,10 +1072,12 @@
     // The key or the click that asked for the jump is not a scroll.
     lastInput = -Infinity;
     scrolledAt = performance.now();
+    followedAt = -Infinity;
+    if (player.state !== 'playing') spoken = false;
   }
 
   const SCROLL_KEYS = ['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '];
-  const onInput = () => (lastInput = performance.now());
+  const onInput = () => (lastInput = handAt = performance.now());
   /** Only what can scroll the text: a click on a button beside it is no scroll. */
   const onText = (e: Event) => !!scrollEl?.contains(e.target as Node) && onInput();
   const onScrollKey = (e: KeyboardEvent) => {
@@ -1067,6 +1091,9 @@
     if (!pressed && performance.now() - lastInput > 1000) return;
     moved = byHand = true;
     looking = false;
+    followedAt = -Infinity;
+    // Without the voice, the view says again where the user is.
+    if (player.state !== 'playing') spoken = false;
   }
 
   function onScroll() {
@@ -1078,6 +1105,7 @@
     placed = NaN;
     scrolledAt = performance.now();
     lookForHand();
+    lookForVoice();
     const waiting = gaps();
     holdPlace(waiting);
     if (moved) takePlace(waiting);
@@ -1089,6 +1117,9 @@
   }
 
   function setProgress(p: number, waiting: Gap[]) {
+    closePopover();
+    // The voice says where the user is, not the view.
+    if (spoken) return;
     progress = p;
     if (byHand && scrollEl) {
       // Who reads on without a pause never waits for a save, so what was read until now is noted at each step.
@@ -1096,15 +1127,22 @@
       visits = visit(visits, p, performance.now(), sheet ? endNow() : undefined, sheet ? textEnd() : undefined);
       screen = screenOf(scrollEl.clientHeight, way(), waiting);
     }
-    // The user is there without the button, or went on from where it led.
-    if (offer === 'furthest' ? furthest - p <= far : Math.abs(p - landed) > FAR) offer = null;
-    // Not while the user writes in it: focus alone can scroll the text on a phone, and what comes next would go nowhere.
-    if (document.activeElement !== popNoteEl && (popNoteEl?.value ?? '') === (active ? (draftOf('highlight', active.id)?.text ?? active.note ?? '') : '')) popover = null;
+    settleOffer(p);
     clearTimeout(saveTimer);
     watchEnd();
     if (looking) return;
     unsaved = true;
     saveTimer = setTimeout(saveProgress, 900);
+  }
+
+  /** The user is there without the button, or went on from where it led. */
+  function settleOffer(p: number) {
+    if (offer === 'furthest' ? furthest - p <= far : Math.abs(p - landed) > FAR) offer = null;
+  }
+
+  /** The text moved under it. Not while the user writes in it: focus alone can scroll the text on a phone, and what comes next would go nowhere. */
+  function closePopover() {
+    if (document.activeElement !== popNoteEl && (popNoteEl?.value ?? '') === (active ? (draftOf('highlight', active.id)?.text ?? active.note ?? '') : '')) popover = null;
   }
 
   /** How far the user read by now, or null. */
@@ -1135,6 +1173,11 @@
     const last = visits.at(-1);
     // The place counts as read when the user stays.
     if (last && !closed) saveTimer = setTimeout(() => hasRead() && saveProgress(), Math.max(0, last.at + STAY - performance.now()) + 20);
+  }
+
+  /** On a phone this is often the last that the page hears before the system ends it. */
+  function onHidden() {
+    if (document.hidden && unsaved && doc && !error) saveProgress();
   }
 
   /**
@@ -1184,6 +1227,261 @@
     if (findBar?.hasFocus()) (document.activeElement as HTMLElement).blur();
     findOpen = false;
     finder?.close();
+  }
+
+  // ------------------------------------------------------------ listening
+
+  /** The voice reads this document, or waits in it. */
+  const listening = $derived(player.state !== 'idle');
+  /** The sentences of the article and its text nodes. Made at the start, and again with the nodes. */
+  let aloud: Spoken | null = null;
+  /** The current sentence, its range in the article, and the character where the voice is. */
+  let current: { u: Utterance; range: Range | null; char: number } | null = null;
+  /** The view goes with the voice. It stops when the user goes away from the spoken sentence. */
+  let following = $state(true);
+  /** The voice menu is open. */
+  let voiceMenu = $state(false);
+  /**
+   * The place of the document is that of the voice, and not of the view: from the start of the voice until the user scrolls or turns a
+   * page after it is quiet.
+   */
+  let spoken = false;
+  /** When the view last went after the voice, or was still on its way. A smooth scroll is none of the user. */
+  let followedAt = -Infinity;
+  const FOLLOWS = 500;
+  /** The last time that the user moved the text, also when it still rolls on after a push. The view does not pull against that. */
+  let handAt = -Infinity;
+  const HAND = 1000;
+  /** When the user went to a paragraph with the arrow keys, and when the voice last started or stopped (`startsAtPicked`). */
+  let pickedAt = -Infinity;
+  let turnedAt = -Infinity;
+  /** What was heard in a row until now. */
+  let run: Run | null = null;
+  /** While it speaks, the place is saved this often. A pause saves it at once. */
+  const SAVE_SPOKEN = 15_000;
+
+  /** The buttons and the command palette. What says "Pause" is a pause. */
+  const pressListen = () => (player.state === 'playing' ? player.pause() : listen());
+
+  /** The key. Starts, pauses, or goes on. A selection, or a paragraph that the user just went to, is where it starts, also while it speaks. */
+  function listen() {
+    if (!isArticle || !articleEl || !scrollEl) return;
+    if (!player.supported) return app.toast('This device cannot read aloud');
+    const from = pickedPlace();
+    if (listening && from === null) return player.state === 'playing' ? player.pause() : goOn();
+    startListening(from);
+  }
+
+  const listenLabel = $derived({ idle: 'Listen', playing: 'Pause listening', paused: 'Go on listening' }[player.state]);
+
+  function goOn() {
+    spoken = true;
+    turnedAt = performance.now();
+    forgetVisits();
+    player.resume();
+  }
+
+  /** The offset of the selection, or of the focused paragraph if it is on the screen. */
+  function pickedPlace(): number | null {
+    const sel = userSelection();
+    if (sel) {
+      const start = rangeOffsets(articleEl!, sel.getRangeAt(0))?.start ?? null;
+      // Else the next press would start there again, and not pause.
+      sel.removeAllRanges();
+      return start;
+    }
+    const el = blocks[focusIdx];
+    if (!el || !startsAtPicked(pickedAt, turnedAt, player.state === 'playing', performance.now()) || !partsInView(el).length) return null;
+    return elementOffsets(articleEl!, el)?.start ?? null;
+  }
+
+  function startListening(from: number | null) {
+    fitPages();
+    const text = readAloud(articleEl!);
+    const index = from === null ? firstInView(text) : sentenceAt(text.list, from);
+    if (!text.list[index]) return app.toast(text.list.length ? 'There is no text to read aloud from here on' : 'There is no text to read aloud');
+    aloud = text;
+    // What the user read until now.
+    if (unsaved || hasRead()) saveProgress();
+    forgetVisits();
+    clearTimeout(endTimer);
+    spoken = moved = following = true;
+    turnedAt = performance.now();
+    player.play(aloud.list, index, {
+      sentence: onSentence,
+      word: onWord,
+      heard: onHeard,
+      quiet: onQuiet,
+    });
+  }
+
+  /** The first sentence that is on the screen, at least a part of it. */
+  function firstInView(aloud: Spoken): number {
+    if (sheet) return firstSentence(aloud, (range) => pageOf(range, 'last') >= page);
+    const top = scrollEl!.getBoundingClientRect().top + 4;
+    return firstSentence(aloud, (range) => range.getBoundingClientRect().bottom > top);
+  }
+
+  function onSentence(u: Utterance, jumped: boolean) {
+    if (jumped) run = null;
+    showSentence(u);
+    if (sentenceInView()) following = true;
+    if (following) follow();
+    const lines = current?.range && linesInText(current.range);
+    if (!lines) return;
+    run ??= runFrom(lines.top, wayOfText());
+    takeSpoken(spokenPlace(lines.top, wayOfText()), null);
+  }
+
+  /** A sentence can go on on the next page. A voice that does not say its words turns there with the next sentence. */
+  function onWord(u: Utterance, char: number) {
+    if (current) current.char = char;
+    if (!sheet || !following || busy() || !pagesFit()) return;
+    const to = pageOfVoice();
+    // Not back: the user can be on the page where the sentence ends already.
+    if (to !== null && to > page) followTo(() => showPage(to));
+  }
+
+  /** The page of the word that is spoken, or of the beginning of the sentence if the voice does not say its words. */
+  function pageOfVoice(): number | null {
+    if (!current || !aloud) return null;
+    const at = offsetOf(current.u, current.char);
+    const range = spokenRange(aloud, { start: at, end: at + 1 });
+    return range && pageOf(range);
+  }
+
+  function onHeard(u: Utterance, last: boolean, ms: number) {
+    const lines = current?.range && linesInText(current.range);
+    if (!run || !lines) return;
+    run.ms += ms;
+    const heard = heardPlace(run, lines.bottom, last, Math.max(furthest, read), wayOfText());
+    // Who only looked at the end is not done with the document.
+    takeSpoken(last && Math.max(furthest, heard ?? 0) >= 1 ? 1 : null, heard);
+  }
+
+  function onQuiet(state: 'paused' | 'idle', atEnd: boolean) {
+    turnedAt = performance.now();
+    if (unsaved) saveProgress();
+    if (state === 'paused') return;
+    endListening();
+    // Nobody turns away from the last page, so the time there counts from now on.
+    if (sheet && !atEnd && !closed) {
+      openedAt = performance.now();
+      watchEnd();
+    }
+  }
+
+  function endListening() {
+    markSpoken(null);
+    aloud = current = run = null;
+    voiceMenu = false;
+  }
+
+  const stopListening = () => listening && player.stop();
+
+  /** The text is another one, and nothing is saved about the old one. */
+  function dropListening() {
+    spoken = false;
+    if (!listening) return;
+    player.drop();
+    endListening();
+  }
+
+  /** The nodes of the article are new, or other parts of it can be seen. The voice goes on. */
+  function readAgain() {
+    if (!listening || !aloud || !articleEl || !current) return;
+    aloud = readAloud(articleEl);
+    const index = sentenceAt(aloud.list, current.u.start);
+    // The sentence is gone, as in details that were closed.
+    if (aloud.list[index]?.start !== current.u.start) return player.stop();
+    player.take(aloud.list, index);
+    showSentence(aloud.list[index], current.char);
+  }
+
+  function showSentence(u: Utterance, char = 0) {
+    const range = aloud && spokenRange(aloud, u);
+    current = { u, range, char };
+    markSpoken(range);
+  }
+
+  /** Where the first and the last line of a range are, in pixels of the scroll layout. */
+  function linesInText(range: Range): Box | null {
+    if (!scrollEl) return null;
+    // Else the lines are those of the pages from before.
+    fitPages();
+    if (!sheet) {
+      const box = range.getBoundingClientRect();
+      const zero = scrollEl.getBoundingClientRect().top - scrollEl.scrollTop;
+      return box.height ? { top: box.top - zero, bottom: box.bottom - zero } : null;
+    }
+    const box = flowBoxes([range], scrollEl, sheet)[0];
+    return box && { top: between(lines.flow, lines.text, box.top), bottom: between(lines.flow, lines.text, box.bottom) };
+  }
+  const wayOfText = () => ({ max: way(), height: scrollEl?.clientHeight || 1, gaps: gaps() });
+
+  /** The voice is at this place, or has read up to there. */
+  function takeSpoken(place: number | null, heard: number | null) {
+    if (place !== null) {
+      progress = place;
+      settleOffer(place);
+    }
+    if (heard !== null) read = Math.max(read, heard);
+    if (place === null && heard === null) return;
+    looking = false;
+    if (unsaved) return;
+    unsaved = true;
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(saveProgress, SAVE_SPOKEN);
+  }
+
+  function sentenceInView(): boolean {
+    return !!current?.range && partsInView(current.range).length > 0;
+  }
+
+  /** The view moved, and not after the voice. If the sentence is on the screen, the view goes on with it. */
+  function lookForVoice() {
+    if (!listening) return;
+    if (performance.now() - followedAt < FOLLOWS) return void (followedAt = performance.now());
+    handAt = performance.now();
+    following = sentenceInView();
+  }
+
+  /** The user scrolls, writes a note, selects text, or looks at a highlight. The view must not go away under the hands. */
+  const busy = () => performance.now() - handAt < HAND || writing() || pressed || !!popover || !!touchRange || printing;
+
+  /** Goes to the spoken sentence if it is not well in view. */
+  function follow(always = false) {
+    const range = current?.range;
+    if (!range || !scrollEl || (busy() && !always)) return;
+    if (sheet) {
+      const to = pagesFit() ? pageOfVoice() : null;
+      if (to !== null && to !== page) followTo(() => showPage(to));
+      return;
+    }
+    const box = range.getBoundingClientRect();
+    if (!box.height) return;
+    const zero = scrollEl.getBoundingClientRect().top;
+    const top = followTop({ top: box.top - zero, bottom: box.bottom - zero }, scrollEl.clientHeight, scrollEl.scrollTop);
+    if (top === null) return;
+    // A long way takes the browser seconds.
+    const far = Math.abs(top - scrollEl.scrollTop) > scrollEl.clientHeight * 1.5;
+    followTo(() => scrollEl!.scrollTo({ top, behavior: far || matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' }));
+  }
+
+  /** A jump by code like the others, but the voice says what is read, so `jumping` has nothing to save. */
+  function followTo(go: () => void) {
+    lastInput = -Infinity;
+    scrolledAt = followedAt = performance.now();
+    go();
+    if (sheet) holdPlace(gaps());
+  }
+
+  function backToVoice() {
+    if (writing()) popNoteEl?.blur();
+    popover = null;
+    following = true;
+    fitPages();
+    follow(true);
   }
 
   // ------------------------------------------------------------ highlights
@@ -1469,6 +1767,7 @@
 
   function setFocus(i: number, back = false) {
     lastMade = null;
+    pickedAt = performance.now();
     blocks[focusIdx]?.classList.remove('focused');
     focusIdx = Math.max(0, Math.min(i, blocks.length - 1));
     const el = blocks[focusIdx];
@@ -1610,6 +1909,7 @@
     switch (action) {
       case 'reading.back':
         if (popover) popover = null;
+        else if (voiceMenu) voiceMenu = false;
         else if (printOpen) printOpen = false;
         else if (typeOpen) typeOpen = false;
         else if (findOpen) closeFind();
@@ -1641,6 +1941,10 @@
         break;
       case 'reading.find':
         openFind();
+        break;
+      case 'reading.listen':
+        if (doc.category === 'pdf') app.toast('A PDF cannot be read aloud');
+        else if (!e.repeat) listen();
         break;
       case 'reading.furthest':
         if (jumpTarget) jump();
@@ -1920,7 +2224,7 @@
 </script>
 
 <svelte:window onbeforeprint={onBeforePrint} onafterprint={() => onAfterPrint()} onkeydown={onKey} onfocus={() => onAfterPrint()} onkeyupcapture={() => (tabbing = false)} onkeydowncapture={onScrollKey} onwheelcapture={(e) => (onAfterPrint(true), onText(e))} ontouchmovecapture={onText} onpointerdowncapture={onPress} onpointerupcapture={() => (pressed = false)} onpointercancelcapture={() => (pressed = false)} onpointermovecapture={(e) => !e.buttons && (pressed = false)} />
-<svelte:document onselectionchange={onSelectionChange} />
+<svelte:document onselectionchange={onSelectionChange} onvisibilitychange={onHidden} />
 
 {#snippet highlightPopover()}
   {#if popover && active}
@@ -1960,6 +2264,7 @@
     {#if canFind}<button onclick={() => fromMenu(openFind)}><Search size={16} /> Find in document</button>{/if}
     <button onclick={() => fromMenu(favorite)}><Heart size={16} /> {doc.tags.includes('favorite') ? 'Remove from favorites' : 'Add to favorites'}</button>
     {#if doc.url}<button onclick={() => fromMenu(() => openExternal(doc.url!))}><ExternalLink size={16} /> Open the original</button>{/if}
+    {#if isArticle && player.supported}<button onclick={() => fromMenu(listen)}><Headphones size={16} /> {listenLabel}</button>{/if}
     {#if canPrint}<button onclick={() => fromMenu(() => print())}><Printer size={16} /> Print</button>{/if}
     {#if canPrint === 'article' && highlights.length}<button onclick={() => fromMenu(() => print(true))}><Printer size={16} /> Print without annotations</button>{/if}
     {#if !deleteInBar}<button onclick={() => fromMenu(remove)}><Trash2 size={16} /> Delete</button>{/if}
@@ -2039,6 +2344,9 @@
           <button class="icon-btn" class:fav={doc.tags.includes('favorite')} title={app.withKey('Favorite', 'reading.favorite')} onclick={favorite}><Heart size={15} /></button>
           {#if doc.url}
             <button class="icon-btn" title={app.withKey('Open the original', 'reading.original')} onclick={() => openExternal(doc!.url!)}><ExternalLink size={15} /></button>
+          {/if}
+          {#if isArticle && player.supported}
+            <button class={['icon-btn listen-btn', listening && 'active']} title={app.withKey(listenLabel, 'reading.listen')} aria-label={listenLabel} onclick={pressListen}><Headphones size={15} /></button>
           {/if}
           {#if canPrint}
             <div class="type-wrap print-wrap">
@@ -2148,6 +2456,7 @@
           <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
           <div class="article" bind:this={articleEl} ontogglecapture={() => {
             if (findOpen) finder?.refresh();
+            readAgain();
             reflowed();
           }} onloadcapture={reflowed} onfocusin={onFocusIn} onmouseup={onMouseUp} onclick={onArticleClick} onerrorcapture={onImageError}></div>
           {#if !doc.content_html}
@@ -2170,6 +2479,7 @@
 
         {@render highlightPopover()}
       </div>
+      {#if listening}<div class="listen-place" inert={covered}><ListenBar {following} bind:menu={voiceMenu} onplay={pressListen} onback={backToVoice} /></div>{/if}
       {#if paged}
         <div class="pager" inert={covered}>
           <button class="icon-btn" title="Previous page (←)" aria-label="Previous page" disabled={page === 0} onclick={() => turnBy(-1)}><ChevronLeft size={18} /></button>
@@ -2181,7 +2491,7 @@
   </div>
 
   {#if touchRange}
-    <button class={['btn primary touch-highlight', paged && 'above-pager']} onclick={highlightTouched}><Highlighter size={16} /> Highlight</button>
+    <button class={['btn primary touch-highlight', paged && 'above-pager', listening && 'above-listen']} onclick={highlightTouched}><Highlighter size={16} /> Highlight</button>
   {/if}
 
   {#if panel && doc}
@@ -3032,14 +3342,25 @@
       justify-content: center;
     }
   }
-  /* The bar has no room for it beside the panel. The command palette and the key have it. */
-  @media (max-width: 1050px) {
+  /* The bar has no room for them beside the panel. The command palette and the keys have them. */
+  @media (max-width: 1100px) {
     .with-panel .print-wrap {
+      display: none;
+    }
+  }
+  @media (max-width: 1050px) {
+    .with-panel .listen-btn {
       display: none;
     }
   }
   .above-pager {
     bottom: calc(64px + env(safe-area-inset-bottom, 0px));
+  }
+  .above-listen {
+    margin-bottom: 52px;
+  }
+  .listen-place {
+    flex: none;
   }
   @media (max-width: 760px), (pointer: coarse) {
     .moves .icon-btn,

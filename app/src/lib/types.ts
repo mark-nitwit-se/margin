@@ -220,6 +220,10 @@ export interface Settings {
   /** How an article is shown: it scrolls, or it has pages with one or two columns. */
   layout: Layout;
   autoHighlight: boolean;
+  /** The speed of reading aloud, from 0.5 to 3. The voice belongs to the device (`player.svelte.ts`). */
+  speechRate: number;
+  /** Also offer voices that send the text to the maker of the browser. */
+  onlineVoices: boolean;
   afterMove: 'next' | 'list';
   /** The names of the feed folders that are open in the sidebar. */
   openFolders: string[];

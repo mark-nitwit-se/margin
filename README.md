@@ -248,6 +248,7 @@ The web app can start without a connection only if the address of your server st
 - Feed with seen and unseen states, and folders for feeds
 - Home with a Daily Digest (a few feed items and documents from Later, new each day), Continue reading, Recently added, New in Feed, Quick reads, Long reads and your own views. You choose the sections and their order.
 - Reading view with typography controls and reading progress, and a jump to the furthest place that you read, which a search or a look at the end does not move
+- Listen to an article with the voices of your device. The spoken sentence is marked, and the text follows. It uses only voices that the browser says are on the device, and they work offline. You can allow online voices too.
 - Three layouts for articles: scroll, pages, and two columns side by side. Print an article with its highlights and notes, or without them.
 - Highlights by selection or by keyboard, notes, colours, a Notebook with Markdown export
 - Document tags, document notes, favourites, full text search, Trash, undo

@@ -107,6 +107,10 @@
   --find-ink: #ffffff;
   --find-now: #ffb224;
   --find-now-ink: #1c1000;
+  /* The sentence that is spoken. The line is what stands out from the page. */
+  --speech: #14506f;
+  --speech-ink: #ffffff;
+  --speech-line: #2bb8f2;
   /* The bar or dot that shows the colour of a highlight beside its text. */
   --bar-yellow: rgb(var(--hl-yellow));
   --bar-green: rgb(var(--hl-green));
@@ -211,6 +215,10 @@
   --find-ink: #1f1305;
   --find-now: #b34400;
   --find-now-ink: #ffffff;
+  /* The sentence that is spoken. The line is what stands out from the page. */
+  --speech: #c9e6f7;
+  --speech-ink: #14202c;
+  --speech-line: #0a6a99;
   /* The bar or dot that shows the colour of a highlight beside its text. */
   --bar-yellow: #947215;
   --bar-green: #258751;
@@ -314,6 +322,10 @@
   --find-ink: #24150a;
   --find-now: #9c3a00;
   --find-now-ink: #fff9ec;
+  /* The sentence that is spoken. The line is what stands out from the page. */
+  --speech: #d3dcc4;
+  --speech-ink: #24190d;
+  --speech-line: #4d6420;
   /* The bar or dot that shows the colour of a highlight beside its text. */
   --bar-yellow: #927015;
   --bar-green: #258550;
@@ -407,6 +419,12 @@ a {
   background-color: var(--find-now);
   color: var(--find-now-ink);
   text-decoration: underline 2px;
+}
+/* The sentence that is read aloud (`lib/spoken.ts`). */
+::highlight(speech) {
+  background-color: var(--speech);
+  color: var(--speech-ink);
+  text-decoration: underline 2px var(--speech-line);
 }
 /* The text of a PDF is an image, and the text layer over it is transparent. */
 .textLayer ::highlight(find) {
@@ -702,14 +720,17 @@ kbd {
     --hl-pink: 255, 180, 210;
     --hl-fill: 0.45;
     --hl-ink: #333;
-    /* The marks of the find are not for paper. */
+    /* The marks of the find and of reading aloud are not for paper. */
     --find: transparent;
     --find-ink: #111;
     --find-now: transparent;
     --find-now-ink: #111;
+    --speech: transparent;
+    --speech-ink: #111;
     --radius: 0;
     color-scheme: light;
   }
+  [data-print] ::highlight(speech),
   [data-print] ::highlight(find-current) {
     text-decoration: none;
   }

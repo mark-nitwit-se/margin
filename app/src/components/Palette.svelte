@@ -3,6 +3,8 @@
   import { api } from '../lib/api';
   import { app, LOCATION_LABEL, MODES } from '../lib/state.svelte';
   import { THEMES } from '../lib/theme';
+  import { player } from '../lib/player.svelte';
+  import { faster, slower } from '../lib/speech';
   import { FIND_KEY, PRINT_KEY } from '../lib/util';
   import { LAYOUTS, nextLayout } from '../lib/pages';
   import type { Doc, Layout, LibraryMode, Theme } from '../lib/types';
@@ -23,11 +25,26 @@
   let timer: ReturnType<typeof setTimeout>;
 
   const current = app.current;
+  /** What there is to do about reading aloud. */
+  function listenCommands(): Command[] {
+    if (!app.openDocId || !app.reader?.canListen) return [];
+    if (!player.supported) return [{ label: 'This device cannot read aloud', run: () => app.toast('This device cannot read aloud') }];
+    const label = { idle: 'Listen', playing: 'Pause listening', paused: 'Go on listening' }[player.state];
+    const { rate } = player;
+    return [
+      { label, keys: app.keyOf('reading.listen'), run: () => app.reader?.listen() },
+      ...(player.state === 'idle' ? [] : [{ label: 'Stop listening', run: () => player.stop() }]),
+      ...(faster(rate) > rate ? [{ label: `Listen faster (${faster(rate)}×)`, run: () => app.setSpeechRate(faster(rate)) }] : []),
+      ...(slower(rate) < rate ? [{ label: `Listen slower (${slower(rate)}×)`, run: () => app.setSpeechRate(slower(rate)) }] : []),
+    ];
+  }
+
   const commands: Command[] = [
     { label: 'Add a link', keys: app.keyOf('everywhere.add'), run: () => (app.addOpen = true) },
     { label: 'Upload a PDF', keys: app.keyOf('everywhere.upload'), run: onupload },
     ...(app.canEditMetadata(current) ? [{ label: 'Edit metadata', keys: app.keyOf(app.openDocId ? 'reading.metadata' : 'lists.metadata'), run: () => app.editMetadata(current) }] : []),
     ...(app.openDocId && app.reader?.canFind ? [{ label: 'Find in document', keys: app.keyOf('reading.find') || FIND_KEY, run: () => app.reader?.find() }] : []),
+    ...listenCommands(),
     ...(app.openDocId && app.reader?.jumpLabel ? [{ label: app.reader.jumpLabel, keys: app.keyOf('reading.furthest'), run: () => app.reader?.jump() }] : []),
     ...(app.openDocId && app.reader?.canSetFurthest ? [{ label: 'Set furthest place here', keys: app.keyOf('reading.setFurthest'), run: () => app.reader?.setFurthest() }] : []),
     ...(app.openDocId && app.reader?.canPage ? (Object.keys(LAYOUTS) as Layout[]).filter((l) => l !== app.settings.layout).map((l) => ({ label: `Layout: ${LAYOUTS[l]}`, keys: l === nextLayout(app.settings.layout) ? app.keyOf('reading.layout') : '', run: () => app.reader?.setLayout(l) })) : []),

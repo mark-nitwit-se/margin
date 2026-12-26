@@ -1,3 +1,4 @@
+import { unread } from './pages.ts';
 import type { Doc } from './types';
 
 /**
@@ -79,6 +80,40 @@ export function renew(visits: Visits, place: number, end: number, upTo: number, 
   const last = visits.at(-1);
   if (last?.end === undefined) return visits;
   return [...visits.slice(0, -1), { place, at: upTo > (last.upTo ?? upTo) + SAME_LINE ? now : last.at, end, upTo }];
+}
+
+// ---------------------------------------------------------------- listening
+
+/** The text as it scrolls: how far it can scroll, the height of the view, and the images that are still to come. */
+export interface Way {
+  max: number;
+  height: number;
+  gaps?: Gap[];
+}
+
+/**
+ * Listening is reading, whatever the view shows. While a sentence is spoken, its first line (`top`) is the place of the document. Null
+ * for a text that is all on one screen: it has no place but its end.
+ */
+export const spokenPlace = (top: number, { max, height, gaps }: Way): number | null => (max > 0 ? unread(placeOf(top, max, gaps), 1 + max / height) : null);
+
+/** What was heard in a row since the voice started or the user went to another sentence: where that began, and for how long. */
+export interface Run {
+  start: number;
+  ms: number;
+}
+
+/** Where a run begins, with the first line of its first sentence. */
+export const runFrom = (top: number, { max, gaps }: Way): Run => ({ start: max > 0 ? placeOf(top, max, gaps) : 0, ms: 0 });
+
+/**
+ * How far the user read when a sentence was spoken to its end (`bottom`), or null. It is up to there if at least 5 seconds were heard in
+ * a row, and nothing was left out before: the run began not further than one screen after the furthest place. A run that began further
+ * on is a look ahead. The text goes on below the last position that the view can scroll to, so only the last sentence is the end.
+ */
+export function heardPlace(run: Run, bottom: number, last: boolean, furthest: number, { max, height, gaps }: Way): number | null {
+  if (run.ms < STAY || run.start > furthest + screenOf(height, max, gaps)) return null;
+  return last ? 1 : max > 0 ? Math.min(0.999, placeOf(bottom, max, gaps)) : null;
 }
 
 // ---------------------------------------------------------------- the button to the furthest place

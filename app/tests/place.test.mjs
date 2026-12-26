@@ -127,6 +127,7 @@ test('the place after an answer of the server', () => {
   assert.equal(placeAfterAnswer(at(true, false, true), article), 'keep');
   assert.equal(placeAfterAnswer(at(false, false, true), article), 'keep');
   assert.equal(placeAfterAnswer(at(false, false, false), article), 'server');
+  assert.equal(placeAfterAnswer(at(false, false, false), { ...article, reading_progress: 0 }), 'server', 'the top is a place too');
 });
 
 test('images that are not there yet count for the place', () => {
