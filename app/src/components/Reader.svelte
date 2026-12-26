@@ -1,13 +1,17 @@
 <script lang="ts">
   import { flushSync, onMount, tick, untrack } from 'svelte';
-  import { api, ApiError } from '../lib/api';
+  import { api, ApiError, isSessionError } from '../lib/api';
+  import { connection } from '../lib/connection.svelte';
+  import { copy as localCopy, NotHere } from '../lib/copy';
   import { ArticleFinder, isFindSelection, NOTHING, type Finder, type FindState } from '../lib/find';
   import { byPosition, elementOffsets, notebookMarkdown, paint, rangeOffsets } from '../lib/highlight';
-  import { prepareArticle, StoredImages } from '../lib/images';
+  import { adoptCopies, prepareArticle, StoredImages } from '../lib/images';
   import { narrow, phone, shortBar, tightBar } from '../lib/layout.svelte';
   import type { PageAnchor } from '../lib/pdftext';
   import { isFindKey } from '../lib/shortcuts';
   import { app, LOCATION_LABEL, type OpenReader } from '../lib/state.svelte';
+  import { noteKey } from '../lib/local';
+  import { afterSync, mergeDocument, mergeHighlights, type Changed } from '../lib/syncrules';
   import type { Doc, Highlight, Location } from '../lib/types';
   import { copyText, isTyping, openExternal, publishedInWords, readingTime, relativeDate } from '../lib/util';
   import {
@@ -16,6 +20,7 @@
   } from '@lucide/svelte';
   import FindBar from './FindBar.svelte';
   import HighlightTags from './HighlightTags.svelte';
+  import NoteField from './NoteField.svelte';
   import TagEditor from './TagEditor.svelte';
   import ThemeChoice from './ThemeChoice.svelte';
   import PdfView from './PdfView.svelte';
@@ -27,7 +32,7 @@
 
   let doc = $state<Doc | null>(null);
   let highlights = $state<Highlight[]>([]);
-  let error = $state('');
+  let error = $state.raw<{ title: string; text: string } | null>(null);
   let pdfData = $state.raw<ArrayBuffer | null>(null);
   let pdfView = $state<ReturnType<typeof PdfView>>();
   let zoom = $state(1);
@@ -58,6 +63,16 @@
   let popNoteEl = $state<HTMLTextAreaElement>();
   let blocks: HTMLElement[] = [];
   let restored = false;
+  /** The server said how far the user read. Until then the progress is that of the local copy, which can be old. */
+  let answered = false;
+  /** The user scrolled. Until then the reader puts the text where it was, and an image that loads does not count as reading. */
+  let moved = false;
+  /** The last time of a key, the wheel or a finger, and whether a button of the mouse is down, as on the scroll bar. */
+  let lastInput = -Infinity;
+  let pressed = false;
+  /** When the user made, changed or deleted a highlight, by its id. */
+  const touched = new Map<string, number>();
+  const touchedSince = (time: number) => new Set([...touched].filter(([, at]) => at >= time).map(([id]) => id));
   let saveTimer: ReturnType<typeof setTimeout>;
   /** True while the reader waits for the full article of a feed item. */
   let loadingFull = $state(false);
@@ -84,21 +99,11 @@
         return canFind;
       },
       find: openFind,
+      synced,
+      back,
     };
     app.reader = handle;
-    (async () => {
-      try {
-        const [d, hl] = await Promise.all([api.doc(id), api.highlights(id)]);
-        highlights = hl;
-        doc = d;
-        progress = d.reading_progress;
-        if (d.category === 'pdf') pdfData = await api.fileData(id);
-        const ask = d.full_text === null && !hl.length && /^https?:/i.test(d.url ?? '');
-        if (d.category === 'rss' && !d.deleted_at && (ask || d.full_text === 'pending')) waitForFullText();
-      } catch (e) {
-        error = (e as Error).message;
-      }
-    })();
+    load();
     return () => {
       closed = true;
       if (app.reader === handle) app.reader = null;
@@ -106,9 +111,112 @@
       finder?.free();
       clearTimeout(saveTimer);
       clearTimeout(fullTimer);
-      if (doc) saveProgress();
+      if (doc && !error) saveProgress();
     };
   });
+
+  /** Opens the document. The local copy shows its text at once if it has the current one, and the server has the last word. */
+  async function load() {
+    const start = Date.now();
+    error = null;
+    const answer = Promise.all([api.doc(id), api.highlights(id)]);
+    let settled = false;
+    const done = () => (settled = true);
+    answer.then(done, done);
+    if (!doc && localCopy.ready) {
+      const local = await localCopy.forReader(id).catch(() => null);
+      if (closed) return;
+      if (local?.kept && local.row?.status === 'ready' && local.row.category !== 'pdf' && !settled) {
+        highlights = local.highlights;
+        doc = local.kept;
+        progress = doc.reading_progress;
+      }
+    }
+    try {
+      const [d, hl] = await answer;
+      if (closed) return;
+      showHighlights(hl, start);
+      const shown = doc;
+      const sameText = !!shown && shown.status === d.status && shown.content_html === d.content_html;
+      // An answer from before a change that the user made in the meantime does not take it back.
+      const now = shown ? mergeDocument(shown, d) : d;
+      if (shown && sameText) {
+        // The same text stays as it is on the screen, with its selection and its images.
+        const { content_html, images, ...fields } = now;
+        Object.assign(shown, fields);
+        if (JSON.stringify(images) !== JSON.stringify(shown.images)) {
+          shown.images = images;
+          if (articleEl && images) {
+            adoptCopies(articleEl, images);
+            storedImages.show(articleEl, scrollEl ?? null);
+          }
+        }
+      } else doc = now;
+      answered = true;
+      settleDrafts();
+      if (!moved && (!sameText || progress !== d.reading_progress)) {
+        progress = d.reading_progress;
+        if (restored) {
+          // The height is that of the new text only when it is on the page.
+          await tick();
+          if (closed) return;
+          if (!moved) restorePlace();
+        }
+      }
+      if (d.category === 'pdf' && !pdfData) pdfData = await api.fileData(id);
+      const ask = d.full_text === null && !hl.length && /^https?:/i.test(d.url ?? '');
+      if (d.category === 'rss' && !d.deleted_at && !loadingFull && !connection.offline && (ask || d.full_text === 'pending')) waitForFullText();
+    } catch (e) {
+      if (closed) return;
+      // The text of the copy stays on the screen, unless the server says that the document is gone.
+      if (doc?.content_html && !(e instanceof ApiError && e.status === 404)) return app.error(e);
+      error = { title: e instanceof NotHere ? e.title : 'This document did not open', text: (e as Error).message };
+    }
+  }
+
+  /** Takes the highlights of an answer. The article is painted again only if one is different. */
+  function showHighlights(answer: Highlight[], since: number) {
+    const merged = mergeHighlights(highlights, answer, touchedSince(since));
+    if (merged !== highlights) highlights = [...merged].sort(byPosition);
+  }
+
+  /** The connection is there again. The server hears that the document is open, and has what was missing. */
+  async function back() {
+    await load();
+    if (!articleEl) return;
+    for (const img of articleEl.querySelectorAll<HTMLImageElement>('img.missing')) {
+      img.classList.remove('missing');
+      if (!img.dataset.stored) img.src = img.src;
+    }
+    storedImages.show(articleEl, scrollEl ?? null);
+  }
+
+  /** Shows what another device changed. */
+  async function synced(changed: Changed) {
+    const { documents, highlights: marks, deleted } = changed;
+    const mine = changed.everything || documents.includes(id) || deleted.documents.includes(id) || marks.some((h) => h.doc_id === id) || highlights.some((h) => deleted.highlights.includes(h.id));
+    if (!doc || !mine) return;
+    const local = await localCopy.forReader(id).catch(() => null);
+    if (closed || !doc || !local) return;
+    const { row, highlights: fresh } = local;
+    const next = afterSync(id, changed, row, doc);
+    if (next === 'close') {
+      app.toast('This document was deleted on another device');
+      app.closeDoc();
+      return;
+    }
+    // `checkStatus` looks at a document that is processing, and `waitForFullText` at one without its full article.
+    if (!row || doc.status === 'processing' || loadingFull) return;
+    if (next === 'load') return load();
+    // What is here can be newer than the copy.
+    if (next === 'take') {
+      const { reading_progress, full_text, ...fields } = row;
+      Object.assign(doc, fields);
+    }
+    // The copy can be from just before the last change here.
+    showHighlights(fresh, Date.now() - 10_000);
+    settleDrafts();
+  }
 
   // The window became narrow or wide. This is not a choice of the user, so it saves nothing.
   $effect(() => {
@@ -196,7 +304,7 @@
     doc = d;
     app.patchLocal(d);
     await tick();
-    onScroll();
+    takePlace();
   }
 
   async function retry() {
@@ -205,12 +313,13 @@
     if (updated) doc = keepText(updated, doc);
   }
 
-  // Renders the article and paints the highlights again when either changes.
+  const articleHtml = $derived(doc?.content_html);
+  // Renders the article and paints the highlights again when either changes. Not for new copies of images: `load` puts them in.
   $effect(() => {
-    const html = doc?.content_html;
+    const html = articleHtml;
     const list = highlights;
     if (!articleEl || html === undefined) return;
-    articleEl.replaceChildren(prepareArticle(html, doc?.images ?? []));
+    articleEl.replaceChildren(prepareArticle(html, untrack(() => doc?.images) ?? []));
     paint(articleEl, list);
     storedImages.show(articleEl, untrack(() => scrollEl) ?? null);
     blocks = Array.from(articleEl.querySelectorAll<HTMLElement>('p, li, blockquote, h1, h2, h3, h4, h5, h6, pre, figure, td')).filter(
@@ -221,15 +330,24 @@
     untrack(() => findOpen && finder?.refresh());
     if (!restored) {
       restored = true;
-      tick().then(() => {
-        if (scrollEl && doc && doc.reading_progress > 0.01) {
-          scrollEl.scrollTop = doc.reading_progress * (scrollEl.scrollHeight - scrollEl.clientHeight);
-        }
-      });
+      tick().then(restorePlace);
     }
   });
 
+  function restorePlace() {
+    if (!scrollEl || progress <= 0.01) return;
+    scrollEl.scrollTop = progress * (scrollEl.scrollHeight - scrollEl.clientHeight);
+  }
+
+  const onInput = () => (lastInput = performance.now());
+
   function onScroll() {
+    if (pressed || performance.now() - lastInput < 1000) moved = true;
+    if (moved) takePlace();
+  }
+
+  /** The place in the text that is on the screen is how far the user read. */
+  function takePlace() {
     if (!scrollEl || !restored) return;
     const max = scrollEl.scrollHeight - scrollEl.clientHeight;
     setProgress(max > 0 ? Math.min(1, scrollEl.scrollTop / max) : 1);
@@ -243,7 +361,9 @@
   }
 
   function saveProgress() {
-    app.progressSave = api.update(id, { reading_progress: progress, feed_text: feedText }).catch(() => {});
+    // The progress of the copy must not go over a newer one that the server has.
+    if (!answered && !moved && doc?.category !== 'pdf') return;
+    app.progressSave = api.saveProgress(id, progress, feedText).catch(() => {});
   }
 
   /**
@@ -252,7 +372,18 @@
    */
   function keepText(updated: Doc, shown: Doc): Doc {
     const status = shown.status === 'processing' ? shown.status : updated.status;
-    return { ...updated, status, content_html: shown.content_html, images: shown.images, full_text: shown.full_text };
+    return { ...updated, status, content_html: shown.content_html, images: shown.images, full_text: shown.full_text, content_rev: shown.content_rev };
+  }
+
+  /**
+   * Takes the answer to a change of this document. The text on the screen is not touched, so that it is not painted again. With
+   * its `rev`, an older answer that still comes does not take the change back.
+   */
+  function takeFields(updated: Doc) {
+    // The answer to a newer change can be here already.
+    if (!doc || doc.id !== updated.id || updated.rev < doc.rev) return;
+    const { content_html, images, content_rev, full_text, status, ...fields } = updated;
+    Object.assign(doc, fields);
   }
 
   function setZoom(z: number) {
@@ -300,13 +431,17 @@
     const start = Math.min(o.start, ...touching.map((h) => h.start_offset));
     const end = Math.max(o.end, ...touching.map((h) => h.end_offset));
     try {
-      const note = touching.map((h) => h.note).filter(Boolean).join('\n') || undefined;
+      const note = touching.map((h) => draftOf('highlight', h.id)?.text ?? h.note).filter(Boolean).join('\n') || undefined;
       const text = page === null ? fullText(start, end) : (pdfView?.pageText(page, start, end) ?? o.text ?? '');
       const color = touching[0]?.color;
       const tags = [...new Set(touching.flatMap((h) => h.tags))];
       const created = await api.addHighlight(id, { text, start_offset: start, end_offset: end, page: page ?? undefined, note, color, tags, feed_text: feedText });
       await Promise.all(touching.map((h) => api.removeHighlight(h.id)));
-      highlights = [...highlights.filter((h) => !touching.includes(h)), created].sort(byPosition);
+      const gone = new Set([created.id, ...touching.map((h) => h.id)]);
+      for (const hid of gone) touched.set(hid, Date.now());
+      // Their notes are in the new one.
+      for (const h of touching) localCopy.setDraft(noteKey('highlight', h.id), null);
+      highlights = [...highlights.filter((h) => !gone.has(h.id)), created].sort(byPosition);
       lastMade = created.id;
       return created;
     } catch (e) {
@@ -317,20 +452,27 @@
   }
 
   async function removeHighlight(h: Highlight) {
+    if (!connection.mayChange()) return;
     popover = null;
+    touched.set(h.id, Date.now());
     highlights = highlights.filter((x) => x.id !== h.id);
-    await api.removeHighlight(h.id).catch((e) => app.error(e));
-  }
-
-  async function patchHighlight(h: Highlight, patch: { note?: string; color?: string }) {
     try {
-      const { note, color, updated_at } = await api.updateHighlight(h.id, patch);
-      // Only what this changed. The answer can be older than another change, such as new tags.
-      const changed = { updated_at, ...('note' in patch && { note }), ...('color' in patch && { color }) };
-      highlights = highlights.map((x) => (x.id === h.id ? { ...x, ...changed } : x));
+      await api.removeHighlight(h.id);
+      localCopy.setDraft(noteKey('highlight', h.id), null);
     } catch (e) {
       app.error(e);
+      // It is still there. A highlight that is gone on the server too does not come back.
+      if (!(e instanceof ApiError && e.status === 404) && !highlights.some((x) => x.id === h.id)) highlights = [...highlights, h].sort(byPosition);
     }
+  }
+
+  /** Changes a highlight. Errors go to the caller. */
+  async function patchHighlight(hid: string, patch: { note?: string; color?: string }) {
+    const { note, color, updated_at } = await api.updateHighlight(hid, patch);
+    // Only what this changed. The answer can be older than another change, such as new tags.
+    touched.set(hid, Date.now());
+    const changed = { updated_at, ...('note' in patch && { note }), ...('color' in patch && { color }) };
+    highlights = highlights.map((x) => (x.id === hid ? { ...x, ...changed } : x));
   }
 
   /** The last tags of each highlight that were sent, and those that the server has. */
@@ -340,6 +482,8 @@
 
   /** Shows the new tags at once, so that a second tag adds to the first one, and saves them in the same order. */
   function setHighlightTags(h: Highlight, tags: string[]) {
+    if (!connection.mayChange()) return;
+    touched.set(h.id, Date.now());
     // Before the first change, the server has what is shown.
     if (!storedTags.has(h.id)) storedTags.set(h.id, $state.snapshot(h.tags));
     const show = (tags: string[]) => (highlights = highlights.map((x) => (x.id === h.id ? { ...x, tags } : x)));
@@ -349,6 +493,7 @@
       try {
         const updated = await api.updateHighlight(h.id, { tags });
         storedTags.set(h.id, updated.tags);
+        touched.set(h.id, Date.now());
         if (sentTags.get(h.id) === tags) show(updated.tags);
         if (!closed) await app.loadHighlightTags();
       } catch (e) {
@@ -438,14 +583,17 @@
   }
 
   /** The last press was with a finger. A pen selects like a mouse. */
-  let touched = false;
+  let byTouch = false;
   /** A press on the button "Highlight" can end the selection before its click comes. */
   let onButton = false;
   /** The text that a finger selected. The user still moves its ends, so it waits for the button "Highlight". */
   let touchRange = $state.raw<Range | null>(null);
 
   function onPress(e: PointerEvent) {
-    touched = e.pointerType === 'touch';
+    byTouch = e.pointerType === 'touch';
+    // On the text or its scroll bar.
+    pressed = !!scrollEl?.contains(e.target as Node);
+    onInput();
     onButton = !!(e.target as HTMLElement).closest?.('.touch-highlight');
   }
 
@@ -453,7 +601,7 @@
     const ofFind = isFindSelection(window.getSelection());
     if (onButton) return;
     const sel = window.getSelection();
-    const inText = touched && !ofFind && !!sel && !sel.isCollapsed && !!sel.anchorNode?.parentElement?.closest('.article, .textLayer');
+    const inText = byTouch && !ofFind && !!sel && !sel.isCollapsed && !!sel.anchorNode?.parentElement?.closest('.article, .textLayer');
     touchRange = inText ? sel.getRangeAt(0).cloneRange() : null;
   }
 
@@ -468,7 +616,7 @@
     if (shortBar.current) typeOpen = false;
     const sel = userSelection();
     if (sel) {
-      if (touched) return;
+      if (byTouch) return;
       // Alt or Option selects text without a highlight.
       if (!s.autoHighlight || e.altKey) return;
       highlightRange(sel.getRangeAt(0));
@@ -477,6 +625,11 @@
     const mark = (e.target as HTMLElement).closest<HTMLElement>('mark[data-hid]');
     if (mark) showPopover(mark.dataset.hid!);
     else popover = null;
+  }
+
+  /** An image that does not load leaves no gap, only its description. */
+  function onImageError(e: Event) {
+    if (e.target instanceof HTMLImageElement) e.target.classList.add('missing');
   }
 
   function onArticleClick(e: MouseEvent) {
@@ -540,8 +693,9 @@
     let next: Doc | undefined;
     // At the end of the rows that are here, the list can go on.
     if (s.afterMove === 'next' && i >= 0) next = app.docs[i + 1] ?? (await app.neighbour(1)) ?? app.docs[i - 1];
-    await app.move(doc, to);
-    doc.location = to;
+    const updated = await app.move(doc, to);
+    if (!updated) return;
+    if (doc.id === moved) takeFields(updated);
     if (app.openDocId !== moved || app.docs.some((d) => d.id === moved)) return;
     if (next) app.open(next);
     else app.closeDoc();
@@ -560,14 +714,13 @@
     if (!doc) return;
     // The user can open the next document before the answer comes.
     const removed = doc.id;
-    await app.trash(doc);
-    if (app.openDocId === removed) app.closeDoc();
+    if ((await app.trash(doc)) && app.openDocId === removed) app.closeDoc();
   }
 
   async function favorite() {
     if (!doc) return;
     const updated = await app.toggleFavorite(doc);
-    if (updated) doc.tags = updated.tags;
+    if (updated) takeFields(updated);
   }
 
   function onKey(e: KeyboardEvent) {
@@ -656,7 +809,7 @@
         {
           const on = !s.autoHighlight;
           app.updateSettings({ autoHighlight: on });
-          app.toast(`Auto highlighting ${on ? 'on' : 'off'}`);
+          if (s.autoHighlight === on) app.toast(`Auto highlighting ${on ? 'on' : 'off'}`);
         }
         break;
       case 'reading.panel':
@@ -670,16 +823,37 @@
 
   // ------------------------------------------------------------ panel actions
 
-  async function saveNote(note: string) {
-    if (!doc) return;
+  const draftOf = (kind: 'document' | 'highlight', of: string) => localCopy.drafts.get(noteKey(kind, of));
+
+  /** A note can have arrived although its answer did not. Then its draft has no use. */
+  function settleDrafts() {
+    if (doc && draftOf('document', id)?.text === (doc.note ?? '')) localCopy.setDraft(noteKey('document', id), null);
+    for (const h of highlights) if (draftOf('highlight', h.id)?.text === (h.note ?? '')) localCopy.setDraft(noteKey('highlight', h.id), null);
+  }
+
+  /** Sends a note. Until the server has it, the device keeps it as a draft, also when the window closes in the meantime. */
+  async function saveNote(kind: 'document' | 'highlight', of: string, text: string, base: string) {
+    const key = noteKey(kind, of);
+    localCopy.sendDraft(key, { text, base });
     try {
-      const updated = await api.update(id, { note });
-      doc = keepText(updated, doc);
-      app.patchLocal(updated);
+      if (kind === 'highlight') await patchHighlight(of, { note: text });
+      else {
+        const updated = await api.update(of, { note: text });
+        takeFields(updated);
+        app.patchLocal(updated);
+      }
+      localCopy.draftSent(key, text, true);
     } catch (e) {
+      // The drafts can be those of another user by now.
+      if (isSessionError(e)) return;
+      localCopy.draftSent(key, text, false);
+      // Nobody can see the note of something that is gone.
+      if (e instanceof ApiError && e.status === 404) localCopy.setDraft(key, null);
       app.error(e);
     }
   }
+  const saveDocumentNote = (of: string, note: string, base: string) => saveNote('document', of, note, base);
+  const saveHighlightNote = (of: string, note: string, base: string) => saveNote('highlight', of, note, base);
 
   /** The title and the author can be edited in the panel too. */
   async function editField(input: HTMLInputElement, field: 'title' | 'author') {
@@ -699,7 +873,7 @@
   async function setTags(tags: string[]) {
     if (!doc) return;
     const updated = await app.setTags(doc, tags);
-    if (updated) doc.tags = updated.tags;
+    if (updated) takeFields(updated);
   }
 
   function markdown() {
@@ -744,30 +918,19 @@
   }
 </script>
 
-<svelte:window onkeydown={onKey} onpointerdowncapture={onPress} />
+<svelte:window onkeydown={onKey} onkeydowncapture={onInput} onwheelcapture={onInput} ontouchmovecapture={onInput} onpointerdowncapture={onPress} onpointerupcapture={() => (pressed = false)} onpointercancelcapture={() => (pressed = false)} onpointermovecapture={(e) => !e.buttons && (pressed = false)} />
 <svelte:document onselectionchange={onSelectionChange} />
 
 {#snippet highlightPopover()}
   {#if popover && active}
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <div class="pop card" style="left:{popover.x}px; top:{popover.y}px" onmouseup={(e) => e.stopPropagation()}>
-      <textarea
-        bind:this={popNoteEl}
-        class="input"
-        rows="3"
-        placeholder="Add a note…"
-        value={active.note ?? ''}
-        onblur={(e) => e.currentTarget.value !== (active!.note ?? '') && patchHighlight(active!, { note: e.currentTarget.value })}
-        onkeydown={(e) => {
-          if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
-            e.currentTarget.blur();
-            popover = null;
-          }
-        }}
-      ></textarea>
+      {#key active.id}
+        <NoteField kind="highlight" of={active.id} stored={active.note} send={saveHighlightNote} rows={3} placeholder="Add a note…" bind:element={popNoteEl} ondone={() => (popover = null)} />
+      {/key}
       <div class="pop-row">
         {#each COLORS as c}
-          <button class="dot hl-{c}" class:on={active.color === c} aria-label={c} onclick={() => patchHighlight(active!, { color: c })}></button>
+          <button class="dot hl-{c}" class:on={active.color === c} aria-label={c} onclick={() => patchHighlight(active!.id, { color: c }).catch((e) => app.error(e))}></button>
         {/each}
         <span class="spacer"></span>
         <button class="icon-btn" title={app.withKey('Tags', 'reading.highlightTags')} onclick={() => tagHighlight(active!.id)}><Tag size={14} /></button>
@@ -827,7 +990,11 @@
         {@render stepper('Line spacing', s.lineHeight.toFixed(1), 'lineHeight', 0.1, 1.2, 2.4)}
         {@render stepper('Line width', `${s.width}`, 'width', 40, 480, 1000)}
         <label class="toggle">
-          <input type="checkbox" checked={s.autoHighlight} onchange={(e) => app.updateSettings({ autoHighlight: e.currentTarget.checked })} />
+          <input type="checkbox" checked={s.autoHighlight} onchange={(e) => {
+            app.updateSettings({ autoHighlight: e.currentTarget.checked });
+            // Offline, nothing changed.
+            e.currentTarget.checked = s.autoHighlight;
+          }} />
           Highlight on selection
         </label>
       </div>
@@ -883,7 +1050,7 @@
     {#if findOpen && finder}<FindBar bind:this={findBar} {finder} {found} onclose={closeFind} />{/if}
 
     {#if error}
-      <div class="empty"><strong>This document did not open</strong><span>{error}</span></div>
+      <div class="empty"><strong>{error.title}</strong><span>{error.text}</span></div>
     {:else if doc?.category === 'pdf'}
       {#if pdfData}
         <PdfView
@@ -893,7 +1060,11 @@
           {highlights}
           {zoom}
           initialProgress={doc.reading_progress}
-          onprogress={setProgress}
+          onprogress={(p) => {
+            // The place on the screen counts from now on, also when the document loads again after a connection problem.
+            moved = true;
+            setProgress(p);
+          }}
           onmouseup={onMouseUp}
           overlay={highlightPopover}
         />
@@ -935,7 +1106,7 @@
             </p>
           {/if}
           <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-          <div class="article" bind:this={articleEl} ontogglecapture={() => findOpen && finder?.refresh()} onmouseup={onMouseUp} onclick={onArticleClick}></div>
+          <div class="article" bind:this={articleEl} ontogglecapture={() => findOpen && finder?.refresh()} onmouseup={onMouseUp} onclick={onArticleClick} onerrorcapture={onImageError}></div>
           {#if !doc.content_html}
             <div class="empty">
               <strong>There is no saved text for this document</strong>
@@ -978,17 +1149,9 @@
             <span class="eyebrow">Tags</span>
             <TagEditor tags={doc.tags} onchange={setTags} bind:input={tagInput} />
           </div>
-          <label>
-            <span class="eyebrow">Document note</span>
-            <textarea
-              bind:this={noteEl}
-              class="input"
-              rows="4"
-              placeholder="Your thoughts about this document…"
-              value={doc.note ?? ''}
-              onchange={(e) => saveNote(e.currentTarget.value)}
-            ></textarea>
-          </label>
+          <div>
+            <NoteField label="Document note" kind="document" of={id} stored={doc.note} send={saveDocumentNote} rows={4} placeholder="Your thoughts about this document…" bind:element={noteEl} />
+          </div>
           <dl>
             <dt>Location</dt>
             <dd>{LOCATION_LABEL[doc.location]}</dd>
@@ -1032,13 +1195,7 @@
             <div class="nb hl-{h.color}">
               <button class="nb-text" onclick={() => jumpTo(h)}>{h.text}</button>
               {#if h.page}<span class="nb-page">p. {h.page}</span>{/if}
-              <textarea
-                class="nb-note"
-                rows={h.note ? Math.min(6, Math.ceil(h.note.length / 34)) : 1}
-                placeholder="Add a note…"
-                value={h.note ?? ''}
-                onchange={(e) => patchHighlight(h, { note: e.currentTarget.value })}
-              ></textarea>
+              <NoteField kind="highlight" of={h.id} stored={h.note} send={saveHighlightNote} rows={h.note ? Math.min(6, Math.ceil(h.note.length / 34)) : 1} placeholder="Add a note…" plain />
               <HighlightTags
                 tags={h.tags}
                 editing={tagging === h.id}
@@ -1319,6 +1476,16 @@
     height: auto;
     border-radius: 8px;
   }
+  .article :global(img.missing) {
+    width: auto;
+    height: auto;
+    color: var(--muted);
+    font-size: 0.85em;
+  }
+  .article :global(img.missing:not([alt])),
+  .article :global(img.missing[alt='']) {
+    display: none;
+  }
   .article :global(figure) {
     margin: 1.6em 0;
   }
@@ -1524,19 +1691,6 @@
     font-size: 11.5px;
     font-variant-numeric: tabular-nums;
   }
-  .nb-note {
-    width: 100%;
-    background: none;
-    border: none;
-    outline: none;
-    resize: none;
-    color: var(--muted);
-    line-height: 1.45;
-    padding: 0;
-  }
-  .nb-note:focus {
-    color: var(--text);
-  }
   .icon-btn.retry {
     color: var(--accent);
   }
@@ -1701,10 +1855,6 @@
     }
     dl {
       align-items: center;
-    }
-    .nb-note {
-      min-height: 40px;
-      padding: 8px 0;
     }
   }
 </style>

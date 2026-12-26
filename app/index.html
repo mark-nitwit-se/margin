@@ -4,6 +4,12 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content" />
     <meta name="theme-color" content="#060a11" />
+    <!-- The version of the build (`vite.config.ts`), which the service worker has too. -->
+    <meta name="margin-build" content="__BUILD__" />
+    <!-- With the credentials, for a server behind a proxy that asks for a password. -->
+    <link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials" />
+    <link rel="icon" type="image/png" href="/icons/icon-192.png" />
+    <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
     <title>Margin</title>
     <script>
       // Sets the theme of this device before the first paint. `src/lib/theme.ts` does the rest.

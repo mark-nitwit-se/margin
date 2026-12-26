@@ -5,6 +5,7 @@
   import ExportSettings from './ExportSettings.svelte';
   import ImageCopies from './ImageCopies.svelte';
   import KeyboardSettings from './KeyboardSettings.svelte';
+  import OfflineSettings from './OfflineSettings.svelte';
   import PeopleSettings from './PeopleSettings.svelte';
   import ThemeChoice from './ThemeChoice.svelte';
 
@@ -63,7 +64,11 @@
     <section>
       <div class="eyebrow">Highlighting</div>
       <label class="toggle">
-        <input type="checkbox" checked={app.settings.autoHighlight} onchange={(e) => app.updateSettings({ autoHighlight: e.currentTarget.checked })} />
+        <input type="checkbox" checked={app.settings.autoHighlight} onchange={(e) => {
+          app.updateSettings({ autoHighlight: e.currentTarget.checked });
+          // Offline, nothing changed.
+          e.currentTarget.checked = app.settings.autoHighlight;
+        }} />
         Highlight text as soon as you select it
       </label>
     </section>
@@ -74,6 +79,8 @@
       <div><button class="btn" onclick={() => app.openImport()}>Import from another app</button></div>
     </section>
 
+    <OfflineSettings />
+
     <ExportSettings />
 
     <ImageCopies />
@@ -82,7 +89,7 @@
       <div class="eyebrow">Server</div>
       <div class="server">
         <code>{app.server}</code>
-        <button class="btn" onclick={() => app.signOut()}>Sign out</button>
+        <button class="btn" onclick={() => app.askSignOut()}>Sign out</button>
         <button class="btn" onclick={() => app.changeServer()}>Use a different server</button>
       </div>
       <p>You are signed in as {app.user?.name} ({app.user?.email}).</p>

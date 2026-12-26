@@ -456,36 +456,42 @@ mod tests {
     use crate::testdb::TestDb;
     use sqlx::Row;
 
+    /// The cases that the clients test too: `app/src/lib/filter.ts` has the same language for lists without a connection.
+    fn cases() -> serde_json::Value {
+        serde_json::from_str(include_str!("filter_cases.json")).unwrap()
+    }
+
+    fn pairs(cases: &serde_json::Value) -> Vec<(&str, &str)> {
+        cases.as_array().unwrap().iter().map(|c| (c[0].as_str().unwrap(), c[1].as_str().unwrap())).collect()
+    }
+
     async fn db() -> TestDb {
         let db = TestDb::new().await;
-        let old = crate::db::now() - Duration::days(60);
-        let now = crate::db::now();
-        let rows = [
-            ("a", "Rust in production", "later", "article", 900, 0.5, now, "https://blog.rust-lang.org/a"),
-            ("b", "Cooking with gas", "archive", "article", 5000, 0.0, old, "https://food.example.com/b"),
-            ("c", "Rust weekly", "feed", "rss", 300, 0.0, now, "https://this-week-in-rust.org/c"),
-            ("d", "A paper", "inbox", "pdf", 0, 0.0, old, ""),
-        ];
-        for (id, title, loc, cat, words, progress, saved, url) in rows {
+        db.run("INSERT INTO imports (user_id, id, format, created_at) VALUES (owner(), 7, 'pocket', now())").await;
+        for doc in cases()["documents"].as_array().unwrap() {
+            let saved = crate::db::now() - Duration::days(if doc["saved"] == "old" { 60 } else { 0 });
+            // The columns have the names of the fields.
             sqlx::query(
-                "INSERT INTO documents (user_id, id, title, location, category, word_count, reading_progress, saved_at, updated_at, url, seen)
-                 VALUES (owner(), $1, $2, $3, $4, $5, $6, $7, $7, $8, $9)",
+                "INSERT INTO documents (user_id, id, title, location, category, word_count, reading_progress, saved_at, updated_at, url, seen, author, site_name,
+                    note, excerpt, status, published_at, published_time, last_opened_at, import_id)
+                 SELECT owner(), id, title, location, category, word_count, reading_progress, $2, $2, url, seen, author, site_name,
+                    note, excerpt, status, published_at, published_time, last_opened_at, import_id FROM jsonb_populate_record(NULL::documents, $1)",
             )
-            .bind(id).bind(title).bind(loc).bind(cat).bind(words).bind(progress).bind(saved).bind(url).bind(loc != "feed")
+            .bind(doc)
+            .bind(saved)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+            sqlx::query("INSERT INTO doc_tags (doc_id, name) SELECT $1->>'id', jsonb_array_elements_text($1->'tags')").bind(doc).execute(&db.pool).await.unwrap();
+            sqlx::query(
+                "INSERT INTO highlights (id, doc_id, text, start_offset, end_offset, created_at, updated_at)
+                 SELECT $1->>'id' || n, $1->>'id', 'x', 0, 1, now(), now() FROM generate_series(1, ($1->>'highlight_count')::int) n",
+            )
+            .bind(doc)
             .execute(&db.pool)
             .await
             .unwrap();
         }
-        db.run("INSERT INTO doc_tags VALUES ('a', 'favorite'), ('b', 'food'), ('b', '100%_done')").await;
-        db.run("UPDATE documents SET status = 'failed', error = 'not found' WHERE id = 'b'").await;
-        db.run("UPDATE documents SET status = 'processing' WHERE id = 'd'").await;
-        db.run("INSERT INTO imports (user_id, id, format, created_at) VALUES (owner(), 7, 'pocket', now())").await;
-        db.run("UPDATE documents SET import_id = 7 WHERE id IN ('a', 'b')").await;
-        db.run("UPDATE documents SET author = 'Zoë ÅNGSTRÖM', site_name = 'Rust Blog', note = '' WHERE id = 'a'").await;
-        // A date in the words of the source, and one that is not a date.
-        db.run("UPDATE documents SET published_at = '2024-02-29', published_time = '2024-02-29T00:00:00Z', last_opened_at = '2026-03-31T23:59:59.999Z' WHERE id = 'a'").await;
-        db.run("UPDATE documents SET published_at = 'last spring' WHERE id = 'b'").await;
-        db.run("INSERT INTO highlights (id, doc_id, text, start_offset, end_offset, created_at, updated_at) VALUES ('h', 'b', 'x', 0, 1, now(), now())").await;
         db
     }
 
@@ -500,94 +506,8 @@ mod tests {
 
     #[tokio::test]
     async fn queries() {
-        let db = db().await;
-        for (q, want) in [
-            ("tag:favorite", "a"),
-            ("tag:Favorite", "a"),
-            ("tag__not:favorite", "bcd"),
-            ("tag__exists:false", "cd"),
-            ("tag__exists:true", "ab"),
-            ("tag__contains:AVO", "a"),
-            // % and _ are ordinary characters.
-            ("tag__contains:0%_d", "b"),
-            ("tag__contains:%", "b"),
-            ("title__contains:%", ""),
-            (r#"feed:true AND title__contains:"rust""#, "c"),
-            ("feed:false title__contains:RUST", "a"),
-            ("rust", "ac"),
-            ("location:later OR location:archive", "ab"),
-            ("(location:later OR location:archive) AND words__gt:1000", "b"),
-            ("location:later OR location:archive AND words__gt:1000", "ab"),
-            ("location__not:feed", "abd"),
-            ("NOT type:article", "cd"),
-            ("type:pdf", "d"),
-            ("words__lt:1200 words__gt:0", "ac"),
-            ("words:900", "a"),
-            ("words__gte:900 words__lte:5000", "ab"),
-            ("words__gt:899.5 words__lt:900.5", "a"),
-            ("progress__gt:25", "a"),
-            ("progress:50%", "a"),
-            ("seen:false", "c"),
-            ("seen__not:false", "abd"),
-            ("domain:rust-lang.org", "a"),
-            ("domain:RUST-lang.org", "a"),
-            ("domain__not:rust-lang.org", "bcd"),
-            (r#"title:"a paper""#, "d"),
-            (r#"title__not:"a paper""#, "abc"),
-            // Upper and lower case are the same for letters with accents too.
-            ("author:\"zoë ångström\"", "a"),
-            ("author__contains:ångs", "a"),
-            ("author__exists:false", "bcd"),
-            ("author__not:zoe", "abcd"),
-            ("site:\"rust blog\"", "a"),
-            ("note__exists:true", ""),
-            ("note__exists:false", "abcd"),
-            ("highlights__gt:0", "b"),
-            ("highlights:0", "acd"),
-            ("status:failed", "b"),
-            ("status:Processing", "d"),
-            ("status:ready", "ac"),
-            ("status__not:ready", "bd"),
-            ("import__exists:true", "ab"),
-            ("import__exists:false", "cd"),
-            ("import:7", "ab"),
-            ("import:8", ""),
-            ("import__not:7", "cd"),
-        ] {
-            assert_eq!(ids(&db, q).await, want, "{q}");
-        }
-    }
-
-    #[tokio::test]
-    async fn dates() {
-        let db = db().await;
-        for (q, want) in [
-            ("saved__gt:2w", "ac"),
-            ("saved__lt:2w", "bd"),
-            ("saved__gt:1y", "abcd"),
-            ("saved__gt:2020", "abcd"),
-            ("published:2024", "a"),
-            ("published:2024-02", "a"),
-            ("published:2024-02-29", "a"),
-            ("published:2024-03", ""),
-            ("published__not:2024-03", "a"),
-            ("published__gte:2024-02-29", "a"),
-            ("published__lt:2024-02-29", ""),
-            ("published__exists:true", "ab"),
-            ("published__exists:false", "cd"),
-            // The last millisecond of a period belongs to it.
-            ("opened:2026-03-31", "a"),
-            ("opened:2026-03", "a"),
-            ("opened:2026-03-31T23", "a"),
-            ("opened:2026-03-31T23:59", "a"),
-            ("opened:2026-03-31T23:59:59", "a"),
-            ("opened:2026-03-31T23:59:59.999Z", "a"),
-            ("opened:2026-04", ""),
-            ("opened__lt:2026-04-01", "a"),
-            ("opened__exists:true", "a"),
-            ("opened__exists:false", "bcd"),
-            ("updated__exists:true", "abcd"),
-        ] {
+        let (db, cases) = (db().await, cases());
+        for (q, want) in pairs(&cases["queries"]).into_iter().chain(pairs(&cases["queries_for_the_server_only"])) {
             assert_eq!(ids(&db, q).await, want, "{q}");
         }
     }
@@ -604,9 +524,8 @@ mod tests {
 
     #[test]
     fn errors() {
-        for q in ["", "tag:", "(tag:a", "tag:a)", "AND tag:a", "tag:a OR", "colour:red", "words__gt:many", "words:nan", "title__gt:a", "location:nowhere", "status:broken", "status__gt:ready", "import:x", "import__exists:maybe", "import__gt:1", r#"title:"open"#,
-            "saved:soon", "saved:2026-13", "saved:2026-02-30", "saved__gt:9999999999999999999y", "saved__gt:999999999999y", "saved__contains:2026"] {
-            assert!(check(q).is_err(), "{q} must fail");
+        for (q, message) in pairs(&cases()["errors"]) {
+            assert_eq!(check(q).unwrap_err(), message, "{q}");
         }
     }
 

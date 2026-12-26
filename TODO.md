@@ -17,9 +17,12 @@ BookOrbit is the model for how the project is packaged and run, as well as for t
 - [ ] **The rest of the Docker setup.** Secrets from files (`*_FILE`) and `APP_URL`, as BookOrbit has them, when something needs them. A published image for amd64 and arm64, so that nobody has to build it. A guide for a reverse proxy.
 - [ ] **Where the public server runs.** Open. A container host with managed Postgres (Fly.io, Railway, a VM). Vercel can host the static web UI and a sign-up site, not the server.
 - [ ] **More for accounts.** Email (invitations, password reset, confirming an address), magic links, OIDC, two-factor sign-in, a change of email address, limits and quotas per user, and an export of all data of a user. Needed before a public server: email and quotas.
-- [ ] **Offline sync.** The server part is done: `GET /api/sync` says what changed since a number, and `POST /api/sync/content` gives the content of many documents. The plan is in `docs/DECISIONS.md`. Left:
-  - [ ] **Reading offline.** A local copy in IndexedDB that lists, counts, filters and the reader use, filled in the background, and a service worker for the web UI. Three things need data that a sync does not have: the filters `import:` and `published:` (the columns `import_id` and `published_time`), the Daily Digest, and a search that gives the same results as the server.
+- [ ] **Offline sync.** The server part and reading offline are done (see `docs/DECISIONS.md`). Left:
   - [ ] **Changes made offline.** A queue on the device, sent in order. First make the routes that add something safe to send twice: a new highlight, view, uploaded PDF or import is there twice when the first answer was lost. They need an id from the client.
+  - [ ] **PDFs and images offline.** The copy has only text. Both need a limit on the space that they take.
+  - [ ] **Full text search offline,** with the results of the server. Today it looks in titles, authors, sites, summaries, notes and tags.
+  - [ ] **The Daily Digest offline,** and the filters `import:` and `published:`. A sync does not have the columns `import_id` and `published_time`, nor the digest.
+  - [ ] **Every read from the copy,** also online, so that lists and documents show without a wait. Needs the search first.
 - [ ] **Push channel.** Replace polling with server-sent events (or a websocket). Sync needs it too: `sync_next` in the database can send a `NOTIFY` with the user, which PostgreSQL delivers after the commit, and the client then asks `GET /api/sync`.
 - [ ] **API version.** Put the API under `/api/v1` and state what is stable, before the extension, the command line tool and mobile apps depend on it.
 
@@ -105,6 +108,8 @@ No agent can see the app window, so a person must check these.
 - [ ] `Ctrl+F` in the reader in Firefox (`⌘F` on a Mac): the matches are marked in an article and in a PDF, Enter and Escape work, and typing with pauses keeps every letter. Do it once in a Firefox before 140 too, which has no CSS Custom Highlight API and selects the match.
 - [ ] `Shift+T` after a highlight opens its tags, and the arrow keys and Enter take a suggestion.
 
+- [ ] Offline in the app: with the server stopped, Margin.app starts and shows the library, a kept article opens, "Offline" is in the sidebar, and all goes back to normal when the server runs again. The app has no service worker and needs none.
+
 ### To check by hand in Chrome
 
 No agent has loaded the extension in a real Chrome. Its popup was tested in a normal page with a stub of `chrome.*`.
@@ -115,6 +120,9 @@ No agent has loaded the extension in a real Chrome. Its popup was tested in a no
 - [ ] `Alt+Shift+S` opens the popup and saves the page.
 - [ ] A very large page (some MB) is saved, and one over 10 MB gets the plain message. So do a `chrome://` page, the Web Store and a PDF.
 - [ ] "Open in Margin" opens a tab.
+
+- [ ] The sign-in page of a proxy in front of Margin (Cloudflare Access, for example) after its session has ended: the status line says "Server not reached", and Reload shows that page. Only a simulated 403 page was tested.
+- [ ] Offline in Firefox and Safari: only the Browser pane (Chromium) was tested. Also a private window, where Settings must say why there is no copy.
 
 ### To check by hand on a phone
 
@@ -132,6 +140,9 @@ The phone layout was only seen in a browser pane of 375 and 320 px that emulates
 - [ ] "Next document" and "Previous document" in the "More" menu of the reader, and "Bump to top", "Toggle seen" and "Edit metadata" in the menu of a row.
 - [ ] "Find in document" in the "More" menu: the on-screen keyboard opens, the bar stays in view above the text, the current match is not behind the keyboard, and the buttons do not close the keyboard.
 - [ ] The tags of a highlight in the Notebook: a tap on a suggestion adds it and keeps the keyboard open.
+
+- [ ] Add to Home Screen in Safari on an iPhone, with a server on https: the icon (it has transparent corners, which iOS can fill with black), the start without a connection, and the status bar in each theme.
+- [ ] Safari deletes the data of a site that was not used for 7 days, but not of one on the Home Screen. Check that a new sync brings the copy back.
 
 ### Server
 
@@ -186,6 +197,17 @@ The phone layout was only seen in a browser pane of 375 and 320 px that emulates
 
 ### UI
 
+- [ ] A server that hangs in place of being off makes a start without a connection take about 3.4 seconds. In an open app, a list waits for it for up to 19 seconds before the copy shows it: a shorter wait would call a slow server offline. A window in which nobody does anything sees up to 30 seconds late that the server is gone.
+- [ ] A change that waits for a server that hangs shows nothing until the answer or the end of the connection, which can take minutes.
+- [ ] With 50,000 documents on the device (measured on the Mac of the owner in Chromium), an offline list takes 80 to 140 ms and the first search after a start 220 ms, all on the main thread. The next searches take 60 ms. A phone is slower, and was not measured.
+- [ ] The offline lists compare text with `toLowerCase` of JavaScript, and the server with `lower()` of PostgreSQL. For unusual letters (the Turkish İ, for example) the results can differ.
+- [ ] After a long time without a connection, a document opened from the copy can show old tags until the server answers. Tags are sent as a whole list, so an edit in that moment takes back what another device changed.
+- [ ] A window that closes while the focus is still in the field of a note loses what was typed: the draft is stored when the user leaves the field.
+- [ ] "Remove the copy from this device" also forgets a reading progress that was not sent yet, without a word. An invitation link that another person uses in a browser where somebody is signed in does the same, also with notes.
+- [ ] A note that did not reach the server stays on the device as a draft, and nothing sends it by itself. That comes with the changes made offline.
+- [ ] A plain http address has no service worker, so the web UI cannot start there without a connection. Reading goes on while the page is open.
+- [ ] Texts of opened documents stay on the device without a limit.
+- [ ] A full disk was only simulated in a browser (an aborted transaction with `QuotaExceededError`), never with a disk that is really full.
 - [ ] In the dark theme, the weakest text (`--faint`) has a contrast below 3:1 on the page background and on the focused row (2.7:1), and an article text on a yellow highlight under the mouse has 4.1:1. The other themes pass.
 - [ ] Feed folders whose names differ only in capitals are two folders. Nothing warns about it.
 - [ ] A slow answer to a feed list request can put an older list back for a moment (no sequence counter for `feeds`).

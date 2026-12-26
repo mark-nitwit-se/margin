@@ -103,7 +103,7 @@
     <button class="btn" disabled={!name.trim() || name.trim() === app.user?.name}>Save</button>
   </form>
   <p>{app.isAdmin ? 'You are an administrator of this server.' : 'You are a member of this server.'}</p>
-  <div><button class="btn" onclick={() => app.signOut()}>Sign out</button></div>
+  <div><button class="btn" onclick={() => app.askSignOut()}>Sign out</button></div>
 </section>
 
 <section>

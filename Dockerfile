@@ -7,6 +7,7 @@ WORKDIR /build
 COPY app/package.json app/pnpm-lock.yaml ./
 RUN pnpm install --frozen-lockfile
 COPY app/index.html app/tsconfig.json app/svelte.config.js app/vite.config.ts ./
+COPY app/public ./public
 COPY app/src ./src
 RUN pnpm build
 

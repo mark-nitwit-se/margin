@@ -1,0 +1,15 @@
+{
+  "name": "Margin",
+  "short_name": "Margin",
+  "description": "Save, read and highlight articles, PDFs and feeds on your own server.",
+  "id": "/",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "theme_color": "#060a11",
+  "background_color": "#060a11",
+  "icons": [
+    { "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png" }
+  ]
+}

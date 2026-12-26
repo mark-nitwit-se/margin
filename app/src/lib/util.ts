@@ -159,3 +159,10 @@ export async function copyText(text: string): Promise<boolean> {
     return done;
   }
 }
+
+/** The time of today such as 10:42, and with the date for another day. */
+export function clock(time: number): string {
+  const at = new Date(time);
+  const day = at.toDateString() === new Date().toDateString() ? {} : ({ day: 'numeric', month: 'short' } as const);
+  return at.toLocaleString(undefined, { ...day, hour: '2-digit', minute: '2-digit' });
+}

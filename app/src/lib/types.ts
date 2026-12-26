@@ -15,6 +15,21 @@ export interface Metadata {
   image_url: string;
 }
 
+/** What a list shows, as `GET /api/documents` takes it. `lists.ts` gives the same lists without a connection. */
+export interface ListParams {
+  location?: string;
+  category?: string;
+  tag?: string;
+  feed_id?: string;
+  folder?: string;
+  seen?: boolean;
+  q?: string;
+  filter?: string;
+  sort?: string;
+  limit?: number;
+  offset?: number;
+}
+
 export interface Doc {
   id: string;
   url: string | null;

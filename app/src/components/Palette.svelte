@@ -44,7 +44,7 @@
     { label: `Your account (${app.user?.name})`, run: () => app.navigate({ kind: 'settings', tab: 'account' }) },
     { label: 'API tokens', run: () => app.navigate({ kind: 'settings', tab: 'account', section: 'tokens' }) },
     ...(app.isAdmin ? [{ label: 'Manage people', run: () => app.navigate({ kind: 'settings', tab: 'people' }) }] : []),
-    { label: 'Sign out', run: () => app.signOut() },
+    { label: 'Sign out', run: () => app.askSignOut() },
     { label: 'Undo', keys: app.keyOf('everywhere.undo'), run: () => app.undo() },
     { label: 'Show keyboard shortcuts', keys: app.keyOf('everywhere.help'), run: () => (app.helpOpen = true) },
     { label: 'Change keyboard shortcuts', run: () => app.navigate({ kind: 'settings', tab: 'keyboard' }) },

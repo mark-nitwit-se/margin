@@ -54,8 +54,9 @@
         api.docs({ location: 'feed', seen: false, limit: 6 }),
         api.allHighlights(),
       ]);
-      ci = 0;
-      hi = highlights.length ? Math.floor(Date.now() / 86400000) % highlights.length : 0;
+      ci = Math.min(ci, Math.max(0, continuing.length - 1));
+      // A new load, after a change on another device, leaves the user where they are.
+      if (!loaded || hi >= highlights.length) hi = highlights.length ? Math.floor(Date.now() / 86400000) % highlights.length : 0;
       loaded = true;
     } catch (e) {
       app.error(e);

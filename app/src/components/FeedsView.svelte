@@ -1,5 +1,6 @@
 <script lang="ts">
   import { api } from '../lib/api';
+  import { connection } from '../lib/connection.svelte';
   import { app } from '../lib/state.svelte';
   import type { Feed, FeedFolder } from '../lib/types';
   import { relativeDate } from '../lib/util';
@@ -68,7 +69,7 @@
   }
 
   async function remove(id: string, title: string) {
-    if (!confirm(`Unsubscribe from "${title}"? Its items in the Feed go away. Items that you moved to the Library stay.`)) return;
+    if (!connection.mayChange() || !confirm(`Unsubscribe from "${title}"? Its items in the Feed go away. Items that you moved to the Library stay.`)) return;
     app.setFeeds(await api.removeFeed(id));
     app.refreshMeta();
   }

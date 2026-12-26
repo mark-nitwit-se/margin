@@ -45,6 +45,8 @@
     waiters: (() => void)[];
   }
 
+  /** The files of an older version of the app are gone after an update of the server. */
+  const OLD_PAGE = 'A part of the app did not load. Reload the page to get the new version.';
   const PAD = 18;
   const GAP = 14;
   /** Upper limit of canvas pixels, so zoomed pages stay below the WebKit canvas limit. */
@@ -83,7 +85,9 @@
 
     (async () => {
       try {
-        pdfjs = await import('pdfjs-dist');
+        pdfjs = await import('pdfjs-dist').catch((): never => {
+          throw new Error(OLD_PAGE);
+        });
         pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
         if (destroyed) return;
         loadingTask = pdfjs.getDocument({
@@ -147,7 +151,9 @@
         ro.observe(scrollEl);
         requestAnimationFrame(() => (ready = true));
       } catch (e) {
-        if (!destroyed) error = (e as Error).message || 'The PDF did not open.';
+        const message = (e as Error).message || 'The PDF did not open.';
+        // Its worker is a file of its own.
+        if (!destroyed) error = /worker/i.test(message) ? OLD_PAGE : message;
         loading = false;
         setOpened(0);
       }

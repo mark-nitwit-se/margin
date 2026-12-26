@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { connection } from '../lib/connection.svelte';
   import { app } from '../lib/state.svelte';
   import type { SavedView } from '../lib/types';
   import { focusAfterKey } from '../lib/util';
@@ -84,7 +85,7 @@
           <button class={['icon-btn', view.on_home && 'active']} title="Show on Home" onclick={() => app.showOnHome(view, !view.on_home)}>
             <House size={15} />
           </button>
-          <button class="icon-btn" title="Delete" onclick={() => confirm(`Delete the view "${view.name}"?`) && app.removeView(view.id)}><Trash2 size={15} /></button>
+          <button class="icon-btn" title="Delete" onclick={() => connection.mayChange() && confirm(`Delete the view "${view.name}"?`) && app.removeView(view.id)}><Trash2 size={15} /></button>
         </div>
       {/each}
     </div>

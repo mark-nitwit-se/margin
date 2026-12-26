@@ -20,14 +20,34 @@ export function prepareArticle(html: string, images: StoredImage[]): DocumentFra
     const original = img.getAttribute('src');
     const hash = original !== null && hashes.get(original);
     if (!hash) continue;
-    for (const name of ['src', 'srcset', 'sizes']) img.removeAttribute(name);
-    img.dataset.stored = hash;
-    img.dataset.original = original;
-    img.closest('picture')?.querySelectorAll('source').forEach((source) => source.remove());
+    useCopy(img, original, hash);
   }
   const out = inert.createDocumentFragment();
   while (root.firstChild) out.append(root.firstChild);
   return out;
+}
+
+/** Takes the original address from an image, and marks it for its copy. */
+function useCopy(img: HTMLImageElement, original: string, hash: string) {
+  for (const name of ['src', 'srcset', 'sizes']) img.removeAttribute(name);
+  img.dataset.stored = hash;
+  img.dataset.original = original;
+  img.closest('picture')?.querySelectorAll('source').forEach((source) => source.remove());
+}
+
+/**
+ * Gives the images that did not load their stored copies, which came after the article was shown. The others stay as they are
+ * until the article is made again, so that nothing moves and a selection stays.
+ */
+export function adoptCopies(root: HTMLElement, images: StoredImage[]) {
+  const hashes = new Map(images.map((i) => [i.url, i.hash]));
+  for (const img of root.querySelectorAll<HTMLImageElement>('img:not([data-stored])')) {
+    const original = img.getAttribute('src');
+    const hash = original !== null && hashes.get(original);
+    if (!hash || !img.complete || img.naturalWidth) continue;
+    useCopy(img, original, hash);
+    img.classList.remove('missing');
+  }
 }
 
 /** How many images are fetched at the same time. */
@@ -67,7 +87,8 @@ export class StoredImages {
     this.observer = observer;
     for (const img of root.querySelectorAll<HTMLImageElement>('img[data-stored]')) {
       const address = this.ready.get(img.dataset.stored!);
-      if (address) img.src = address;
+      // A new `src` would load it again, also when it is the same.
+      if (address) img.src === address || (img.src = address);
       else observer.observe(img);
     }
   }
@@ -89,7 +110,8 @@ export class StoredImages {
       if (!fetched) this.pending.set(hash, (fetched = this.fetch(hash)));
       address = await fetched;
     } catch {
-      // The original site may still have it.
+      // The original site may still have it. The next `show` tries the copy again.
+      this.pending.delete(hash);
       address = img.dataset.original ?? '';
     }
     if (!this.closed) img.src = address;

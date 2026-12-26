@@ -207,6 +207,14 @@ curl -X POST https://your-server/api/documents \
 
 `location` (`inbox`, `later`, `shortlist` or `archive`) and `tags` (a list of names) are optional fields. To test a token without saving anything, send `GET /api/token` with the same `Authorization` header: the answer has the name of the token.
 
+## Read offline
+
+Margin keeps a copy of your library on each device where you sign in. Without a connection you see your lists, tags, views and highlights, and you can read the articles in Inbox, Later and Shortlist, and all that you opened on this device. In Settings, General, Offline you can keep the whole library, or remove the copy. The copy is not encrypted, and it is deleted when you sign out. If a note or your reading progress has not reached the server yet, Margin asks first.
+
+What needs a connection: every change (your reading progress is kept and sent later), PDFs, images, the Daily Digest, and search in the full text.
+
+The web app can start without a connection only if the address of your server starts with `https` (or is `localhost`). Browsers demand this. On an iPhone, open your server in Safari and choose Share, Add to Home Screen. In Chrome, choose Install in the menu.
+
 ## What works
 
 - Many users on one server: invitations, administrators and members, password reset links, open registration, a list of signed-in devices
@@ -220,6 +228,7 @@ curl -X POST https://your-server/api/documents \
 - Highlights by selection or by keyboard, notes, colours, a Notebook with Markdown export
 - Document tags, document notes, favourites, full text search, Trash, undo
 - Filtered views: saved queries such as `tag:favorite AND words__lt:1500`, pinned to the sidebar or to Home. The app has a query reference on the Views screen.
-- A layout for phones in the web UI
+- A layout for phones in the web UI, which can be added to the Home Screen
+- Reading offline, from a copy on the device
 - Exports: documents as CSV, feeds as OPML, highlights as Markdown, uploaded files as a ZIP
 - Command palette and single-key shortcuts (press `?` in the app), which can be changed in Settings

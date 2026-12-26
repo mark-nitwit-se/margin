@@ -1,6 +1,12 @@
+import { connection } from './connection.svelte';
+import { copy, NotHere } from './copy';
+import { isAnswer, OfflineError, Requests } from './requests';
 import type {
-  AccountLink, ApiToken, Counts, Device, Digest, Doc, ExportCounts, ExportKind, Feed, FullText, Highlight, ImportRecord, ImportSummary, Invite, Location, NewLink, Person, Role, SavedView, ServerStatus, Settings, SignedIn, SyncAnswer, SyncContent, Tag, User,
+  AccountLink, ApiToken, Counts, Device, Digest, Doc, ExportCounts, ExportKind, Feed, FullText, Highlight, ImportRecord, ImportSummary, Invite, ListParams, Location, NewLink, Person, Role, SavedView, ServerStatus, Settings, SignedIn, SyncAnswer, SyncContent, Tag, User,
 } from './types';
+
+export type { ListParams };
+export { ApiError, isSessionError, OfflineError } from './requests';
 
 export const isTauri = '__TAURI_INTERNALS__' in window;
 
@@ -18,67 +24,26 @@ const fetcher: Promise<typeof fetch> = isTauri
   ? import('@tauri-apps/plugin-http').then((m) => m.fetch as typeof fetch)
   : Promise.resolve((input: RequestInfo | URL, init?: RequestInit) => fetch(input, init));
 
-let base = '';
-/** The token of the session. Empty when nobody is signed in. */
-let token = '';
-let onSessionEnd = () => {};
+const requests = new Requests(fetcher, connection, copy);
 
 export function configure(server: string, sessionToken: string) {
-  base = server;
-  token = sessionToken;
+  requests.base = server;
+  requests.token = sessionToken;
 }
 
-/** Sets what happens when the server does not know the session any more: it ended, or an admin turned the account off. */
+/** Sets what happens when the server does not know the session any more. */
 export function whenSessionEnds(run: () => void) {
-  onSessionEnd = run;
+  requests.onSessionEnd = run;
 }
 
-export class ApiError extends Error {
-  constructor(public status: number, message: string) {
-    super(message);
-  }
+/** Sets what happens after a change by this client, so that the copy gets it soon. The path says what it was about. */
+export function whenChanged(run: (path: string) => void) {
+  requests.onChange = run;
 }
 
-/** The session changed while the request was on its way. The answer is for a different user, so nobody gets it. */
-const OTHER_SESSION = -1;
-
-/** True for an error that the user does not have to see: the sign-in screen is there already. */
-export const isSessionError = (e: unknown) => e instanceof ApiError && (e.status === 401 || e.status === OTHER_SESSION);
-
-function headersFor(sent: string): Record<string, string> {
-  return sent ? { Authorization: `Bearer ${sent}` } : {};
-}
-
-function checkSession(res: Response, sent: string) {
-  if (sent !== token) throw new ApiError(OTHER_SESSION, 'You signed out.');
-  if (res.status === 401 && sent) onSessionEnd();
-}
-
-async function req<T>(method: string, path: string, body?: unknown): Promise<T> {
-  const sent = token;
-  const headers = headersFor(sent);
-  let payload: BodyInit | undefined;
-  if (body instanceof FormData) payload = body;
-  else if (body !== undefined) {
-    headers['Content-Type'] = 'application/json';
-    payload = JSON.stringify(body);
-  }
-  let res: Response;
-  try {
-    res = await (await fetcher)(base + path, { method, headers, body: payload });
-  } catch {
-    throw new ApiError(0, 'The server did not answer.');
-  }
-  checkSession(res, sent);
-  if (!res.ok) {
-    let message = `Request failed (${res.status}).`;
-    try {
-      message = (await res.json()).error ?? message;
-    } catch {}
-    throw new ApiError(res.status, message);
-  }
-  return res.json();
-}
+const req = requests.plain.bind(requests);
+const read = requests.read.bind(requests);
+const change = requests.change.bind(requests);
 
 type Params = Record<string, string | number | boolean | undefined>;
 
@@ -90,20 +55,6 @@ function qs(params: Params) {
   for (const [k, v] of given(params)) p.set(k, String(v));
   const s = p.toString();
   return s ? `?${s}` : '';
-}
-
-export interface ListParams {
-  location?: string;
-  category?: string;
-  tag?: string;
-  feed_id?: string;
-  folder?: string;
-  seen?: boolean;
-  q?: string;
-  filter?: string;
-  sort?: string;
-  limit?: number;
-  offset?: number;
 }
 
 /** The documents of a bulk action: all of a list, also those after the limit of a page, or these ids for an undo. */
@@ -127,14 +78,22 @@ export interface BulkAnswer {
   made_seen?: string[];
 }
 
-function bulk(select: BulkSelect, action: BulkAction | { count: true }) {
+/** Only asks, although it is a POST. */
+function count(body: unknown) {
+  if (connection.offline) throw new OfflineError();
+  return req<BulkAnswer>('POST', '/api/documents/bulk', body);
+}
+
+async function bulk(select: BulkSelect, action: BulkAction | { count: true }) {
   // The same parameters as in `docs`, so that this is the same list.
   if ('list' in select) select = { list: Object.fromEntries(given({ ...select.list })) };
-  return req<BulkAnswer>('POST', '/api/documents/bulk', { select, action });
+  const body = { select, action };
+  return 'count' in action ? count(body) : change<BulkAnswer>('POST', '/api/documents/bulk', body);
 }
 
 export const api = {
-  status: () => req<ServerStatus>('GET', '/api/status'),
+  /** Offline, a copy means that somebody is signed in, which is all that the start of the app asks. */
+  status: () => read<ServerStatus>('/api/status', async () => ({ name: 'margin-server', version: '', setup_required: false, registration_open: false })),
   setup: (b: { setup_token: string; email: string; name: string; password: string; device: string }) => req<SignedIn>('POST', '/api/setup', b),
   signIn: (b: { email: string; password: string; device: string }) => req<SignedIn>('POST', '/api/auth/sign-in', b),
   register: (b: { email: string; name: string; password: string; device: string }) => req<SignedIn>('POST', '/api/auth/register', b),
@@ -143,96 +102,114 @@ export const api = {
   resetPassword: (b: { token: string; password: string; device: string }) => req<SignedIn>('POST', '/api/auth/reset-password', b),
   signOut: () => req<unknown>('POST', '/api/auth/sign-out'),
 
-  me: () => req<User>('GET', '/api/me'),
-  rename: (name: string) => req<User>('PATCH', '/api/me', { name }),
-  changePassword: (current_password: string, new_password: string) => req<unknown>('POST', '/api/me/password', { current_password, new_password }),
-  deleteMe: (password: string) => req<unknown>('POST', '/api/me/delete', { password }),
-  devices: () => req<Device[]>('GET', '/api/me/sessions'),
-  endDevice: (id: string) => req<unknown>('DELETE', `/api/me/sessions/${id}`),
-  endOtherDevices: () => req<{ ended: number }>('POST', '/api/me/sessions/end-others'),
-  tokens: () => req<ApiToken[]>('GET', '/api/account/tokens'),
+  me: () => read<User>('/api/me', () => copy.user()),
+  rename: (name: string) => change<User>('PATCH', '/api/me', { name }),
+  changePassword: (current_password: string, new_password: string) => change<unknown>('POST', '/api/me/password', { current_password, new_password }),
+  deleteMe: (password: string) => change<unknown>('POST', '/api/me/delete', { password }),
+  devices: () => read<Device[]>('/api/me/sessions'),
+  endDevice: (id: string) => change<unknown>('DELETE', `/api/me/sessions/${id}`),
+  endOtherDevices: () => change<{ ended: number }>('POST', '/api/me/sessions/end-others'),
+  tokens: () => read<ApiToken[]>('/api/account/tokens'),
   /** The answer has the token itself, this one time only. */
-  createToken: (name: string) => req<ApiToken & { token: string }>('POST', '/api/account/tokens', { name }),
-  revokeToken: (id: string) => req<unknown>('DELETE', `/api/account/tokens/${id}`),
+  createToken: (name: string) => change<ApiToken & { token: string }>('POST', '/api/account/tokens', { name }),
+  revokeToken: (id: string) => change<unknown>('DELETE', `/api/account/tokens/${id}`),
 
-  people: () => req<Person[]>('GET', '/api/admin/users'),
-  updatePerson: (id: string, patch: { role?: Role; disabled?: boolean }) => req<unknown>('PATCH', `/api/admin/users/${id}`, patch),
-  removePerson: (id: string) => req<unknown>('DELETE', `/api/admin/users/${id}`),
-  resetLink: (id: string) => req<NewLink>('POST', `/api/admin/users/${id}/reset-link`),
-  invites: () => req<Invite[]>('GET', '/api/admin/invites'),
-  invite: (email: string, role: Role) => req<NewLink>('POST', '/api/admin/invites', { email, role }),
-  removeInvite: (id: string) => req<unknown>('DELETE', `/api/admin/invites/${id}`),
-  serverSettings: () => req<{ registration_open: boolean }>('GET', '/api/admin/settings'),
-  saveServerSettings: (patch: { registration_open: boolean }) => req<{ registration_open: boolean }>('PATCH', '/api/admin/settings', patch),
+  people: () => read<Person[]>('/api/admin/users'),
+  updatePerson: (id: string, patch: { role?: Role; disabled?: boolean }) => change<unknown>('PATCH', `/api/admin/users/${id}`, patch),
+  removePerson: (id: string) => change<unknown>('DELETE', `/api/admin/users/${id}`),
+  resetLink: (id: string) => change<NewLink>('POST', `/api/admin/users/${id}/reset-link`),
+  invites: () => read<Invite[]>('/api/admin/invites'),
+  invite: (email: string, role: Role) => change<NewLink>('POST', '/api/admin/invites', { email, role }),
+  removeInvite: (id: string) => change<unknown>('DELETE', `/api/admin/invites/${id}`),
+  serverSettings: () => read<{ registration_open: boolean }>('/api/admin/settings'),
+  saveServerSettings: (patch: { registration_open: boolean }) => change<{ registration_open: boolean }>('PATCH', '/api/admin/settings', patch),
 
-  counts: () => req<Counts>('GET', '/api/counts'),
+  counts: () => read<Counts>('/api/counts', copy.counts),
   /** `day` is the date here, such as 2026-01-31: the server does not know the time zone. */
-  digest: (day: string) => req<Digest>('GET', '/api/digest' + qs({ day })),
-  docs: (p: ListParams = {}) => req<Doc[]>('GET', '/api/documents' + qs({ ...p })),
-  doc: (id: string) => req<Doc>('GET', `/api/documents/${id}`),
-  save: (url: string, location: string, tags: string[] = []) => req<Doc>('POST', '/api/documents', { url, location, tags }),
+  digest: (day: string) => read<Digest>('/api/digest' + qs({ day })),
+  docs: (p: ListParams = {}) => read<Doc[]>('/api/documents' + qs({ ...p }), () => copy.docs(p)),
+  /** A document with its text, for the reader. The server notes that it was opened, and the copy keeps the text. */
+  async doc(id: string) {
+    let local = false;
+    const doc = await read<Doc>(`/api/documents/${id}`, () => ((local = true), copy.doc(id)));
+    if (!local) {
+      copy.loaded(doc);
+      requests.onChange(`/api/documents/${id}`);
+    }
+    return doc;
+  },
+  save: (url: string, location: string, tags: string[] = []) => change<Doc>('POST', '/api/documents', { url, location, tags }),
   upload: (file: File) => {
     const form = new FormData();
     form.append('file', file);
-    return req<Doc>('POST', '/api/documents/upload', form);
+    return change<Doc>('POST', '/api/documents/upload', form);
   },
   /**
    * `as_found`: the metadata in this patch that is not an edit but what Margin found, for an undo.
    * `feed_text`: the reader shows the text of a feed item, not its full article. The server then ignores a progress that is about the wrong text.
    */
-  update: (id: string, patch: Partial<Doc> & { bump?: boolean; feed_text?: boolean; as_found?: string[] }) => req<Doc>('PATCH', `/api/documents/${id}`, patch),
-  remove: (id: string, permanent = false) => req<unknown>('DELETE', `/api/documents/${id}` + qs({ permanent: permanent || undefined })),
-  restore: (id: string) => req<Doc>('POST', `/api/documents/${id}/restore`),
-  retry: (id: string) => req<Doc>('POST', `/api/documents/${id}/retry`),
+  update: (id: string, patch: Partial<Doc> & { bump?: boolean; feed_text?: boolean; as_found?: string[] }) => change<Doc>('PATCH', `/api/documents/${id}`, patch),
+  /** Offline, the copy keeps the progress, and the next sync sends it. */
+  async saveProgress(id: string, reading_progress: number, feed_text: boolean) {
+    try {
+      if (connection.offline) throw new OfflineError();
+      await requests.send<Doc>('PATCH', `/api/documents/${id}`, { reading_progress, feed_text });
+      copy.progressSaved(id, reading_progress).catch(() => {});
+    } catch (e) {
+      if (isAnswer(e)) throw e;
+      await copy.keepProgress(id, reading_progress, feed_text);
+    }
+  },
+  remove: (id: string, permanent = false) => change<unknown>('DELETE', `/api/documents/${id}` + qs({ permanent: permanent || undefined })),
+  restore: (id: string) => change<Doc>('POST', `/api/documents/${id}/restore`),
+  retry: (id: string) => change<Doc>('POST', `/api/documents/${id}/retry`),
   /** Asks for the full article of a feed item, if nobody did yet, and says how far that is. `retry` asks again after a failure. */
-  fullText: (id: string, retry = false) => req<{ full_text: FullText | null }>('POST', `/api/documents/${id}/full-text` + qs({ retry: retry || undefined })),
-  emptyTrash: () => req<unknown>('POST', '/api/trash/empty'),
+  fullText: async (id: string, retry = false) => {
+    // The reader asks by itself, so there is nothing to tell the user.
+    if (connection.offline) throw new OfflineError();
+    return requests.send<{ full_text: FullText | null }>('POST', `/api/documents/${id}/full-text` + qs({ retry: retry || undefined }));
+  },
+  emptyTrash: () => change<unknown>('POST', '/api/trash/empty'),
   bulk: (select: BulkSelect, action: BulkAction) => bulk(select, action),
   /** How many documents a list has. */
   countDocs: async (list: ListParams) => (await bulk({ list }, { count: true })).count,
-  bulkMove: (from: string, to: string) => req<unknown>('POST', '/api/documents/bulk-move', { from, to }),
+  bulkMove: (from: string, to: string) => change<unknown>('POST', '/api/documents/bulk-move', { from, to }),
   async fileData(id: string) {
-    const sent = token;
-    const res = await (await fetcher)(`${base}/api/documents/${id}/file`, { headers: headersFor(sent) });
-    checkSession(res, sent);
-    if (!res.ok) throw new ApiError(res.status, 'The file is not available.');
-    return res.arrayBuffer();
+    const { bytes } = await requests.file(`/api/documents/${id}/file`, 'The file is not available.', () => new NotHere('This PDF is not on this device', 'Margin does not keep PDFs for reading offline. It opens when you are online again.'));
+    return bytes.buffer;
   },
   /** The stored copy of an image of an article. */
   async image(docId: string, hash: string) {
-    const sent = token;
-    const res = await (await fetcher)(`${base}/api/documents/${docId}/images/${hash}`, { headers: headersFor(sent) });
-    checkSession(res, sent);
-    if (!res.ok) throw new ApiError(res.status, 'The image is not available.');
-    return new Blob([await res.arrayBuffer()], { type: res.headers.get('Content-Type') ?? '' });
+    const { res, bytes } = await requests.file(`/api/documents/${docId}/images/${hash}`, 'The image is not available.', () => new OfflineError());
+    return new Blob([bytes], { type: res.headers.get('Content-Type') ?? '' });
   },
-  highlights: (docId: string) => req<Highlight[]>('GET', `/api/documents/${docId}/highlights`),
+  highlights: (docId: string) => read<Highlight[]>(`/api/documents/${docId}/highlights`, () => copy.highlights(docId)),
   /** The newest 500, also with a tag. */
-  allHighlights: (tag?: string) => req<Highlight[]>('GET', '/api/highlights' + qs({ tag })),
+  allHighlights: (tag?: string) => read<Highlight[]>('/api/highlights' + qs({ tag }), () => copy.allHighlights(tag)),
   /** The tags in use on highlights. */
-  highlightTags: () => req<Tag[]>('GET', '/api/highlights/tags'),
+  highlightTags: () => read<Tag[]>('/api/highlights/tags', copy.highlightTags),
   addHighlight: (
     docId: string,
     h: { text: string; start_offset: number; end_offset: number; page?: number; note?: string; color?: string; tags?: string[]; feed_text?: boolean },
   ) =>
-    req<Highlight>('POST', `/api/documents/${docId}/highlights`, h),
+    change<Highlight>('POST', `/api/documents/${docId}/highlights`, h),
   updateHighlight: (id: string, patch: { note?: string; color?: string; tags?: string[] }) =>
-    req<Highlight>('PATCH', `/api/highlights/${id}`, patch),
-  removeHighlight: (id: string) => req<unknown>('DELETE', `/api/highlights/${id}`),
-  tags: () => req<Tag[]>('GET', '/api/tags'),
-  views: () => req<SavedView[]>('GET', '/api/views'),
-  createView: (v: Partial<SavedView>) => req<{ id: string; views: SavedView[] }>('POST', '/api/views', v),
-  orderViews: (ids: string[]) => req<SavedView[]>('POST', '/api/views/order', { ids }),
-  updateView: (id: string, patch: Partial<SavedView>) => req<SavedView[]>('PATCH', `/api/views/${id}`, patch),
-  removeView: (id: string) => req<SavedView[]>('DELETE', `/api/views/${id}`),
-  feeds: () => req<Feed[]>('GET', '/api/feeds'),
-  addFeed: (url: string) => req<Feed[]>('POST', '/api/feeds', { url }),
+    change<Highlight>('PATCH', `/api/highlights/${id}`, patch),
+  removeHighlight: (id: string) => change<unknown>('DELETE', `/api/highlights/${id}`),
+  tags: () => read<Tag[]>('/api/tags', copy.tags),
+  views: () => read<SavedView[]>('/api/views', copy.views),
+  createView: (v: Partial<SavedView>) => change<{ id: string; views: SavedView[] }>('POST', '/api/views', v),
+  orderViews: (ids: string[]) => change<SavedView[]>('POST', '/api/views/order', { ids }),
+  updateView: (id: string, patch: Partial<SavedView>) => change<SavedView[]>('PATCH', `/api/views/${id}`, patch),
+  removeView: (id: string) => change<SavedView[]>('DELETE', `/api/views/${id}`),
+  feeds: () => read<Feed[]>('/api/feeds', copy.feeds),
+  addFeed: (url: string) => change<Feed[]>('POST', '/api/feeds', { url }),
   /** An empty folder name takes the feed out of its folder. */
-  updateFeed: (id: string, patch: { folder: string }) => req<Feed[]>('PATCH', `/api/feeds/${id}`, patch),
-  renameFolder: (from: string, to: string) => req<Feed[]>('POST', '/api/feeds/rename-folder', { from, to }),
-  removeFeed: (id: string) => req<Feed[]>('DELETE', `/api/feeds/${id}`),
-  refreshFeeds: () => req<{ added: number }>('POST', '/api/feeds/refresh'),
-  markFeedSeen: (only: { feed_id?: string; folder?: string }) => req<unknown>('POST', '/api/feed/mark-seen', only),
+  updateFeed: (id: string, patch: { folder: string }) => change<Feed[]>('PATCH', `/api/feeds/${id}`, patch),
+  renameFolder: (from: string, to: string) => change<Feed[]>('POST', '/api/feeds/rename-folder', { from, to }),
+  removeFeed: (id: string) => change<Feed[]>('DELETE', `/api/feeds/${id}`),
+  refreshFeeds: () => change<{ added: number }>('POST', '/api/feeds/refresh'),
+  markFeedSeen: (only: { feed_id?: string; folder?: string }) => change<unknown>('POST', '/api/feed/mark-seen', only),
   /** `content` is the ZIP file of a Readwise Reader export. The server reads it as it arrives, so it goes last. */
   importFile: (file: File, opts: { location: string; locations: string[]; dryRun: boolean; content?: File | null }) => {
     const form = new FormData();
@@ -241,24 +218,29 @@ export const api = {
     form.append('dry_run', String(opts.dryRun));
     form.append('file', file);
     if (opts.content && !opts.dryRun) form.append('content', opts.content);
-    return req<ImportSummary>('POST', '/api/import', form);
+    return change<ImportSummary>('POST', '/api/import', form);
   },
-  imports: () => req<ImportRecord[]>('GET', '/api/imports'),
-  retryImportFailed: (id: number) => req<{ retried: number }>('POST', `/api/imports/${id}/retry-failed`),
-  deleteImportFailed: (id: number) => req<{ deleted: number }>('DELETE', `/api/imports/${id}/failed`),
-  exports: () => req<ExportCounts>('GET', '/api/exports'),
+  imports: () => read<ImportRecord[]>('/api/imports'),
+  retryImportFailed: (id: number) => change<{ retried: number }>('POST', `/api/imports/${id}/retry-failed`),
+  deleteImportFailed: (id: number) => change<{ deleted: number }>('DELETE', `/api/imports/${id}/failed`),
+  exports: () => read<ExportCounts>('/api/exports'),
   /** The address of a download. It works once, and only for a minute. Give it to `download` in util.ts at once, and keep it nowhere. */
   exportUrl: async (what: ExportKind) => {
-    const server = base;
-    return server + (await req<{ url: string }>('POST', '/api/exports', { what })).url;
+    const server = requests.base;
+    return server + (await change<{ url: string }>('POST', '/api/exports', { what })).url;
   },
   /** How many articles have images without copies, and how many wait for their copies already. */
-  missingImages: () => req<{ documents: number; running: number }>('GET', '/api/images/missing'),
-  copyMissingImages: () => req<{ queued: number }>('POST', '/api/images/missing'),
+  missingImages: () => read<{ documents: number; running: number }>('/api/images/missing'),
+  copyMissingImages: () => change<{ queued: number }>('POST', '/api/images/missing'),
   /** What changed since a number, or everything. The next page needs only `next` of the one before. */
-  sync: (from: { since?: number; next?: string }) => req<SyncAnswer>('GET', '/api/sync' + qs(from)),
+  sync: (from: { since?: number; next?: string }) => requests.whileOnline(req<SyncAnswer>('GET', '/api/sync' + qs(from))),
   /** The content of up to 100 documents. Ask again for the `rest`. It does not count as opening them. */
-  syncContent: (ids: string[]) => req<SyncContent>('POST', '/api/sync/content', { ids }),
-  settings: () => req<Partial<Settings>>('GET', '/api/settings'),
-  saveSettings: (s: Settings) => req<Settings>('PUT', '/api/settings', s),
+  syncContent: (ids: string[]) => requests.whileOnline(req<SyncContent>('POST', '/api/sync/content', { ids })),
+  /** `local`: the settings come from the copy, so they can be old. */
+  async settings() {
+    let local = false;
+    const settings = await read<Partial<Settings>>('/api/settings', () => ((local = true), copy.settings()));
+    return { settings, local };
+  },
+  saveSettings: (s: Settings) => change<Settings>('PUT', '/api/settings', s),
 };

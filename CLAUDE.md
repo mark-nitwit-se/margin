@@ -17,7 +17,7 @@ A self-hosted read-later app in the style of Readwise Reader: save links, PDFs a
 - **PostgreSQL is the only database.** SQLite stays in `convert.rs` only, to bring in an old library.
 - **One Docker image** (server plus web UI) with a Postgres container, started from `docker-compose.yml` and a `.env` file. The public server will run the same image.
 - **Many users on each server,** self-hosted too. The owner invites others. Do not add code that assumes one user.
-- **Clients will keep a local copy** and sync, so they work offline. The server part is built (see "Sync"), the client is not.
+- **Clients keep a local copy** and sync, so people can read offline (see "Sync" and "The local copy"). Changes offline are not built yet.
 
 ## Layout
 
@@ -50,11 +50,23 @@ A self-hosted read-later app in the style of Readwise Reader: save links, PDFs a
 | `server/src/isolation_tests.rs` | Tries every route as another user |
 | `server/src/sync.rs` | What changed since a number (`GET /api/sync`), and the content of many documents for a local copy |
 | `server/src/sync_tests.rs` | Which statement gives which row a new number, and a client that must end with what the lists say |
-| `server/src/filter.rs` | Query language of filtered views, compiled to SQL |
+| `server/src/filter.rs` | Query language of filtered views, compiled to SQL. `filter_cases.json` has the cases that `filter.ts` is tested with too. |
+| `server/src/web.rs` | The files of the web app, and how long a browser may keep them |
 | `scripts/` | Backup and restore of a Compose installation (bash, also works with the 3.2 of macOS) |
 | `app/` | UI: Svelte 5 (runes) + TypeScript + Vite |
 | `app/src/lib/state.svelte.ts` | The one app state object (`app`): navigation, lists, actions, undo |
 | `app/src/lib/api.ts` | The only place that calls the server |
+| `app/src/lib/local.ts` | The local copy in IndexedDB. The only file that uses `indexedDB`. |
+| `app/src/lib/requests.ts` | How a request goes to the server: the session, what a failure means, and when the copy answers. No browser code, so `node --test` runs it. |
+| `app/src/lib/answers.ts` | Which answer comes from Margin, and which only from a proxy. Pure functions. |
+| `app/src/lib/copy.ts` | The open copy of the user, and the answers that it gives offline |
+| `app/src/lib/lists.ts`, `filter.ts` | The lists, counts and search of the server, and its query language, on the rows of the copy. Pure functions. |
+| `app/src/lib/syncrules.ts` | How a sync goes into the copy, which texts it keeps, and the rule for reading progress. Pure functions. |
+| `app/src/lib/sync.svelte.ts` | The loop that keeps the copy current, and the choice of this device |
+| `app/src/lib/reach.ts`, `connection.svelte.ts` | Knows if the server can be reached, and refuses changes when it cannot. The rules are in `reach.ts`. The other file makes the one `connection` of the app. |
+| `app/src/lib/drafts.ts`, `app/src/components/NoteField.svelte` | The rules for a note that the server does not have yet (pure functions), and the one field for notes |
+| `app/src/sw.js`, `app/src/lib/worker.svelte.ts` | The service worker, and its registration. `vite.config.ts` puts in the list of files. |
+| `app/public/` | The web app manifest and its icons |
 | `app/src/lib/highlight.ts` | Highlight offsets and painting |
 | `app/src/lib/find.ts` | Find in document: folds the text for the comparison, and marks the matches in an article or a PDF |
 | `app/src/lib/drag.svelte.ts` | Moves a row of a list with the mouse (the pinned views in the sidebar) |
@@ -90,6 +102,7 @@ On this machine a hook blocks type checks, tests and builds unless the Bash time
 - **Pages to save in a test** come from a small local HTTP server that you start and stop: `scratch-site` in `.claude/launch.json` serves `target/scratch/site` on 127.0.0.1:8765. This needs `MARGIN_ALLOW_PRIVATE_FETCH=true`, which `scratch-server` sets. Do not fetch real sites in bulk.
 - **The first account.** A server with no users needs the setup. Without `MARGIN_SETUP_TOKEN` it prints a new token in its log at each start.
 - **The UI** is checked in the Browser pane: against the Vite dev server on 5173, or against the built UI that the server serves (build the UI in `app/`, then open the server's own port).
+- **Offline** needs the built UI: `pnpm build` in `app/`, then `http://localhost:7879` of `scratch-server`. Stop `scratch-server` to take the connection away, and start it again to bring it back. Use a tab of your own, because the start reloads the tab of the server.
 - **A container test** uses its own project and image: `docker compose -p margin-test`, the image tag `margin:test`, a `.env` and a data folder in the scratchpad, and a free port. Never the tag `margin:local` or the project `margin`.
 - **The desktop app window** cannot be seen by an agent. Build it, say that it is not checked, and add what a person must check to `TODO.md`.
 
@@ -98,6 +111,8 @@ On this machine a hook blocks type checks, tests and builds unless the Bash time
 - **Many users, one server.** A user signs in with an email address and a password and gets a session token, which the client sends as `Authorization: Bearer`. There are no cookies. The database has only the hashes of tokens. `MARGIN_SETUP_TOKEN` is only for the first account. Until then the server has one unclaimed owner (a user without an email address), and the setup claims it with its library.
 - **Every query takes the user.** A query on something that belongs to a user has `user_id` in it, also when an earlier query checked the id. Something of another user is "not found" (404), exactly like an id that does not exist. Administrators have no exception: they manage accounts, never libraries.
 - **Routes** are added in `api::routes` with `Access::Public`, `User`, `UserOrToken` or `Admin`. The gate comes from there. Every route is closed to API tokens, except those with `UserOrToken`: their handler takes a `Caller` in place of a `User`, must show a token nothing of the library and change nothing that exists, and the route goes in the list `OPEN` in `api_token_tests.rs`. A new route also needs a case in `isolation_tests.rs`, and the tests fail until it has one.
+- **The local copy.** Online the server answers, and offline the copy, in `read` of `requests.ts`. A new parameter or sort of a list goes in `api.rs` and in `lists.ts`, and a new field of a query in `filter.rs`, in `filter.ts` and in `filter_cases.json`. A field that a sync does not have throws `NeedsServer`, never a wrong list. `app/tests/compare-lists.mjs` compares both sides on a real library. Every write goes through `change` in `requests.ts`, which asks `connection.mayChange()`. Code that shows a change before it is sent asks that first. Only a sync writes rows in the copy. An error that Margin itself sends (JSON with `error`) is an answer. Any other 5xx, 401, 403 or 429 is none: the rule is in `answers.ts`. A write that was sent is never given up by a timeout. `connection.away` means that the copy answers, and `connection.offline` that changes are refused too: a slow start is away, but not offline. A slow server is never called offline (`reach.ts`). A request that ends after a sign-out throws a session error, whatever became of it: catch it with `isSessionError` and touch nothing. A note is a draft in `copy.drafts` before it is sent, with the note of the server that the user saw, so use `NoteField` for every note. A sync replaces the objects of `app` (views, feeds, documents), so an effect that resets a field must depend on the text and not on the object. Settings from the copy can be old: until those of the server come, `updateSettings` holds the changes (`held`). A document that is missing in the copy is not deleted: only the ids in `changed.deleted` are. `reset()` in `state.svelte.ts` deletes the copy.
+- **The service worker** has the files of one build in its cache, and nothing else. It never answers or stores a request to `/api/` or one with an `Authorization` header. The page comes from the server first. A new build installs beside the old one, and the app shows "A new version is ready". It never reloads by itself. It is not there in `pnpm dev` and in the desktop app. The server sends `no-cache` for all files but those in `assets` and `pdfjs`.
 - **Lists and bulk actions** share one condition, `api::list_condition`, so a bulk action changes exactly what the list shows. A new parameter of a list that leaves documents out goes in there. A bulk action answers which ids really changed, and the undo sends those ids to the same route.
 - **One page is one document.** `address::key` makes the key of an address: no tracking parameters, no trailing slash, no fragment (except one that starts with `/` or `!`, the page of a single-page app). `documents.url_key` has it, and `url` stays as it was saved. Every lookup of "does this user have this address" uses `address::same`, and every insert of a document with a `url` sets `url_key`. Items of a feed use `address::item_key`, where every fragment counts.
 - **Lists load in pages.** `GET /api/documents` takes `limit` and `offset`, and the client asks for one row more than it shows to know if there are more. Every sort ends with the id, so that the pages fit together: keep that in a new sort. A bulk action ignores both. In the UI, only `loadDocs` and `loadMore` fill `app.docs`, and `loaded` says which list that is: the view can be another one already. A refresh (`loadDocs(true)`) loads as many rows as there were.

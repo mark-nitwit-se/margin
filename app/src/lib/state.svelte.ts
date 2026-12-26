@@ -1,11 +1,24 @@
-import { api, ApiError, configure, defaultServer, isSessionError, servedByServer, whenSessionEnds, type BulkAction, type BulkAnswer, type ListParams } from './api';
+import { api, ApiError, configure, defaultServer, isSessionError, OfflineError, servedByServer, whenSessionEnds, type BulkAction, type BulkAnswer, type ListParams } from './api';
+import { connection, NEEDS_CONNECTION } from './connection.svelte';
+import { copy } from './copy';
+import { NeedsServer } from './filter';
 import { hideSection, homeSections, moveSection, putViewLast, readLayout, type HomeSection } from './home';
 import { findAction, mainKeySign, readShortcuts, resolveKeys, type ActionId, type Scope } from './shortcuts';
 import type { AccountLink, Counts, Digest, Doc, Feed, FeedFolder, HomeLayout, ImportRecord, LibraryMode, Location, Metadata, SavedView, Settings, Shortcuts, SignedIn, Tag, User, View } from './types';
+import { localName } from './local';
+import { sync } from './sync.svelte';
+import type { Changed } from './syncrules';
 import { applyTheme, readTheme } from './theme';
 import { documents, parseAccountLink, today } from './util';
 
 const CONN_KEY = 'margin.connection';
+
+/** How long a start waits for the server before it shows the local copy, from the moment that the browser asked for the page. */
+const START_TIMEOUT = 3000;
+/** The part of it that the server has at least, also when the page itself came late. */
+const LEAST_WAIT = 1500;
+/** How long a sign-out waits for the server. */
+const SIGN_OUT_TIMEOUT = 4000;
 
 /** How many documents a list loads at a time. */
 const PAGE = 200;
@@ -122,6 +135,10 @@ export interface OpenReader {
   /** There is text to search. */
   readonly canFind: boolean;
   find(): void;
+  /** Something of the library changed on another device, and the local copy has it now. */
+  synced(changed: Changed): void;
+  /** The connection is there again. */
+  back(): void;
 }
 
 /** What the window shows: the steps before a user is signed in, and then the app. */
@@ -141,6 +158,10 @@ class AppState {
   link = $state<(AccountLink & { token: string }) | null>(null);
   /** The token of the session on `server`. */
   private token = '';
+  /** Whose session it is. Without a connection, this says which local copy to open. */
+  private userId = '';
+  /** Ends the wait of a start for a server that does not answer. */
+  private startTimer: ReturnType<typeof setTimeout> | undefined;
 
   view = $state<View>({ kind: 'home' });
   category = $state<string>('');
@@ -161,7 +182,9 @@ class AppState {
   private asked: ListParams | null = null;
   /** Why the documents of this list did not load. `docs` is empty then. */
   loadError = $state('');
-  /** The reader closed, and no refresh of the list has come since. */
+  /** Only the server can answer the query of this view. */
+  needsServer = $state(false);
+  /** The next refresh of the list keeps the focus on its document, not on its place: the reader closed, or another device changed something. */
   private justClosed = false;
   focusIndex = $state(0);
   openDocId = $state<string | null>(null);
@@ -234,6 +257,8 @@ class AppState {
   editing = $state.raw<Doc | null>(null);
   /** The list in the "Bulk actions" dialog, as it was when the dialog opened. */
   bulkList = $state.raw<ListParams | null>(null);
+  /** The question before a sign-out that would lose something: what that is, and what happens after a yes. */
+  leaving = $state.raw<{ lost: string; go: () => Promise<void> } | null>(null);
   reader = $state.raw<OpenReader | null>(null);
   /** Ends when the last save of metadata has its answer. */
   private metadataSave: Promise<void> = Promise.resolve();
@@ -243,6 +268,13 @@ class AppState {
   private undoId = 0;
   private toastId = 0;
   private settingsTimer: ReturnType<typeof setTimeout> | undefined;
+  /**
+   * The settings here can be old, because they come from the copy or from before a time without a connection. They are saved as
+   * a whole, so what the user changes waits here until those of the server have come.
+   */
+  private held: Partial<Settings> | null = null;
+  /** The user asked for the sign-out that runs now. */
+  private signingOut = false;
   /** Ends when the last save of the settings has its answer. */
   private settingsSaves: Promise<unknown> = Promise.resolve();
   /** The layout of Home that the server has, to go back to when a save fails. */
@@ -260,6 +292,19 @@ class AppState {
 
   constructor() {
     whenSessionEnds(() => this.sessionEnded());
+    connection.onRefused = () => this.sayOffline();
+    connection.onBack = () => this.back();
+    sync.onChanged = (changed, lists) => {
+      if (!this.connected) return;
+      this.reader?.synced(changed);
+      if (lists) this.refreshAll();
+    };
+    copy.inUse = (name) => {
+      const { server, token, user } = this.stored();
+      return !!token && !!user && localName(server ?? '', user) === name;
+    };
+    // An action without a place for its errors. The user has the message already, or is gone.
+    window.addEventListener('unhandledrejection', (e) => (e.reason instanceof OfflineError || isSessionError(e.reason)) && e.preventDefault());
   }
 
   get connected(): boolean {
@@ -321,19 +366,16 @@ class AppState {
 
   /** A dialog or the menu is open, so the keys of the screen behind it do nothing. */
   get dialogOpen(): boolean {
-    return this.menuOpen || this.addOpen || this.paletteOpen || this.helpOpen || !!this.editing || !!this.bulkList;
+    return this.menuOpen || this.addOpen || this.paletteOpen || this.helpOpen || !!this.editing || !!this.bulkList || !!this.leaving;
   }
 
   // ------------------------------------------------------------ connection
 
   async init() {
-    try {
-      const saved = JSON.parse(localStorage.getItem(CONN_KEY) ?? '{}');
-      this.server = saved.server || defaultServer;
-      this.token = saved.token || '';
-    } catch {
-      this.server = defaultServer;
-    }
+    const saved = this.stored();
+    this.server = saved.server || defaultServer;
+    this.token = saved.token || '';
+    this.userId = saved.user || '';
     // The server that served this page is the server to use. Otherwise a server that is not known yet is a question.
     if (await this.openLinkInAddress()) return;
     if (servedByServer || localStorage.getItem(CONN_KEY)) await this.connect(this.server);
@@ -349,8 +391,17 @@ class AppState {
     return true;
   }
 
+  /** The session that this browser has now. Another tab can have changed it. */
+  private stored(): { server?: string; token?: string; user?: string } {
+    try {
+      return JSON.parse(localStorage.getItem(CONN_KEY) ?? '{}') ?? {};
+    } catch {
+      return {};
+    }
+  }
+
   private remember() {
-    localStorage.setItem(CONN_KEY, JSON.stringify({ server: this.server, token: this.token }));
+    localStorage.setItem(CONN_KEY, JSON.stringify({ server: this.server, token: this.token, user: this.token ? this.userId : undefined }));
   }
 
   /** Asks a server what it needs, and shows the screen for that. */
@@ -364,9 +415,21 @@ class AppState {
     this.connectError = '';
     this.notice = '';
     // A session belongs to one server. Its token must not go to a different one.
-    if (address !== this.server) this.token = '';
+    if (address !== this.server) {
+      if (this.token && this.userId) copy.forget(localName(this.server, this.userId));
+      this.token = '';
+    }
     this.server = address;
     configure(address, '');
+    if (!this.token) copy.tidy();
+    else if (this.userId && !linkToken) {
+      // The copy opens while the server is asked. It shows the library after a moment, also when the request hangs or the copy
+      // itself comes later than that. The app keeps trying.
+      connection.start();
+      const { epoch } = this;
+      const waited = new Promise<void>((go) => (this.startTimer = setTimeout(go, Math.max(LEAST_WAIT, START_TIMEOUT - performance.now()))));
+      Promise.all([sync.prepare(address, this.userId), waited]).then(([ready]) => ready && this.connecting && epoch === this.epoch && connection.showCopy());
+    }
     try {
       const status = await api.status().catch((e) => {
         // The page of a web app, or an error, is not the answer of a Margin server.
@@ -376,6 +439,8 @@ class AppState {
       this.registrationOpen = status.registration_open;
       if (status.setup_required) {
         this.token = '';
+        sync.stop();
+        copy.forget();
         this.remember();
         this.screen = 'setup';
         return;
@@ -389,12 +454,14 @@ class AppState {
       this.screen = 'server';
       this.connectError = (e as Error).message;
     } finally {
+      clearTimeout(this.startTimer);
+      if (!this.connected) connection.stop();
       this.connecting = false;
     }
   }
 
   private async openLink(token: string) {
-    this.reset();
+    this.reset(!!this.token);
     try {
       this.link = { ...(await api.readLink(token)), token };
       this.screen = 'link';
@@ -416,13 +483,63 @@ class AppState {
   /** Loads the app for the user of the session. */
   private async enter() {
     configure(this.server, this.token);
-    const [user, settings] = await Promise.all([api.me(), api.settings()]);
+    const [user, { settings, local }] = await Promise.all([api.me(), api.settings()]);
+    clearTimeout(this.startTimer);
     this.user = user;
+    this.takeSettings(settings);
+    this.held = local ? {} : null;
+    this.userId = user.id;
+    this.remember();
+    connection.start();
+    sync.start(this.server, user);
+    this.screen = 'app';
+    // The server can have answered while the copy was read, and `back` had no screen to load then.
+    if (local && !connection.away) this.back();
+    else await this.refreshMeta();
+  }
+
+  private takeSettings(settings: Partial<Settings>) {
     this.settings = { ...DEFAULT_SETTINGS, ...settings, theme: readTheme(settings.theme), home: readLayout(settings.home), shortcuts: readShortcuts(settings.shortcuts) };
     this.savedHome = this.settings.home;
     applyTheme(this.settings.theme);
-    this.screen = 'app';
-    await this.refreshMeta();
+  }
+
+  /** The connection is there again: the server answers in place of the copy. */
+  private back() {
+    sync.back();
+    if (!this.connected) return;
+    this.reader?.back();
+    this.refreshAll();
+    this.held ??= {};
+    this.refreshAccount();
+  }
+
+  /** Gets the user and the settings of the server, and saves what the user changed until they came. */
+  private async refreshAccount() {
+    const { epoch } = this;
+    try {
+      const [user, { settings, local }] = await Promise.all([api.me(), api.settings()]);
+      // The next end of a connection problem tries again.
+      if (epoch !== this.epoch || local) return;
+      const { held } = this;
+      this.held = null;
+      this.user = user;
+      this.takeSettings(settings);
+      if (held && Object.keys(held).length) this.updateSettings(held, 0);
+    } catch {
+      setTimeout(() => epoch === this.epoch && this.held && !connection.away && this.refreshAccount(), 5000);
+    }
+  }
+
+  /**
+   * Loads what is on the screen again. The focus stays on its document. The list of an open document stays as it is until the
+   * reader closes: items of "Unseen" that were just read would leave it, and "Previous" could not go back to them.
+   */
+  private refreshAll() {
+    this.revision++;
+    this.justClosed = true;
+    if (!this.openDocId || !this.fromList) this.loadDocs(true);
+    this.refreshMeta();
   }
 
   /** Starts the app after a sign-in, a setup or a link. Errors of `request` go to the form. */
@@ -431,7 +548,7 @@ class AppState {
     if (this.token) {
       // Someone else was signed in here, and used a link. Their session on this device ends.
       configure(this.server, this.token);
-      await api.signOut().catch(() => {});
+      await this.endSession();
     }
     this.reset();
     this.token = token;
@@ -441,25 +558,73 @@ class AppState {
     await this.enter();
   }
 
-  /** Ends the session on the server and here. */
+  /** Tells the server that the session ends, and waits a few seconds at most. Gives false if the server did not hear of it. */
+  private async endSession(): Promise<boolean> {
+    try {
+      await withTimeout(api.signOut(), SIGN_OUT_TIMEOUT);
+      return true;
+    } catch (e) {
+      // The session can be over already.
+      return e instanceof ApiError && e.status === 401;
+    }
+  }
+
+  /** Does something that ends the session, and asks first if this device has something that the server does not. */
+  private async leave(go: () => Promise<void>) {
+    const { epoch } = this;
+    // The click can have ended an edit just now, so its note is still on its way.
+    for (let i = 0; i < 20 && copy.sending.size && !connection.offline; i++) await new Promise((go) => setTimeout(go, 100));
+    const lost = await copy.unsaved();
+    if (epoch !== this.epoch) return;
+    if (lost) this.leaving = { lost, go };
+    else await go();
+  }
+
+  /** For a button: signs out, after a question if something would be lost. */
+  askSignOut() {
+    return this.leave(() => this.signOut());
+  }
+
+  /** Ends the session on the server and here. Without a connection, only here. */
   async signOut() {
-    await api.signOut().catch(() => {});
-    // The server can say that the session was over already. The result is the same.
-    this.sessionEnded('');
+    const { epoch } = this;
+    this.signingOut = true;
+    try {
+      const ended = await this.endSession();
+      if (epoch === this.epoch)
+        this.sessionEnded(ended ? '' : 'You are signed out on this device, but the server did not answer, so the session is still open there. To end it, sign in again and remove it from the devices in Settings, Account.');
+      // The server said that it was over already, and the sign-in screen is there. The user asked for it, so there is nothing to tell.
+      else if (ended) this.notice = '';
+    } finally {
+      this.signingOut = false;
+    }
   }
 
   async changeServer() {
-    if (this.connected) await this.signOut();
-    this.notice = '';
-    this.connectError = '';
-    this.screen = 'server';
+    const go = async () => {
+      if (this.connected) await this.signOut();
+      else this.notice = '';
+      this.connectError = '';
+      this.screen = 'server';
+    };
+    await (this.connected ? this.leave(go) : go());
   }
 
   private sessionEnded(notice = 'Your session has ended. Sign in again.') {
-    this.reset();
+    // In the meantime somebody can have signed in with another tab. That session stays, and so does its copy.
+    const { token } = this.stored();
+    const mine = !token || token === this.token;
+    // Asked before the copy goes away.
+    const lost = this.signingOut ? null : copy.unsaved();
+    if (this.reset() && lost) {
+      const { epoch } = this;
+      lost.then((what) => {
+        if (what && epoch === this.epoch && this.notice === notice) this.notice = `${notice} Not saved, and gone from this device: ${what}.`;
+      });
+    }
     this.token = '';
     configure(this.server, '');
-    this.remember();
+    if (mine) this.remember();
     this.notice = notice;
     this.screen = 'signIn';
     // Registration can have changed since the last look.
@@ -472,9 +637,27 @@ class AppState {
   /**
    * Forgets everything of the user, so that the next one does not see it, or save it as their own.
    * The theme on the screen stays: it is a choice for this device too, and the sign-in screen has it.
+   * Gives true if the copy on this device is deleted.
    */
-  private reset() {
+  private reset(keepCopy = false): boolean {
+    let deleted = false;
+    sync.stop();
+    connection.stop();
+    clearTimeout(this.startTimer);
+    // The next user of this device must not find it.
+    if (!keepCopy) {
+      const { token } = this.stored();
+      const name = this.userId ? localName(this.server, this.userId) : undefined;
+      // Another tab can have a newer session of the same user, and that one uses the copy.
+      if (name && token !== this.token && copy.inUse(name)) copy.close();
+      else {
+        copy.forget(name);
+        deleted = true;
+      }
+      this.userId = '';
+    }
     clearTimeout(this.settingsTimer);
+    this.held = null;
     clearTimeout(this.pollTimer);
     this.pollTimer = undefined;
     this.processing = this.feedsPending = 0;
@@ -488,6 +671,7 @@ class AppState {
     this.docs = [];
     this.loading = this.more = this.loadingMore = this.fromList = false;
     this.moreError = this.loadError = '';
+    this.needsServer = false;
     this.nextPage = null;
     this.loaded = this.asked = null;
     this.justClosed = false;
@@ -512,21 +696,25 @@ class AppState {
     this.digest = null;
     this.digestSeq++;
     this.menuOpen = this.addOpen = this.paletteOpen = this.helpOpen = false;
-    this.editing = this.reader = this.bulkList = null;
+    this.editing = this.reader = this.bulkList = this.leaving = null;
     this.toasts = [];
+    return deleted;
   }
 
   // ------------------------------------------------------------ data
 
   async refreshMeta() {
+    const { epoch } = this;
     try {
-      [this.counts, this.tags, this.feeds] = await Promise.all([api.counts(), api.tags(), api.feeds(), this.loadViews()]);
+      const [counts, tags, feeds] = await Promise.all([api.counts(), api.tags(), api.feeds(), this.loadViews()]);
+      if (epoch !== this.epoch) return;
+      [this.counts, this.tags, this.feeds] = [counts, tags, feeds];
       this.noteProcessing(this.counts);
       // The folder of the list can be gone, for example after a rename on another device. An open document stays open.
       const v = this.view;
       if (v.kind === 'feed' && v.folder && !this.openDocId && !this.hasFolder(v.folder)) this.navigate({ kind: 'feed', unseenOnly: false });
     } catch (e) {
-      this.error(e);
+      if (epoch === this.epoch) this.error(e);
     }
   }
 
@@ -582,6 +770,7 @@ class AppState {
   private async poll() {
     this.pollTimer = undefined;
     if (!this.connected) return;
+    const { epoch } = this;
     try {
       const counts = await api.counts();
       this.counts = counts;
@@ -593,7 +782,7 @@ class AppState {
       }
     } catch {
       // The server may be restarting. Try again a little later.
-      if (!this.pollTimer) this.pollTimer = setTimeout(() => this.poll(), 5000);
+      if (epoch === this.epoch && !this.pollTimer) this.pollTimer = setTimeout(() => this.poll(), 5000);
     }
   }
 
@@ -661,6 +850,7 @@ class AppState {
     const seq = ++this.loadSeq;
     this.asked = params;
     this.listError = this.moreError = this.loadError = '';
+    this.needsServer = false;
     this.loadingMore = false;
     this.nextPage = null;
     if (!params) {
@@ -695,6 +885,9 @@ class AppState {
       if (seq !== this.loadSeq) return;
       if (e instanceof ApiError && e.status === 400) {
         this.listError = e.message;
+        this.clearList();
+      } else if (e instanceof NeedsServer) {
+        this.needsServer = true;
         this.clearList();
       } else if (sameList(params, this.loaded) || isSessionError(e)) {
         this.error(e);
@@ -790,7 +983,8 @@ class AppState {
     this.fromList = i >= 0;
     if (i >= 0) {
       this.focusIndex = this.place = i;
-      this.docs[i].seen = true;
+      // Offline, the server does not hear of it.
+      if (!connection.offline) this.docs[i].seen = true;
     }
     this.openDocId = doc.id;
   }
@@ -877,20 +1071,23 @@ class AppState {
   }
 
   private afterChange() {
+    // An action of a user who is gone can end only now.
+    if (!this.connected) return;
     this.revision++;
     this.loadDocs(true);
     this.refreshMeta();
   }
 
-  async move(doc: Doc, to: Location) {
+  /** Gives the document as it is now, or null if it did not work. */
+  async move(doc: Doc, to: Location): Promise<Doc | null> {
     const from = doc.location;
-    if (from === to) return;
+    if (from === to) return doc;
     try {
-      await api.update(doc.id, { location: to });
+      const updated = await api.update(doc.id, { location: to });
       const v = this.view;
       const leavesList = (v.kind === 'library' && v.location !== to) || (v.kind === 'feed' && to !== 'feed');
       if (leavesList) this.dropLocal(doc.id);
-      else this.patchLocal({ ...doc, location: to });
+      else this.patchLocal(updated);
       this.revision++;
       this.refreshMeta();
       const undo = async () => {
@@ -898,12 +1095,15 @@ class AppState {
         this.afterChange();
       };
       this.pushUndo(`Moved to ${LOCATION_LABEL[to]}`, undo);
+      return updated;
     } catch (e) {
       this.error(e);
+      return null;
     }
   }
 
-  async trash(doc: Doc) {
+  /** Gives false if it did not work. */
+  async trash(doc: Doc): Promise<boolean> {
     try {
       if (doc.deleted_at) {
         await api.remove(doc.id, true);
@@ -919,8 +1119,10 @@ class AppState {
       }
       this.revision++;
       this.refreshMeta();
+      return true;
     } catch (e) {
       this.error(e);
+      return false;
     }
   }
 
@@ -954,7 +1156,7 @@ class AppState {
 
   /** Opens the dialog, after a save that still runs: an edit in the Info panel can have ended just now. */
   async editMetadata(doc: Doc | null | undefined) {
-    if (!doc) return;
+    if (!doc || !connection.mayChange()) return;
     const open = this.openDocId;
     await this.metadataSave;
     const now = this.latest(doc);
@@ -988,11 +1190,12 @@ class AppState {
    * words to search for, such as `???`: only the server knows what a word is, so it refuses the count and the dialog says why.
    */
   get canBulk(): boolean {
-    return !this.openDocId && !this.listError && !this.loadError && !!this.listParams();
+    return !this.openDocId && !this.listError && !this.loadError && !this.needsServer && !!this.listParams();
   }
 
   /** Opens the dialog for the current list, after a change of its view that still runs: a click on the button ends an edit of the query. */
   async openBulk() {
+    if (!connection.mayChange()) return;
     const view = this.view;
     await this.viewChanges;
     if (this.view === view && this.canBulk && !this.dialogOpen) this.bulkList = this.listParams();
@@ -1034,7 +1237,7 @@ class AppState {
   async toggleFavorite(doc: Doc) {
     const has = doc.tags.includes('favorite');
     const updated = await this.setTags(doc, has ? doc.tags.filter((t) => t !== 'favorite') : [...doc.tags, 'favorite']);
-    this.toast(has ? 'Removed from favorites' : 'Added to favorites');
+    if (updated) this.toast(has ? 'Removed from favorites' : 'Added to favorites');
     return updated;
   }
 
@@ -1052,7 +1255,7 @@ class AppState {
 
   async setLibraryMode(mode: LibraryMode) {
     const old = this.settings.libraryMode;
-    if (old === mode) return;
+    if (old === mode || !connection.mayChange()) return;
     const keep = MODES[mode].locations;
     // Documents in a location that the new mode does not have move to the nearest one.
     for (const loc of MODES[old].locations) {
@@ -1093,7 +1296,10 @@ class AppState {
       checkUser();
       const request = send();
       if (!request) return;
-      const views = await withTimeout(request, 30_000);
+      const views = await withTimeout(request, 30_000).catch((e) => {
+        checkUser();
+        throw e;
+      });
       checkUser();
       this.viewsSeq++;
       this.savedViews = views;
@@ -1104,6 +1310,7 @@ class AppState {
 
   /** Moves a view to the place before or after another one. */
   async moveView(id: string, other: string, after: boolean) {
+    if (!connection.mayChange()) return;
     const old = this.views.map((v) => v.id);
     const ids = old.filter((x) => x !== id);
     const at = ids.indexOf(other);
@@ -1169,6 +1376,8 @@ class AppState {
     await withTimeout(this.progressSave, 3000).catch(() => {});
     if (seq !== this.digestSeq) return;
     const digest = await api.digest(today()).catch((e) => ({ error: (e as Error).message }));
+    // The copy has no digest. The one of today does not change, so it stays.
+    if ('error' in digest && connection.away && this.digest && 'day' in this.digest && this.digest.day === today()) return;
     if (seq === this.digestSeq) this.digest = digest;
   }
 
@@ -1195,6 +1404,7 @@ class AppState {
 
   /** Puts a view at the end of Home, or takes it away. */
   async showOnHome({ id }: SavedView, on: boolean) {
+    if (!connection.mayChange()) return;
     const change = { on };
     this.newOnHome = { ...this.newOnHome, [id]: change };
     if (on) this.setHome(putViewLast(this.settings.home, this.views, id));
@@ -1239,7 +1449,9 @@ class AppState {
 
   toggleFolder(name: string) {
     const open = this.settings.openFolders;
-    this.saveOpenFolders(open.includes(name) ? open.filter((n) => n !== name) : [...open, name]);
+    // To look in a folder is no change of the library. Offline, it stays open until the connection is back.
+    if (connection.offline) this.settings = { ...this.settings, openFolders: open.includes(name) ? open.filter((n) => n !== name) : [...open, name] };
+    else this.saveOpenFolders(open.includes(name) ? open.filter((n) => n !== name) : [...open, name]);
   }
 
   /** Errors go to the caller. */
@@ -1248,11 +1460,18 @@ class AppState {
     this.saveOpenFolders(this.settings.openFolders.map((n) => (n === from ? to : n)));
   }
 
-  /** Changes settings here, and saves them after a moment without another change. */
-  /** A theme is saved at once: after a reload the theme from the server wins over the one on the device. */
+  /**
+   * Changes settings here, and saves them after a moment without another change. A theme is saved at once: after a reload the
+   * theme from the server wins over the one on the device.
+   */
   updateSettings(patch: Partial<Settings>, wait = patch.theme ? 0 : 400) {
+    if (!connection.mayChange()) return;
     this.settings = { ...this.settings, ...patch };
     if (patch.theme) applyTheme(patch.theme);
+    if (this.held) {
+      Object.assign(this.held, patch);
+      return;
+    }
     clearTimeout(this.settingsTimer);
     this.settingsTimer = setTimeout(() => this.saveSettings(), wait);
   }
@@ -1312,6 +1531,7 @@ class AppState {
   }
 
   async undo() {
+    if (this.undoStack.length && !connection.mayChange()) return;
     const last = this.undoStack.pop();
     if (!last) return this.toast('Nothing to undo');
     const epoch = this.epoch;
@@ -1333,8 +1553,14 @@ class AppState {
     setTimeout(() => (this.toasts = this.toasts.filter((t) => t.id !== id)), undo ? 8000 : kind === 'error' ? 6000 : 3500);
   }
 
+  /** Says it once, not for each key press. */
+  private sayOffline() {
+    if (!this.toasts.some((t) => t.text === NEEDS_CONNECTION)) this.toast(NEEDS_CONNECTION);
+  }
+
   error(e: unknown) {
     if (isSessionError(e)) return;
+    if (e instanceof OfflineError) return this.sayOffline();
     this.toast((e as Error).message || 'Something went wrong.', 'error');
   }
 }

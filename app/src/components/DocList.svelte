@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { connection } from '../lib/connection.svelte';
   import { app, isFilterQuery, LOCATION_LABEL } from '../lib/state.svelte';
   import type { Location } from '../lib/types';
   import { isTyping } from '../lib/util';
@@ -12,6 +13,8 @@
 
   const v = $derived(app.view);
   const saved = $derived(v.kind === 'view' ? app.views.find((x) => x.id === v.id) : undefined);
+  /** Only the text: each sync brings new objects, and they must not replace what the user types. */
+  const savedQuery = $derived(saved?.query ?? '');
   let draftQuery = $state('');
   let nameInput = $state<HTMLInputElement>();
   /** The document whose actions are open. Without a mouse, a button in its row opens them. */
@@ -40,7 +43,7 @@
   }
 
   $effect(() => {
-    draftQuery = saved?.query ?? '';
+    draftQuery = savedQuery;
   });
   $effect(() => {
     void v;
@@ -66,6 +69,13 @@
     if (saved && draftQuery.trim() !== saved.query) await app.updateView(saved.id, { query: draftQuery.trim() });
   }
 
+  /** Changes the view with the value of a field. The field goes back if that did not work. */
+  async function edit(field: HTMLInputElement | HTMLSelectElement, name: 'icon' | 'name' | 'sort' | 'split') {
+    if (!saved) return;
+    const old = saved[name] ?? '';
+    if (!(await app.updateView(saved.id, { [name]: field.value }))) field.value = old;
+  }
+
   const canSaveSearch = $derived(v.kind === 'search' && !!v.q.trim() && isFilterQuery(v.q) && !app.listError);
 
   async function saveSearchAsView() {
@@ -74,7 +84,7 @@
   }
 
   async function deleteView() {
-    if (saved && confirm(`Delete the view "${saved.name}"? Its documents stay in your library.`)) app.removeView(saved.id);
+    if (saved && connection.mayChange() && confirm(`Delete the view "${saved.name}"? Its documents stay in your library.`)) app.removeView(saved.id);
   }
 
   const eyebrow = $derived(v.kind === 'library' ? 'Library' : v.kind === 'feed' ? (v.folder ? 'Feed folder' : 'Feed') : v.kind === 'tag' ? 'Tag' : v.kind === 'view' ? 'Filtered view' : '');
@@ -118,7 +128,7 @@
   }
 
   async function emptyTrash() {
-    if (!confirm('Delete all documents in the Trash? You cannot undo this.')) return;
+    if (!connection.mayChange() || !confirm('Delete all documents in the Trash? You cannot undo this.')) return;
     await api.emptyTrash();
     app.loadDocs();
     app.refreshMeta();
@@ -196,8 +206,8 @@
       {#if eyebrow}<div class="eyebrow screen-title">{eyebrow}</div>{/if}
       {#if saved}
         <div class="vname">
-          <input class="emoji" value={saved.icon ?? ''} placeholder="🔎" maxlength="4" title="Icon" onchange={(e) => app.updateView(saved.id, { icon: e.currentTarget.value })} />
-          <input bind:this={nameInput} class="name" value={saved.name} title="Name" onchange={(e) => app.updateView(saved.id, { name: e.currentTarget.value })} />
+          <input class="emoji" value={saved.icon ?? ''} placeholder="🔎" maxlength="4" title="Icon" onchange={(e) => edit(e.currentTarget, 'icon')} />
+          <input bind:this={nameInput} class="name" value={saved.name} title="Name" onchange={(e) => edit(e.currentTarget, 'name')} />
         </div>
       {:else}
         <h1>{app.title}</h1>
@@ -258,10 +268,10 @@
         onkeydown={(e) => e.key === 'Enter' && saveQuery()}
         onblur={saveQuery}
       />
-      <select class="input" value={saved.sort} title="Sort" onchange={(e) => app.updateView(saved.id, { sort: e.currentTarget.value })}>
+      <select class="input" value={saved.sort} title="Sort" onchange={(e) => edit(e.currentTarget, 'sort')}>
         {#each sorts as [id, label]}<option value={id}>{label}</option>{/each}
       </select>
-      <select class="input" value={saved.split} title="Split into tabs" onchange={(e) => app.updateView(saved.id, { split: e.currentTarget.value as 'none' })}>
+      <select class="input" value={saved.split} title="Split into tabs" onchange={(e) => edit(e.currentTarget, 'split')}>
         <option value="none">No tabs</option>
         <option value="location">Tabs by location</option>
         <option value="seen">Tabs by seen state</option>
@@ -280,6 +290,10 @@
         {/each}
       </div>
     {/if}
+  {/if}
+
+  {#if v.kind === 'search' && connection.away && !isFilterQuery(v.q)}
+    <p class="hint" role="status">The server does not answer, so this searches the copy on this device. It looks in titles, authors, sites, summaries, notes and tags, not in the full text.</p>
   {/if}
 
   <div class="rows" bind:this={rowsEl} onscroll={loadNearEnd}>
@@ -334,6 +348,11 @@
           <strong>This query has a problem</strong>
           <span class="qerr">{app.listError}</span>
           <button class="btn" onclick={() => app.navigate({ kind: 'views' })}>See the query reference</button>
+        </div>
+      {:else if app.needsServer}
+        <div class="empty" role="status">
+          <strong>This view needs a connection</strong>
+          <span>Its query has a field that only the server can answer.</span>
         </div>
       {:else if app.loadError}
         <div class="empty" role="status">
@@ -493,6 +512,13 @@
   .seg button.on {
     background: var(--accent);
     color: var(--accent-ink);
+  }
+  .hint {
+    margin: 0;
+    padding: 8px 18px;
+    border-bottom: 1px solid var(--border);
+    color: var(--muted);
+    font-size: 12.5px;
   }
   .rows {
     flex: 1;

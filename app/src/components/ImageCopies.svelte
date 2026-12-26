@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { api } from '../lib/api';
+  import { api, OfflineError } from '../lib/api';
   import { app } from '../lib/state.svelte';
 
   /** `documents` have images without copies. `running` wait for their copies already. Empty until the server answers. */
@@ -13,7 +13,8 @@
   const articles = (n: number) => (n === 1 ? '1 article' : `${n.toLocaleString()} articles`);
 
   onMount(() => {
-    load().catch((e) => app.error(e));
+    // Offline, the section has no number, and there is nothing to tell.
+    load().catch((e) => e instanceof OfflineError || app.error(e));
     return () => {
       gone = true;
       clearTimeout(timer);

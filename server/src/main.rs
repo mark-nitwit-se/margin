@@ -20,6 +20,7 @@ mod net;
 mod parser;
 mod pdf;
 mod sync;
+mod web;
 #[cfg(test)]
 mod address_tests;
 #[cfg(test)]
@@ -53,7 +54,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 use tower_http::cors::{Any, CorsLayer};
-use tower_http::services::{ServeDir, ServeFile};
 use tracing_subscriber::{filter::Targets, layer::SubscriberExt, util::SubscriberInitExt};
 
 #[derive(Clone)]
@@ -298,10 +298,9 @@ async fn serve() -> anyhow::Result<()> {
 
     // The headers that a request asks for are named in the answer: `*` does not cover `Authorization` in every browser.
     let cors = CorsLayer::new().allow_origin(Any).allow_methods(Any).allow_headers(tower_http::cors::AllowHeaders::mirror_request());
-    let mut app = api::routes(&state).0.layer(cors).with_state(state.clone());
-    if std::path::Path::new(&web_dir).join("index.html").exists() {
-        let index = ServeFile::new(std::path::Path::new(&web_dir).join("index.html"));
-        app = app.fallback_service(ServeDir::new(&web_dir).fallback(index));
+    let mut app = web::unknown_api(api::routes(&state).0).layer(cors).with_state(state.clone());
+    if let Some(files) = web::files(std::path::Path::new(&web_dir)) {
+        app = app.fallback_service(files);
         tracing::info!("serving the web app from {web_dir}");
     }
 

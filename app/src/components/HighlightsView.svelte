@@ -24,6 +24,8 @@
   let asked = 0;
   $effect(() => {
     const wanted = tag;
+    // Another device can have changed them.
+    app.revision;
     untrack(() => load(wanted));
   });
 

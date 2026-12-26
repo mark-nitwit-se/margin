@@ -3,6 +3,7 @@
   import { phone } from '../lib/layout.svelte';
   import { app, LOCATION_LABEL } from '../lib/state.svelte';
   import type { Feed, FeedFolder, Location, View } from '../lib/types';
+  import StatusLine from './StatusLine.svelte';
   import {
     Archive, BookOpenText, ChevronRight, Clock, Highlighter, House, Inbox, Plus, Rss, Search, Settings, Star, Tag, Trash2, Upload, Radio, X,
   } from '@lucide/svelte';
@@ -146,6 +147,8 @@
       {/each}
     {/if}
   </nav>
+
+  <div class="status"><StatusLine /></div>
 
   <div class="foot">
     <button class="icon-btn" class:active={!app.openDocId && app.view.kind === 'highlights'} title="Highlights" onclick={() => app.navigate({ kind: 'highlights' })}>
@@ -360,6 +363,12 @@
   .dot.on {
     background: var(--accent);
     opacity: 1;
+  }
+  .status {
+    padding: 0 8px;
+  }
+  .status:not(:empty) {
+    padding-top: 8px;
   }
   .foot {
     display: flex;

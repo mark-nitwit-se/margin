@@ -1,0 +1,221 @@
+import type { Doc, Highlight, Settings, SyncAnswer, SyncPage } from './types';
+
+/**
+ * The rules of the local copy, without a browser: how a sync goes into it, which content it keeps, and what happens to a
+ * reading progress from the time without a connection. `local.ts` has the store in IndexedDB, `sync.svelte.ts` the loop. The
+ * header of `server/src/sync.rs` has the rules for a client.
+ */
+
+/** Changes of the copy. All calls of one `write` count together or not at all. */
+export interface Tables {
+  /** Removes the documents, highlights, feeds and views. With `all`, also the content and the cursor. */
+  clear(all: boolean): void;
+  /** Removes a document with its content and every highlight of it, also when the document is not there. */
+  deleteDocument(id: string): void;
+  deleteRow(kind: 'highlights' | 'feeds' | 'views', id: string): void;
+  putRow(kind: 'documents' | 'highlights' | 'feeds' | 'views', row: { id: string }): void;
+  setSettings(settings: Partial<Settings>): void;
+  setCursor(upto: number): void;
+}
+
+export interface Store {
+  /** `upto` of the last sync that came to its end, or null. */
+  cursor(): Promise<number | null>;
+  /** Throws `Superseded` and changes nothing if `mayWrite` says no at the moment of the write. */
+  write(change: (tables: Tables) => void, since: number | null): Promise<void>;
+}
+
+/** Another tab went on with the copy, so what this one was about to write is old. */
+export class Superseded extends Error {}
+
+/**
+ * If a sync that started from `since` may still write. A tab in the background can sleep in the middle of a sync, and another
+ * tab does a whole one in the meantime. `holder` is who has the turn now, and `me` who writes. Both are undefined where the
+ * browser itself gives the turn.
+ */
+export function mayWrite(cursor: number | null, since: number | null, holder?: number, me?: number): boolean {
+  return cursor === since && holder === me;
+}
+
+/** The note in the store that says whose turn it is, where the browser has no locks. */
+export interface Lease {
+  by: number;
+  until: number;
+}
+
+const LEASE_TIME = 10_000;
+
+/** The note after a tab asks for the turn, or null if another one has it. */
+export function takeLease(now: Lease | undefined, me: number, time: number): Lease | null {
+  return !now || now.by === me || now.until < time ? { by: me, until: time + LEASE_TIME } : null;
+}
+
+/** The note after its tab asks for more time. Null if it lost the turn: also when nobody has it now, others were there in between. */
+export function extendLease(now: Lease | undefined, me: number, time: number): Lease | null {
+  return now?.by === me ? { by: me, until: time + LEASE_TIME } : null;
+}
+
+/**
+ * Puts one page of a sync in the copy. `fresh` is the first page of a sync without `since`. The answer has no deletions then,
+ * so what is there from a sync that broke off has to go: a part of it can be deleted by now.
+ */
+export function applyPage(tables: Tables, page: SyncPage, fresh: boolean) {
+  if (fresh) tables.clear(false);
+  for (const id of page.deleted.documents ?? []) tables.deleteDocument(id);
+  for (const kind of ['highlights', 'feeds', 'views'] as const) {
+    for (const id of page.deleted[kind] ?? []) tables.deleteRow(kind, id);
+  }
+  for (const kind of ['feeds', 'views', 'documents', 'highlights'] as const) for (const row of page[kind]) tables.putRow(kind, row);
+  if (page.settings) tables.setSettings(page.settings);
+  if (page.next === null) tables.setCursor(page.upto);
+}
+
+/** What a sync changed. */
+export interface Changed {
+  /** The whole library came. */
+  everything: boolean;
+  /** The documents that came, by their ids, and the highlights. */
+  documents: string[];
+  highlights: { id: string; doc_id: string }[];
+  /** Feeds or views changed or were deleted. */
+  other: boolean;
+  /** What the server says is deleted. A document that is only missing is not: it can have changed between two pages. */
+  deleted: { documents: string[]; highlights: string[] };
+}
+
+/** What a reader does with its document after a sync. `row` is that of the copy, `shown` the one on the screen. */
+export function afterSync(
+  id: string,
+  changed: Changed,
+  row: Pick<Doc, 'rev' | 'content_rev' | 'status' | 'deleted_at'> | null,
+  shown: Pick<Doc, 'rev' | 'content_rev' | 'status' | 'deleted_at'>,
+): 'close' | 'load' | 'take' | 'nothing' {
+  if (changed.deleted.documents.includes(id)) return 'close';
+  if (!row) return 'nothing';
+  if (row.deleted_at !== null && shown.deleted_at === null && row.rev > shown.rev) return 'close';
+  if (shown.status === 'processing') return 'nothing';
+  if (row.content_rev > shown.content_rev || (row.status !== shown.status && row.rev >= shown.rev)) return 'load';
+  return row.rev >= shown.rev ? 'take' : 'nothing';
+}
+
+/** One sync, with all its pages. After an error, the next one starts again from the same cursor. `onReset`: the copy is empty now. */
+export async function pull(store: Store, ask: (from: { since?: number; next?: string }) => Promise<SyncAnswer>, onReset = () => {}): Promise<Changed> {
+  let resets = 0;
+  for (;;) {
+    const since = await store.cursor();
+    const documents = new Set<string>();
+    const highlights: Changed['highlights'] = [];
+    const deleted: Changed['deleted'] = { documents: [], highlights: [] };
+    let other = false;
+    let next: string | undefined;
+    let answer: SyncAnswer;
+    do {
+      answer = await ask(next !== undefined ? { next } : since === null ? {} : { since });
+      if (answer.reset) break;
+      const page = answer;
+      const fresh = next === undefined && since === null;
+      const empty = !page.settings && !Object.keys(page.deleted).length && !page.feeds.length && !page.views.length && !page.documents.length && !page.highlights.length;
+      other ||= page.feeds.length + page.views.length > 0 || Object.keys(page.deleted).some((kind) => kind === 'feeds' || kind === 'views');
+      // Most of the time there is nothing, and then nothing is written.
+      if (!empty || fresh || page.upto !== since) await store.write((tables) => applyPage(tables, page, fresh), since);
+      deleted.documents.push(...(page.deleted.documents ?? []));
+      deleted.highlights.push(...(page.deleted.highlights ?? []));
+      for (const d of page.documents) documents.add(d.id);
+      for (const { id, doc_id } of page.highlights) highlights.push({ id, doc_id });
+      next = page.next ?? undefined;
+    } while (next !== undefined);
+    if (!answer.reset) return { everything: since === null, documents: [...documents], highlights, other, deleted };
+    // Two in a row mean that something is wrong. The loop waits and tries later.
+    if (++resets > 1) throw new Error('The server asked twice to start again.');
+    await store.write((tables) => tables.clear(true), since);
+    onReset();
+  }
+}
+
+// ---------------------------------------------------------------- content
+
+/** What is kept for reading offline, a choice of the device. */
+export type Keep = 'lists' | 'library' | 'nothing';
+
+/** What the copy has of the content of a document, without the text itself. */
+export interface Kept {
+  id: string;
+  content_rev: number;
+  /** The user opened it on this device, so it stays whatever the choice is. */
+  opened: boolean;
+  /** The length of the text. */
+  size: number;
+}
+
+/** What the plan needs of a document. */
+export type PlanRow = Pick<Doc, 'id' | 'deleted_at' | 'category' | 'location' | 'status' | 'content_rev' | 'saved_at'>;
+
+/** Which content is missing or old, the newest documents first, and which has to go. PDFs are not kept. */
+export function planContent(documents: PlanRow[], kept: Kept[], keep: Keep): { fetch: string[]; remove: string[] } {
+  const have = new Map(kept.map((k) => [k.id, k]));
+  const wanted = documents.filter((d) => {
+    if (d.deleted_at !== null || d.category === 'pdf') return false;
+    if (have.get(d.id)?.opened) return true;
+    return d.location !== 'feed' && (keep === 'library' || (keep === 'lists' && d.location !== 'archive'));
+  });
+  const ids = new Set(wanted.map((d) => d.id));
+  return {
+    fetch: wanted
+      .filter((d) => d.status === 'ready' && (have.get(d.id)?.content_rev ?? -1) < d.content_rev)
+      .sort((a, b) => Date.parse(b.saved_at) - Date.parse(a.saved_at))
+      .map((d) => d.id),
+    remove: kept.filter((k) => !ids.has(k.id)).map((k) => k.id),
+  };
+}
+
+// ---------------------------------------------------------------- reading
+
+/** How far the user read a document without a connection. */
+export interface OfflineProgress {
+  progress: number;
+  /** What the server had when it was last heard of. */
+  base: number;
+  feed_text: boolean;
+}
+
+/** Progress is a fraction of the text, and less than this is the same place. */
+const SAME_PLACE = 0.001;
+
+/**
+ * If a progress from the time without a connection goes to the server, which has `server` now. Not if somebody read further
+ * on another device in the meantime: that is newer than what was known here.
+ */
+export function sendProgress(p: OfflineProgress, server: number): boolean {
+  return server <= p.base + SAME_PLACE && Math.abs(server - p.progress) > SAME_PLACE;
+}
+
+/**
+ * The highlights of the open document when an answer of the server comes. `touched` are those that the user made, changed or
+ * deleted since the request: for these, what is on the screen counts. Gives `shown` itself if nothing is different.
+ */
+export function mergeHighlights(shown: Highlight[], answer: Highlight[], touched: ReadonlySet<string>): Highlight[] {
+  const merged = [...answer.filter((h) => !touched.has(h.id)), ...shown.filter((h) => touched.has(h.id))];
+  const text = (list: Highlight[]) => JSON.stringify(list.map((h) => [h.id, h.text, h.note, h.color, h.tags, h.start_offset, h.end_offset, h.page ?? null]).sort());
+  return text(merged) === text(shown) ? shown : merged;
+}
+
+/**
+ * The document of the reader when an answer of the server comes to an open one. An answer from before the last change here
+ * does not undo that change. Its text is taken if it is newer than the one on the screen.
+ */
+export function mergeDocument(shown: Doc, answer: Doc): Doc {
+  if (answer.rev >= shown.rev) return answer;
+  if (answer.content_rev <= shown.content_rev && shown.content_html !== undefined) return shown;
+  const { content_html, images, content_rev, status, full_text } = answer;
+  return { ...shown, content_html, images, content_rev, status, full_text };
+}
+
+/**
+ * If a sync has something for the lists of the app, which show its own changes already. `own` has the documents and the
+ * highlights that this client changed, or `true` for a change of more than these.
+ */
+export function isNews(changed: Changed, own: ReadonlySet<string | true>): boolean {
+  if (own.has(true) || changed.everything || changed.other) return true;
+  const { documents, highlights, deleted } = changed;
+  return [...documents, ...deleted.documents, ...deleted.highlights].some((id) => !own.has(id)) || highlights.some((h) => !own.has(h.id) && !own.has(h.doc_id));
+}
