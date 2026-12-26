@@ -1,0 +1,15 @@
+# Only what the image needs. Never the library of the developer, secrets or build output.
+.git
+.claude
+.env
+.env.*
+**/target
+**/node_modules
+**/.DS_Store
+app/dist
+app/src-tauri/gen
+app/src-tauri/icons
+data
+margin-data
+*.md
+docker-compose*.yml

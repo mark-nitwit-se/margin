@@ -2,6 +2,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 
+#[derive(Debug)]
 pub struct AppError(pub StatusCode, pub String);
 
 pub type ApiResult<T> = Result<T, AppError>;
@@ -27,11 +28,27 @@ impl From<anyhow::Error> for AppError {
     }
 }
 
-impl From<rusqlite::Error> for AppError {
-    fn from(e: rusqlite::Error) -> Self {
+impl From<sqlx::Error> for AppError {
+    fn from(e: sqlx::Error) -> Self {
+        if matches!(e, sqlx::Error::RowNotFound) {
+            return AppError::not_found();
+        }
+        if let Some(d) = e.as_database_error() {
+            // A row that points to a document or feed that is not there.
+            if d.is_foreign_key_violation() {
+                return AppError::not_found();
+            }
+            // PostgreSQL cannot store the NUL character, in text (22021) or in JSON (22P05).
+            if matches!(d.code().as_deref(), Some("22021") | Some("22P05")) {
+                return AppError::bad_request("the text has a character that Margin cannot store");
+            }
+        }
+        tracing::error!("database: {e}");
         match e {
-            rusqlite::Error::QueryReturnedNoRows => AppError::not_found(),
-            e => AppError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+            sqlx::Error::PoolTimedOut | sqlx::Error::PoolClosed | sqlx::Error::Io(_) => {
+                AppError(StatusCode::SERVICE_UNAVAILABLE, "The database of the server does not answer.".into())
+            }
+            _ => AppError(StatusCode::INTERNAL_SERVER_ERROR, "The server had a problem with its database.".into()),
         }
     }
 }

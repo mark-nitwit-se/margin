@@ -29,3 +29,8 @@ url = "2"
 pdf-extract = "0.12.1"
 csv = "1.4.0"
 zip = { version = "9.10.0", default-features = false, features = ["deflate-flate2"] }
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "tls-rustls-ring-webpki", "postgres", "migrate", "macros", "chrono", "json"] }
+unicode-normalization = "0.1.26"
+
+[dev-dependencies]
+tower = { version = "0.5.3", features = ["util"] }

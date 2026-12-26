@@ -1,292 +1,383 @@
-use anyhow::Result;
-use rusqlite::Connection;
-use std::path::Path;
+//! The database: connection, migrations, first data and the search index.
 
-const SCHEMA: &str = r#"
-PRAGMA journal_mode = WAL;
-PRAGMA foreign_keys = ON;
+use anyhow::{anyhow, bail, Result};
+use chrono::{DateTime, SecondsFormat, SubsecRound, Utc};
+use sqlx::postgres::{PgConnectOptions, PgPool, PgPoolOptions};
+use sqlx::{ConnectOptions, Connection, PgConnection};
+use std::collections::HashSet;
+use std::str::FromStr;
+use std::sync::LazyLock;
+use std::time::Duration;
+use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
 
--- Files brought in from other apps. See import.rs.
-CREATE TABLE IF NOT EXISTS imports (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    format TEXT NOT NULL,
-    filename TEXT,
-    created_at TEXT NOT NULL,
-    links INTEGER NOT NULL DEFAULT 0,
-    feeds INTEGER NOT NULL DEFAULT 0,
-    existing INTEGER NOT NULL DEFAULT 0,
-    invalid INTEGER NOT NULL DEFAULT 0,
-    duplicates INTEGER NOT NULL DEFAULT 0
-);
+/// The database of docker-compose.dev.yml. The server uses it when nothing else is set.
+const DEV_URL: &str = "postgres://margin:margin@127.0.0.1:54329/margin";
 
-CREATE TABLE IF NOT EXISTS feeds (
-    id TEXT PRIMARY KEY,
-    url TEXT NOT NULL UNIQUE,
-    title TEXT NOT NULL,
-    site_url TEXT,
-    folder TEXT,
-    last_fetched_at TEXT,
-    last_error TEXT,
-    created_at TEXT NOT NULL
-);
+static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
 
-CREATE TABLE IF NOT EXISTS documents (
-    id TEXT PRIMARY KEY,
-    url TEXT,
-    title TEXT NOT NULL,
-    author TEXT,
-    site_name TEXT,
-    excerpt TEXT,
-    image_url TEXT,
-    content_html TEXT NOT NULL DEFAULT '',
-    word_count INTEGER NOT NULL DEFAULT 0,
-    category TEXT NOT NULL DEFAULT 'article',
-    location TEXT NOT NULL DEFAULT 'inbox',
-    seen INTEGER NOT NULL DEFAULT 0,
-    reading_progress REAL NOT NULL DEFAULT 0,
-    note TEXT,
-    feed_id TEXT REFERENCES feeds(id) ON DELETE SET NULL,
-    file_path TEXT,
-    published_at TEXT,
-    saved_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL,
-    last_opened_at TEXT,
-    deleted_at TEXT,
-    status TEXT NOT NULL DEFAULT 'ready',
-    error TEXT,
-    import_id INTEGER REFERENCES imports(id) ON DELETE SET NULL
-);
-CREATE INDEX IF NOT EXISTS idx_documents_location ON documents(location, saved_at);
-CREATE INDEX IF NOT EXISTS idx_documents_url ON documents(url);
-
-CREATE TABLE IF NOT EXISTS doc_tags (
-    doc_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
-    name TEXT NOT NULL,
-    PRIMARY KEY (doc_id, name)
-);
-
-CREATE TABLE IF NOT EXISTS highlights (
-    id TEXT PRIMARY KEY,
-    doc_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
-    text TEXT NOT NULL,
-    note TEXT,
-    color TEXT NOT NULL DEFAULT 'yellow',
-    tags TEXT NOT NULL DEFAULT '[]',
-    start_offset INTEGER NOT NULL,
-    end_offset INTEGER NOT NULL,
-    page INTEGER,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_highlights_doc ON highlights(doc_id, start_offset);
-
-CREATE TABLE IF NOT EXISTS settings (
-    key TEXT PRIMARY KEY,
-    value TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS views (
-    id TEXT PRIMARY KEY,
-    name TEXT NOT NULL,
-    query TEXT NOT NULL,
-    icon TEXT,
-    pinned INTEGER NOT NULL DEFAULT 1,
-    on_home INTEGER NOT NULL DEFAULT 0,
-    show_count INTEGER NOT NULL DEFAULT 0,
-    split TEXT NOT NULL DEFAULT 'none',
-    sort TEXT NOT NULL DEFAULT 'saved',
-    position INTEGER NOT NULL DEFAULT 0,
-    created_at TEXT NOT NULL
-);
-
--- Background work. See jobs.rs. A job belongs to a document or to a feed.
-CREATE TABLE IF NOT EXISTS jobs (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    kind TEXT NOT NULL,
-    doc_id TEXT REFERENCES documents(id) ON DELETE CASCADE,
-    feed_id TEXT REFERENCES feeds(id) ON DELETE CASCADE,
-    priority INTEGER NOT NULL DEFAULT 0,
-    status TEXT NOT NULL DEFAULT 'queued',
-    attempts INTEGER NOT NULL DEFAULT 0,
-    error TEXT,
-    payload TEXT,
-    run_after TEXT NOT NULL,
-    created_at TEXT NOT NULL,
-    started_at TEXT,
-    finished_at TEXT
-);
-CREATE INDEX IF NOT EXISTS idx_jobs_doc ON jobs(doc_id);
-
-CREATE VIRTUAL TABLE IF NOT EXISTS docs_fts USING fts5(doc_id UNINDEXED, title, author, body);
-"#;
-
-pub fn open(data_dir: &Path) -> Result<Connection> {
-    std::fs::create_dir_all(data_dir.join("files"))?;
-    let conn = Connection::open(data_dir.join("margin.db"))?;
-    conn.execute_batch(SCHEMA)?;
-    migrate(&conn)?;
-    seed_views(&conn)?;
-    Ok(conn)
+fn env(name: &str) -> Option<String> {
+    std::env::var(name).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
 }
 
-/// Brings databases made by older versions up to the current schema.
-fn migrate(conn: &Connection) -> Result<()> {
-    if !has_column(conn, "highlights", "page")? {
-        conn.execute("ALTER TABLE highlights ADD COLUMN page INTEGER", [])?;
+/// Where the database is: `DATABASE_URL`, or the parts `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_USER`,
+/// `POSTGRES_PASSWORD` and `POSTGRES_DB`, or the development database.
+pub fn options_from_env() -> Result<PgConnectOptions> {
+    if let Some(url) = env("DATABASE_URL") {
+        // The error text could repeat the password, so it is left out.
+        return PgConnectOptions::from_str(&url)
+            .map_err(|_| anyhow!("DATABASE_URL is not a valid address. Use postgres://user:password@host:5432/name"));
     }
-    if !has_column(conn, "documents", "status")? {
-        conn.execute("ALTER TABLE documents ADD COLUMN status TEXT NOT NULL DEFAULT 'ready'", [])?;
+    let parts = ["POSTGRES_HOST", "POSTGRES_PORT", "POSTGRES_USER", "POSTGRES_PASSWORD", "POSTGRES_DB"];
+    if parts.iter().any(|p| env(p).is_some()) {
+        let port = env("POSTGRES_PORT").unwrap_or_else(|| "5432".into());
+        let port: u16 = port.parse().map_err(|_| anyhow!("POSTGRES_PORT must be a number, not \"{port}\""))?;
+        let user = env("POSTGRES_USER").unwrap_or_else(|| "margin".into());
+        let mut options = PgConnectOptions::new_without_pgpass()
+            .host(&env("POSTGRES_HOST").unwrap_or_else(|| "127.0.0.1".into()))
+            .port(port)
+            .database(&env("POSTGRES_DB").unwrap_or_else(|| user.clone()))
+            .username(&user);
+        if let Some(password) = env("POSTGRES_PASSWORD") {
+            options = options.password(&password);
+        }
+        return Ok(options);
     }
-    if !has_column(conn, "documents", "error")? {
-        conn.execute("ALTER TABLE documents ADD COLUMN error TEXT", [])?;
+    tracing::info!("DATABASE_URL is not set: using the development database at 127.0.0.1:54329");
+    Ok(PgConnectOptions::from_str(DEV_URL)?)
+}
+
+/// Connects to the database. It can start after the server does, so this tries again for `patience`.
+pub async fn connect(options: PgConnectOptions, patience: Duration) -> Result<PgPool> {
+    let place = format!("{}:{}/{}", options.get_host(), options.get_port(), options.get_database().unwrap_or("?"));
+    let started = std::time::Instant::now();
+    loop {
+        // One plain connection first: it says at once what is wrong. A pool only says that it timed out.
+        let e = match tokio::time::timeout(Duration::from_secs(5), options.connect()).await {
+            Ok(Ok(conn)) => {
+                let _ = conn.close().await;
+                return Ok(PgPoolOptions::new().max_connections(10).acquire_timeout(Duration::from_secs(10)).connect_with(options).await?);
+            }
+            Ok(Err(e)) => e,
+            Err(_) => sqlx::Error::Io(std::io::Error::new(std::io::ErrorKind::TimedOut, "no answer in 5 seconds")),
+        };
+        // A wrong password or name does not get better with time.
+        match e.as_database_error().and_then(|d| d.code()).as_deref() {
+            Some("28P01") | Some("28000") => bail!("The database at {place} did not accept the user name or the password. Check DATABASE_URL, or POSTGRES_USER and POSTGRES_PASSWORD."),
+            Some("3D000") => bail!("The database server answers, but it has no database with this name: {place}"),
+            _ => {}
+        }
+        if started.elapsed() >= patience {
+            bail!(
+                "Margin could not connect to the PostgreSQL database at {place} ({e}). Check that the database runs and that the address is correct. For development, run: docker compose -f docker-compose.dev.yml up -d --wait"
+            );
+        }
+        tracing::warn!("the database at {place} does not answer yet ({e}); trying again");
+        tokio::time::sleep(Duration::from_secs(1)).await;
     }
-    if !has_column(conn, "documents", "import_id")? {
-        conn.execute("ALTER TABLE documents ADD COLUMN import_id INTEGER REFERENCES imports(id) ON DELETE SET NULL", [])?;
-    }
-    if !has_column(conn, "jobs", "feed_id")? {
-        rebuild_jobs(conn)?;
-    }
-    conn.execute_batch(
-        "DROP INDEX IF EXISTS idx_jobs_claim;
-         CREATE INDEX IF NOT EXISTS idx_jobs_queue ON jobs(status, priority, id);
-         CREATE INDEX IF NOT EXISTS idx_jobs_feed ON jobs(feed_id);
-         CREATE INDEX IF NOT EXISTS idx_documents_import ON documents(import_id, status);",
-    )?;
+}
+
+/// Makes the tables, or brings them up to the current schema.
+pub async fn migrate(pool: &PgPool) -> Result<()> {
+    MIGRATOR.run(pool).await.map_err(|e| anyhow!("Margin could not update the database: {e}"))
+}
+
+/// The current time. The API gives times in milliseconds, so they are stored in milliseconds too.
+pub fn now() -> DateTime<Utc> {
+    Utc::now().trunc_subsecs(3)
+}
+
+/// A time as the API gives it: `2026-01-31T10:00:00.000Z`.
+pub fn ts(t: DateTime<Utc>) -> String {
+    t.to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
+/// PostgreSQL text cannot hold the NUL character. Text from pages and PDFs sometimes has it.
+pub fn clean(s: impl Into<String>) -> String {
+    let s = s.into();
+    if s.contains('\0') { s.replace('\0', "") } else { s }
+}
+
+/// A tag as it is stored: lower case, no spaces around it, and short enough for the index.
+pub fn clean_tag(tag: &str) -> Option<String> {
+    let tag: String = clean(tag).trim().to_lowercase().chars().take(500).collect();
+    (!tag.is_empty()).then_some(tag)
+}
+
+/// Things that must not happen twice at the same time. The lock is held until the transaction ends.
+#[derive(Clone, Copy)]
+pub enum Lock {
+    /// Adding saved links: "is this address here already?" and the insert belong together.
+    AddLinks = 7_001,
+    /// Changing or deleting many documents in one statement. Two of these at once can lock the same rows in a
+    /// different order and then wait for each other. A change of one document does not need this.
+    ManyDocuments = 7_004,
+    /// Adding a view: the new view takes the last position.
+    AddView = 7_002,
+    /// First data and the search configuration, when the server starts.
+    Startup = 7_003,
+}
+
+pub async fn lock(tx: &mut PgConnection, lock: Lock) -> sqlx::Result<()> {
+    sqlx::query("SELECT pg_advisory_xact_lock($1)").bind(lock as i64).execute(tx).await?;
     Ok(())
 }
 
-/// Older versions tied each job to a document (`doc_id NOT NULL`). SQLite cannot drop a NOT NULL, so the
-/// table is made again with `feed_id` and `priority`, and the rows are copied over.
-fn rebuild_jobs(conn: &Connection) -> Result<()> {
-    conn.execute_batch(
-        "BEGIN;
-         CREATE TABLE jobs_new (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            kind TEXT NOT NULL,
-            doc_id TEXT REFERENCES documents(id) ON DELETE CASCADE,
-            feed_id TEXT REFERENCES feeds(id) ON DELETE CASCADE,
-            priority INTEGER NOT NULL DEFAULT 0,
-            status TEXT NOT NULL DEFAULT 'queued',
-            attempts INTEGER NOT NULL DEFAULT 0,
-            error TEXT,
-            payload TEXT,
-            run_after TEXT NOT NULL,
-            created_at TEXT NOT NULL,
-            started_at TEXT,
-            finished_at TEXT
-         );
-         INSERT INTO jobs_new (id, kind, doc_id, status, attempts, error, payload, run_after, created_at, started_at, finished_at)
-            SELECT id, kind, doc_id, status, attempts, error, payload, run_after, created_at, started_at, finished_at FROM jobs;
-         DROP TABLE jobs;
-         ALTER TABLE jobs_new RENAME TO jobs;
-         CREATE INDEX IF NOT EXISTS idx_jobs_doc ON jobs(doc_id);
-         COMMIT;",
-    )?;
+// ---------------------------------------------------------------- search
+
+/// The PostgreSQL text search configuration. `simple` finds words as they are written, in any language.
+/// A language such as `english` also finds other forms of a word, and leaves out very common words.
+static SEARCH_CONFIG: LazyLock<String> = LazyLock::new(|| env("MARGIN_SEARCH_CONFIG").unwrap_or_else(|| "simple".into()));
+
+pub fn search_config() -> &'static str {
+    &SEARCH_CONFIG
+}
+
+/// PostgreSQL refuses a search vector of more than 1 MB. Each different word takes its length and a few bytes,
+/// and the positions take at most 32 kB together, so this limit on the different words is always safe.
+const MAX_WORD_BYTES: usize = 900_000;
+/// Longer "words" are data, not text.
+const MAX_WORD_LEN: usize = 500;
+/// PostgreSQL keeps the positions of the first 16,383 words of a text.
+const MAX_POSITIONS: usize = 16_000;
+
+/// Splits text into words: runs of letters and digits, in lower case and without accents. PostgreSQL has rules of
+/// its own for addresses, hyphens and slashes, which would hide the words inside them.
+fn words(text: &str) -> impl Iterator<Item = String> + '_ {
+    text.split(|c: char| !c.is_alphanumeric() && !is_combining_mark(c)).filter_map(|w| {
+        let w: String = if w.is_ascii() {
+            w.to_ascii_lowercase()
+        } else {
+            w.nfd().filter(|c| !is_combining_mark(*c)).nfc().collect::<String>().to_lowercase()
+        };
+        (!w.is_empty() && w.len() <= MAX_WORD_LEN).then_some(w)
+    })
+}
+
+struct SearchText {
+    text: String,
+    /// True if some words have no position in the vector.
+    partial_positions: bool,
+}
+
+/// The words of a document, ready for `to_tsvector`. In a document with a very large number of different words,
+/// the last ones are left out.
+fn search_text(title: &str, author: &str, body: &str) -> SearchText {
+    let mut text = String::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    let (mut bytes, mut count) = (0, 0);
+    for w in words(title).chain(words(author)).chain(words(body)) {
+        if !seen.contains(&w) {
+            if bytes + w.len() + 6 > MAX_WORD_BYTES {
+                continue;
+            }
+            bytes += w.len() + 6;
+            seen.insert(w.clone());
+        }
+        count += 1;
+        text.push_str(&w);
+        text.push(' ');
+    }
+    SearchText { text, partial_positions: count > MAX_POSITIONS }
+}
+
+/// Makes the search entry of a document, or replaces it.
+pub async fn index_doc(conn: &mut PgConnection, id: &str, title: &str, author: Option<&str>, body: &str) -> sqlx::Result<()> {
+    let s = search_text(title, author.unwrap_or(""), body);
+    sqlx::query(
+        "INSERT INTO document_search (doc_id, body, partial_positions, tsv) VALUES ($1, $2, $3, to_tsvector($4::text::regconfig, $5))
+         ON CONFLICT (doc_id) DO UPDATE SET body = excluded.body, partial_positions = excluded.partial_positions, tsv = excluded.tsv",
+    )
+    .bind(id)
+    .bind(body)
+    .bind(s.partial_positions)
+    .bind(search_config())
+    .bind(s.text)
+    .execute(conn)
+    .await?;
     Ok(())
 }
 
-fn has_column(conn: &Connection, table: &str, column: &str) -> Result<bool> {
-    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
-    let names = stmt.query_map([], |r| r.get::<_, String>(1))?.collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(names.iter().any(|n| n == column))
-}
-
-pub fn now() -> String {
-    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
-}
-
-pub fn index_doc(conn: &Connection, id: &str, title: &str, author: Option<&str>, body: &str) -> rusqlite::Result<()> {
-    conn.execute("DELETE FROM docs_fts WHERE doc_id = ?1", [id])?;
-    conn.execute(
-        "INSERT INTO docs_fts (doc_id, title, author, body) VALUES (?1, ?2, ?3, ?4)",
-        rusqlite::params![id, title, author.unwrap_or(""), body],
-    )?;
+/// Makes the search entries of new documents that have a title only.
+pub async fn index_titles(conn: &mut PgConnection, ids: &[String], titles: &[String]) -> sqlx::Result<()> {
+    let texts: Vec<SearchText> = titles.iter().map(|t| search_text(t, "", "")).collect();
+    let partial: Vec<bool> = texts.iter().map(|t| t.partial_positions).collect();
+    let texts: Vec<String> = texts.into_iter().map(|t| t.text).collect();
+    sqlx::query(
+        "INSERT INTO document_search (doc_id, partial_positions, tsv)
+         SELECT id, p, to_tsvector($1::text::regconfig, t) FROM unnest($2::text[], $3::bool[], $4::text[]) AS n (id, p, t)",
+    )
+    .bind(search_config())
+    .bind(ids)
+    .bind(partial)
+    .bind(texts)
+    .execute(conn)
+    .await?;
     Ok(())
 }
+
+/// Makes the search entry again after the title or the author changed.
+pub async fn reindex_doc(conn: &mut PgConnection, id: &str) -> sqlx::Result<()> {
+    let row: Option<(String, Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT d.title, d.author, s.body FROM documents d LEFT JOIN document_search s ON s.doc_id = d.id WHERE d.id = $1",
+    )
+    .bind(id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    if let Some((title, author, body)) = row {
+        index_doc(conn, id, &title, author.as_deref(), body.as_deref().unwrap_or("")).await?;
+    }
+    Ok(())
+}
+
+/// What the user typed, as a search that PostgreSQL always accepts.
+#[derive(Debug, PartialEq)]
+pub struct SearchQuery {
+    /// For `to_tsquery`. All words must be there, and the last one can be the start of a word.
+    pub exact: String,
+    /// The same without the order of words, for documents with partial positions. Only if it is different.
+    pub loose: Option<String>,
+}
+
+/// Turns free text into a search. A typed word that holds several words, such as `read-later` or `example.com`,
+/// matches those words next to each other. Returns nothing if the text has no words.
+pub fn search_query(q: &str) -> Option<SearchQuery> {
+    // Words have letters and digits only, so no text can break the syntax of the query.
+    let groups: Vec<Vec<String>> = q.split_whitespace().map(|g| words(g).map(|w| format!("'{w}'")).collect::<Vec<_>>()).filter(|g| !g.is_empty()).collect();
+    if groups.is_empty() {
+        return None;
+    }
+    let join = |sep: &str| groups.iter().map(|g| g.join(sep)).collect::<Vec<_>>().join(" & ");
+    let phrase = groups.iter().any(|g| g.len() > 1);
+    // `<->` binds tighter than `&`, so no parentheses are necessary.
+    Some(SearchQuery { exact: format!("{}:*", join(" <-> ")), loose: phrase.then(|| format!("{}:*", join(" & "))) })
+}
+
+// ---------------------------------------------------------------- startup
+
+/// Gives a new database its first data, and makes the search index again if the search configuration changed.
+pub async fn prepare(pool: &PgPool) -> Result<()> {
+    let config = search_config();
+    let known: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_ts_config WHERE cfgname = $1)").bind(config).fetch_one(pool).await?;
+    if !known {
+        bail!("MARGIN_SEARCH_CONFIG is \"{config}\", which the database does not know. Use simple, or a language such as english.");
+    }
+    let mut tx = pool.begin().await?;
+    lock(&mut tx, Lock::Startup).await?;
+    seed_views(&mut tx).await?;
+    let current: Option<serde_json::Value> =
+        sqlx::query_scalar("SELECT value FROM settings WHERE key = 'search_config'").fetch_optional(&mut *tx).await?;
+    if current.as_ref().and_then(|c| c.as_str()) != Some(config) {
+        let ids: Vec<String> = sqlx::query_scalar("SELECT id FROM documents ORDER BY id").fetch_all(&mut *tx).await?;
+        if !ids.is_empty() {
+            tracing::info!("making the search index of {} documents again for the configuration \"{config}\"", ids.len());
+        }
+        for id in ids {
+            reindex_doc(&mut tx, &id).await?;
+        }
+        set_setting(&mut tx, "search_config", &serde_json::json!(config)).await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+pub async fn set_setting(conn: &mut PgConnection, key: &str, value: &serde_json::Value) -> sqlx::Result<()> {
+    sqlx::query("INSERT INTO settings (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = excluded.value")
+        .bind(key)
+        .bind(value)
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
+/// The built-in views: name, icon, query, sort, pinned.
+pub const BUILT_IN_VIEWS: [(&str, &str, &str, &str, bool); 4] = [
+    ("Quick reads", "☕", "feed:false AND words__gt:0 AND words__lt:1200", "saved", true),
+    ("Long reads", "📚", "feed:false AND words__gt:4000", "saved", true),
+    ("Continue reading", "📖", "feed:false AND progress__gt:0 AND progress__lt:98", "opened", false),
+    ("Recently highlighted", "🖍️", "highlights__gt:0", "updated", false),
+];
 
 /// The built-in views are ordinary filtered views. A new database starts with them.
-fn seed_views(conn: &Connection) -> Result<()> {
-    let seeded: bool = conn
-        .query_row("SELECT 1 FROM settings WHERE key = 'views_seeded'", [], |_| Ok(true))
-        .unwrap_or(false);
-    if seeded {
+async fn seed_views(conn: &mut PgConnection) -> sqlx::Result<()> {
+    let new = sqlx::query("INSERT INTO settings (key, value) VALUES ('views_seeded', 'true') ON CONFLICT (key) DO NOTHING")
+        .execute(&mut *conn)
+        .await?
+        .rows_affected();
+    if new == 0 {
         return Ok(());
     }
-    // name, icon, query, sort, pinned
-    let views = [
-        ("Quick reads", "☕", "feed:false AND words__gt:0 AND words__lt:1200", "saved", 1),
-        ("Long reads", "📚", "feed:false AND words__gt:4000", "saved", 1),
-        ("Continue reading", "📖", "feed:false AND progress__gt:0 AND progress__lt:98", "opened", 0),
-        ("Recently highlighted", "🖍️", "highlights__gt:0", "updated", 0),
-    ];
-    for (i, (name, icon, query, sort, pinned)) in views.iter().enumerate() {
-        conn.execute(
-            "INSERT INTO views (id, name, query, icon, pinned, sort, position, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            rusqlite::params![uuid::Uuid::new_v4().to_string(), name, query, icon, pinned, sort, i as i64, now()],
-        )?;
+    for (i, (name, icon, query, sort, pinned)) in BUILT_IN_VIEWS.iter().enumerate() {
+        sqlx::query("INSERT INTO views (id, name, query, icon, pinned, sort, position, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)")
+            .bind(uuid::Uuid::new_v4().to_string())
+            .bind(name)
+            .bind(query)
+            .bind(icon)
+            .bind(pinned)
+            .bind(sort)
+            .bind(i as i64)
+            .bind(now())
+            .execute(&mut *conn)
+            .await?;
     }
-    conn.execute("INSERT INTO settings (key, value) VALUES ('views_seeded', '1')", [])?;
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testdb::TestDb;
+
+    #[tokio::test]
+    async fn migrations_apply_to_an_empty_database() {
+        let db = TestDb::new().await;
+        // Again, as at each start of the server.
+        migrate(&db.pool).await.unwrap();
+        prepare(&db.pool).await.unwrap();
+        assert_eq!(db.count("SELECT count(*) FROM documents").await, 0);
+        assert_eq!(db.count("SELECT count(*) FROM views").await, BUILT_IN_VIEWS.len() as i64);
+        assert_eq!(db.count("SELECT count(*) FROM _sqlx_migrations WHERE success").await, MIGRATOR.iter().count() as i64);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn two_servers_that_start_at_once_make_the_first_data_once() {
+        let db = TestDb::new().await;
+        let (a, b) = tokio::join!(prepare(&db.pool), prepare(&db.pool));
+        a.unwrap();
+        b.unwrap();
+        assert_eq!(db.count("SELECT count(*) FROM views").await, BUILT_IN_VIEWS.len() as i64);
+    }
+
+    #[tokio::test]
+    async fn a_new_search_configuration_makes_the_index_again() {
+        let db = TestDb::new().await;
+        prepare(&db.pool).await.unwrap();
+        db.run("INSERT INTO documents (id, title, author, saved_at, updated_at) VALUES ('a', 'Title', 'Name', now(), now())").await;
+        index_doc(&mut *db.pool.acquire().await.unwrap(), "a", "Title", Some("Name"), "body").await.unwrap();
+        db.run("UPDATE document_search SET tsv = ''").await;
+        prepare(&db.pool).await.unwrap();
+        assert_eq!(db.count("SELECT count(*) FROM document_search WHERE tsv = ''").await, 1);
+        db.run("UPDATE settings SET value = '\"english\"' WHERE key = 'search_config'").await;
+        prepare(&db.pool).await.unwrap();
+        assert_eq!(db.count("SELECT count(*) FROM document_search WHERE tsv @@ to_tsquery('simple', 'title & name & body')").await, 1);
+    }
 
     #[test]
-    fn migrate_adds_new_columns_to_old_tables() {
-        let dir = std::env::temp_dir().join(format!("margin-test-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        {
-            // The highlights table as older versions made it, without `page`.
-            let conn = Connection::open(dir.join("margin.db")).unwrap();
-            conn.execute_batch(
-                "CREATE TABLE highlights (id TEXT PRIMARY KEY, doc_id TEXT NOT NULL, text TEXT NOT NULL, note TEXT,
-                    color TEXT NOT NULL DEFAULT 'yellow', tags TEXT NOT NULL DEFAULT '[]', start_offset INTEGER NOT NULL,
-                    end_offset INTEGER NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
-                 CREATE TABLE documents (id TEXT PRIMARY KEY, url TEXT, title TEXT NOT NULL, author TEXT, site_name TEXT,
-                    excerpt TEXT, image_url TEXT, content_html TEXT NOT NULL DEFAULT '', word_count INTEGER NOT NULL DEFAULT 0,
-                    category TEXT NOT NULL DEFAULT 'article', location TEXT NOT NULL DEFAULT 'inbox', seen INTEGER NOT NULL DEFAULT 0,
-                    reading_progress REAL NOT NULL DEFAULT 0, note TEXT, feed_id TEXT, file_path TEXT, published_at TEXT,
-                    saved_at TEXT NOT NULL, updated_at TEXT NOT NULL, last_opened_at TEXT, deleted_at TEXT);
-                 INSERT INTO documents (id, title, saved_at, updated_at) VALUES ('old', 'An old document', '2025-01-01', '2025-01-01');
-                 CREATE TABLE jobs (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL,
-                    doc_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE, status TEXT NOT NULL DEFAULT 'queued',
-                    attempts INTEGER NOT NULL DEFAULT 0, error TEXT, payload TEXT, run_after TEXT NOT NULL, created_at TEXT NOT NULL,
-                    started_at TEXT, finished_at TEXT);
-                 CREATE INDEX idx_jobs_claim ON jobs(status, run_after, id);
-                 INSERT INTO jobs (kind, doc_id, status, attempts, payload, run_after, created_at)
-                    VALUES ('fetch_article', 'old', 'queued', 1, '{}', '2025-01-01', '2025-01-01');",
-            )
-            .unwrap();
-        }
-        let conn = open(&dir).unwrap();
-        assert!(has_column(&conn, "highlights", "page").unwrap());
-        assert!(has_column(&conn, "documents", "status").unwrap());
-        assert!(has_column(&conn, "documents", "error").unwrap());
-        // Documents from before the job queue are ready.
-        let (status, error): (String, Option<String>) =
-            conn.query_row("SELECT status, error FROM documents WHERE id = 'old'", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
-        assert_eq!((status.as_str(), error), ("ready", None));
-        // Jobs keep their rows, get a normal priority, and can belong to a feed.
-        assert!(has_column(&conn, "jobs", "feed_id").unwrap());
-        assert!(has_column(&conn, "documents", "import_id").unwrap());
-        let (kind, doc, prio, attempts): (String, Option<String>, i64, i64) = conn
-            .query_row("SELECT kind, doc_id, priority, attempts FROM jobs", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
-            .unwrap();
-        assert_eq!((kind.as_str(), doc.as_deref(), prio, attempts), ("fetch_article", Some("old"), 0, 1));
-        conn.execute("INSERT INTO feeds (id, url, title, created_at) VALUES ('f', 'u', 't', 'now')", []).unwrap();
-        conn.execute("INSERT INTO jobs (kind, feed_id, run_after, created_at) VALUES ('refresh_feed', 'f', 'now', 'now')", []).unwrap();
-        // The foreign keys still work after the table was made again.
-        conn.execute("DELETE FROM documents WHERE id = 'old'", []).unwrap();
-        let n: i64 = conn.query_row("SELECT count(*) FROM jobs", [], |r| r.get(0)).unwrap();
-        assert_eq!(n, 1);
-        conn.execute("INSERT INTO documents (id, title, saved_at, updated_at) VALUES ('old', 'Back', 'x', 'x')", []).unwrap();
-        // Opening again must not try to add the columns a second time.
-        drop(conn);
-        let conn = open(&dir).unwrap();
-        assert!(has_column(&conn, "highlights", "page").unwrap());
-        assert!(has_column(&conn, "documents", "status").unwrap());
-        std::fs::remove_dir_all(&dir).ok();
+    fn search_queries() {
+        let q = |s: &str| search_query(s).map(|q| (q.exact, q.loose));
+        assert_eq!(q("  "), None);
+        assert_eq!(q("& | ! :* ' \""), None);
+        assert_eq!(q("Rust"), Some(("'rust':*".into(), None)));
+        assert_eq!(q("rust async"), Some(("'rust' & 'async':*".into(), None)));
+        assert_eq!(q("a read-later app"), Some(("'a' & 'read' <-> 'later' & 'app':*".into(), Some("'a' & 'read' & 'later' & 'app':*".into()))));
+        // Both ways to write an accent are the same.
+        assert_eq!(q("Zo\u{eb}"), q("zoe\u{308}"));
+    }
+
+    #[test]
+    fn tags_and_text_are_cleaned() {
+        assert_eq!(clean_tag("  To Read "), Some("to read".into()));
+        assert_eq!(clean_tag(" \0 "), None);
+        assert_eq!(clean_tag(&"é".repeat(600)).unwrap().chars().count(), 500);
+        assert_eq!(clean("a\0b"), "ab");
     }
 }

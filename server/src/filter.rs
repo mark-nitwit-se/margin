@@ -11,11 +11,36 @@
 //!
 //! A word without a field searches the title. `compile` turns a query into an SQL condition on `documents d`.
 
-use rusqlite::types::ToSql;
+use chrono::{DateTime, Datelike, Duration, NaiveDate, NaiveDateTime, SubsecRound, Utc};
+use sqlx::postgres::{PgArguments, Postgres};
 
-pub struct Sql {
-    pub clause: String,
-    pub args: Vec<Box<dyn ToSql>>,
+/// A bound value of a query that is put together at run time.
+#[derive(Debug, Clone)]
+pub enum Arg {
+    Text(String),
+    Int(i64),
+    Num(f64),
+    Bool(bool),
+    Time(DateTime<Utc>),
+}
+
+type Query<'q> = sqlx::query::Query<'q, Postgres, PgArguments>;
+
+/// Runs SQL that is put together at run time. All values from outside must be in `args`, never in the text.
+pub fn query<'q>(sql: String, args: Vec<Arg>) -> Query<'q> {
+    args.into_iter().fold(sqlx::query(sqlx::AssertSqlSafe(sql)), |q, a| match a {
+        Arg::Text(v) => q.bind(v),
+        Arg::Int(v) => q.bind(v),
+        Arg::Num(v) => q.bind(v),
+        Arg::Bool(v) => q.bind(v),
+        Arg::Time(v) => q.bind(v),
+    })
+}
+
+/// Adds a value and returns its placeholder, such as `$3`.
+pub fn push(args: &mut Vec<Arg>, arg: Arg) -> String {
+    args.push(arg);
+    format!("${}", args.len())
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -106,7 +131,7 @@ fn tokenize(input: &str) -> Result<Vec<Tok>, String> {
 struct Parser {
     toks: Vec<Tok>,
     pos: usize,
-    args: Vec<Box<dyn ToSql>>,
+    args: Vec<Arg>,
 }
 
 impl Parser {
@@ -163,8 +188,12 @@ impl Parser {
         }
     }
 
-    fn arg(&mut self, v: impl ToSql + 'static) {
-        self.args.push(Box::new(v));
+    fn arg(&mut self, v: Arg) -> String {
+        push(&mut self.args, v)
+    }
+
+    fn text_arg(&mut self, v: impl Into<String>) -> String {
+        self.arg(Arg::Text(v.into()))
     }
 
     fn term(&mut self, field: &str, op: &str, value: &str) -> Result<String, String> {
@@ -175,17 +204,10 @@ impl Parser {
                 self.text(&col, op, value).ok_or_else(bad_op)
             }
             "domain" => {
-                let cond = "d.url LIKE ? ESCAPE '\\'";
                 let pattern = format!("%{}%", like_escape(value));
                 match op {
-                    "eq" | "contains" => {
-                        self.arg(pattern);
-                        Ok(format!("({cond})"))
-                    }
-                    "not" => {
-                        self.arg(pattern);
-                        Ok(format!("(d.url IS NULL OR NOT {cond})"))
-                    }
+                    "eq" | "contains" => Ok(format!("(d.url ILIKE {})", self.text_arg(pattern))),
+                    "not" => Ok(format!("(d.url IS NULL OR NOT d.url ILIKE {})", self.text_arg(pattern))),
                     _ => Err(bad_op()),
                 }
             }
@@ -215,23 +237,17 @@ impl Parser {
             "feed" | "seen" => {
                 let want = parse_bool(value).ok_or_else(|| format!("\"{field}\" must be true or false"))?;
                 let want = if op == "not" { !want } else if op == "eq" { want } else { return Err(bad_op()) };
-                let cond = if field == "feed" { "d.location = 'feed'" } else { "d.seen = 1" };
+                let cond = if field == "feed" { "d.location = 'feed'" } else { "d.seen" };
                 Ok(if want { format!("({cond})") } else { format!("(NOT {cond})") })
             }
             "tag" => {
                 let sub = "SELECT 1 FROM doc_tags t WHERE t.doc_id = d.id";
                 match op {
-                    "eq" => {
-                        self.arg(value.to_lowercase());
-                        Ok(format!("EXISTS ({sub} AND t.name = ?)"))
-                    }
-                    "not" => {
-                        self.arg(value.to_lowercase());
-                        Ok(format!("NOT EXISTS ({sub} AND t.name = ?)"))
-                    }
+                    "eq" => Ok(format!("EXISTS ({sub} AND t.name = {})", self.text_arg(value.to_lowercase()))),
+                    "not" => Ok(format!("NOT EXISTS ({sub} AND t.name = {})", self.text_arg(value.to_lowercase()))),
                     "contains" => {
-                        self.arg(format!("%{}%", like_escape(&value.to_lowercase())));
-                        Ok(format!("EXISTS ({sub} AND t.name LIKE ? ESCAPE '\\')"))
+                        let pattern = format!("%{}%", like_escape(&value.to_lowercase()));
+                        Ok(format!("EXISTS ({sub} AND t.name LIKE {})", self.text_arg(pattern)))
                     }
                     "exists" => {
                         let want = parse_bool(value).ok_or("\"tag__exists\" must be true or false")?;
@@ -241,7 +257,8 @@ impl Parser {
                 }
             }
             "words" | "highlights" | "progress" => {
-                let mut n: f64 = value.trim_end_matches('%').parse().map_err(|_| format!("\"{value}\" is not a number"))?;
+                let n: Option<f64> = value.trim_end_matches('%').parse().ok().filter(|n: &f64| !n.is_nan());
+                let mut n = n.ok_or_else(|| format!("\"{value}\" is not a number"))?;
                 let col = match field {
                     "words" => "d.word_count",
                     "highlights" => "(SELECT count(*) FROM highlights h WHERE h.doc_id = d.id)",
@@ -254,27 +271,31 @@ impl Parser {
                     }
                 };
                 let cmp = compare_op(op).ok_or_else(bad_op)?;
-                self.arg(n);
-                Ok(format!("({col} {cmp} ?)"))
+                Ok(format!("({col} {cmp} {})", self.arg(Arg::Num(n))))
             }
             "saved" | "updated" | "published" | "opened" => {
                 let col = match field {
                     "saved" => "d.saved_at",
                     "updated" => "d.updated_at",
-                    "published" => "d.published_at",
+                    "published" => "d.published_time",
                     _ => "d.last_opened_at",
                 };
                 if op == "exists" {
                     let want = parse_bool(value).ok_or("\"__exists\" must be true or false")?;
+                    let col = if field == "published" { "d.published_at" } else { col };
                     return Ok(format!("({col} IS {}NULL)", if want { "NOT " } else { "" }));
                 }
-                if op == "eq" {
-                    self.arg(format!("{}%", like_escape(value)));
-                    return Ok(format!("({col} LIKE ? ESCAPE '\\')"));
-                }
                 let cmp = compare_op(op).ok_or_else(bad_op)?;
-                self.arg(parse_date(value)?);
-                Ok(format!("({col} {cmp} ?)"))
+                Ok(match parse_date(value)? {
+                    When::Moment(t) => format!("({col} {cmp} {})", self.arg(Arg::Time(t))),
+                    // `saved:2026-01` is any time in that month. A comparison is with the start of the period.
+                    When::Period(from, to) => match op {
+                        "eq" => format!("({col} >= {} AND {col} < {})", self.arg(Arg::Time(from)), self.arg(Arg::Time(to))),
+                        "not" => format!("({col} < {} OR {col} >= {})", self.arg(Arg::Time(from)), self.arg(Arg::Time(to))),
+                        "gt" | "gte" => format!("({col} >= {})", self.arg(Arg::Time(from))),
+                        _ => format!("({col} < {})", self.arg(Arg::Time(from))),
+                    },
+                })
             }
             "import" => match op {
                 "exists" => {
@@ -283,8 +304,8 @@ impl Parser {
                 }
                 "eq" | "not" => {
                     let n: i64 = value.parse().map_err(|_| format!("\"{value}\" is not the number of an import"))?;
-                    self.arg(n);
-                    Ok(if op == "eq" { "(d.import_id = ?)".into() } else { "(d.import_id IS NULL OR d.import_id != ?)".into() })
+                    let n = self.arg(Arg::Int(n));
+                    Ok(if op == "eq" { format!("(d.import_id = {n})") } else { format!("(d.import_id IS NULL OR d.import_id != {n})") })
                 }
                 _ => Err(bad_op()),
             },
@@ -298,24 +319,14 @@ impl Parser {
             "not" => "!=",
             _ => return None,
         };
-        self.arg(value);
-        Some(format!("({col} {cmp} ?)"))
+        Some(format!("({col} {cmp} {})", self.text_arg(value)))
     }
 
     fn text(&mut self, col: &str, op: &str, value: &str) -> Option<String> {
         match op {
-            "eq" => {
-                self.arg(value.to_string());
-                Some(format!("({col} = ? COLLATE NOCASE)"))
-            }
-            "not" => {
-                self.arg(value.to_string());
-                Some(format!("({col} IS NULL OR {col} != ? COLLATE NOCASE)"))
-            }
-            "contains" => {
-                self.arg(format!("%{}%", like_escape(value)));
-                Some(format!("({col} LIKE ? ESCAPE '\\')"))
-            }
+            "eq" => Some(format!("(lower({col}) = lower({}))", self.text_arg(value))),
+            "not" => Some(format!("({col} IS NULL OR lower({col}) != lower({}))", self.text_arg(value))),
+            "contains" => Some(format!("({col} ILIKE {})", self.text_arg(format!("%{}%", like_escape(value))))),
             "exists" => {
                 let want = parse_bool(value)?;
                 Some(if want { format!("({col} IS NOT NULL AND {col} != '')") } else { format!("({col} IS NULL OR {col} = '')") })
@@ -349,117 +360,233 @@ fn like_escape(v: &str) -> String {
     v.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")
 }
 
-/// Accepts a date such as `2026-01-31`, or an age such as `3d`, `2w`, `6m` or `1y`, which means that long ago.
-fn parse_date(v: &str) -> Result<String, String> {
+#[derive(Debug, PartialEq)]
+enum When {
+    Moment(DateTime<Utc>),
+    /// From the first time up to, but not including, the second.
+    Period(DateTime<Utc>, DateTime<Utc>),
+}
+
+/// Accepts a date such as `2026-01-31`, a part of one such as `2026-01`, a date with a time, or an age such as
+/// `3d`, `2w`, `6m` or `1y`, which means that long ago. Dates are in UTC.
+fn parse_date(v: &str) -> Result<When, String> {
     let v = v.trim();
+    let bad = || format!("\"{v}\" is not a date. Use 2026-01-31, or an age such as 2w");
     if let Some(unit) = v.chars().last().filter(|c| "dwmy".contains(*c)) {
         if let Ok(n) = v[..v.len() - 1].parse::<i64>() {
-            let days = n * match unit {
+            let days = match unit {
                 'd' => 1,
                 'w' => 7,
                 'm' => 30,
                 _ => 365,
             };
-            let then = chrono::Utc::now() - chrono::Duration::days(days);
-            return Ok(then.to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
+            // PostgreSQL has no times before 4713 BC.
+            let ago = n.checked_mul(days).filter(|d| d.abs() < 1_000_000).ok_or_else(bad)?;
+            return Ok(When::Moment((Utc::now() - Duration::days(ago)).trunc_subsecs(3)));
         }
     }
-    if v.len() >= 4 && v.chars().take(4).all(|c| c.is_ascii_digit()) {
-        return Ok(v.to_string());
+    if let Ok(t) = DateTime::parse_from_rfc3339(v) {
+        return Ok(When::Moment(t.with_timezone(&Utc)));
     }
-    Err(format!("\"{v}\" is not a date. Use 2026-01-31, or an age such as 2w"))
+    if v.len() < 4 || !v.bytes().take(4).all(|b| b.is_ascii_digit()) {
+        return Err(bad());
+    }
+    let day = |s: &str| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok();
+    let period = match v.len() {
+        4 => day(&format!("{v}-01-01")).and_then(|d| Some((d, d.with_year(d.year() + 1)?))),
+        7 => day(&format!("{v}-01")).and_then(|d| Some((d, d.checked_add_months(chrono::Months::new(1))?))),
+        10 => day(v).and_then(|d| Some((d, d.succ_opt()?))),
+        _ => {
+            let v = v.replacen(' ', "T", 1);
+            let (full, length) = match v.len() {
+                13 => (format!("{v}:00:00"), Duration::hours(1)),
+                16 => (format!("{v}:00"), Duration::minutes(1)),
+                _ => (v, Duration::seconds(1)),
+            };
+            let t = NaiveDateTime::parse_from_str(&full, "%Y-%m-%dT%H:%M:%S").map_err(|_| bad())?.and_utc();
+            return Ok(When::Period(t, t + length));
+        }
+    };
+    let (from, to) = period.ok_or_else(bad)?;
+    let start = |d: NaiveDate| d.and_time(chrono::NaiveTime::MIN).and_utc();
+    Ok(When::Period(start(from), start(to)))
 }
 
-pub fn compile(input: &str) -> Result<Sql, String> {
+/// Compiles a query to a condition. The values are added to `args`, which can hold values already, so that the
+/// placeholders fit in a larger statement.
+pub fn compile(input: &str, args: &mut Vec<Arg>) -> Result<String, String> {
     let toks = tokenize(input)?;
     if toks.is_empty() {
         return Err("the query is empty".into());
     }
-    let mut parser = Parser { toks, pos: 0, args: vec![] };
+    let mut parser = Parser { toks, pos: 0, args: std::mem::take(args) };
     let clause = parser.or_expr()?;
     if parser.pos < parser.toks.len() {
         return Err("there is a \")\" with no \"(\"".into());
     }
-    Ok(Sql { clause, args: parser.args })
+    *args = parser.args;
+    Ok(clause)
+}
+
+/// Says if a query is valid, with the reason if it is not.
+pub fn check(input: &str) -> Result<(), String> {
+    compile(input, &mut vec![]).map(|_| ())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rusqlite::Connection;
+    use crate::testdb::TestDb;
+    use sqlx::Row;
 
-    fn db() -> Connection {
-        let dir = std::env::temp_dir().join(format!("margin-test-{}", uuid::Uuid::new_v4()));
-        let conn = crate::db::open(&dir).unwrap();
-        let old = (chrono::Utc::now() - chrono::Duration::days(60)).to_rfc3339();
+    async fn db() -> TestDb {
+        let db = TestDb::new().await;
+        let old = crate::db::now() - Duration::days(60);
         let now = crate::db::now();
         let rows = [
-            ("a", "Rust in production", "later", "article", 900, 0.5, &now, "https://blog.rust-lang.org/a"),
-            ("b", "Cooking with gas", "archive", "article", 5000, 0.0, &old, "https://food.example.com/b"),
-            ("c", "Rust weekly", "feed", "rss", 300, 0.0, &now, "https://this-week-in-rust.org/c"),
-            ("d", "A paper", "inbox", "pdf", 0, 0.0, &old, ""),
+            ("a", "Rust in production", "later", "article", 900, 0.5, now, "https://blog.rust-lang.org/a"),
+            ("b", "Cooking with gas", "archive", "article", 5000, 0.0, old, "https://food.example.com/b"),
+            ("c", "Rust weekly", "feed", "rss", 300, 0.0, now, "https://this-week-in-rust.org/c"),
+            ("d", "A paper", "inbox", "pdf", 0, 0.0, old, ""),
         ];
         for (id, title, loc, cat, words, progress, saved, url) in rows {
-            conn.execute(
+            sqlx::query(
                 "INSERT INTO documents (id, title, location, category, word_count, reading_progress, saved_at, updated_at, url, seen)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9)",
-                rusqlite::params![id, title, loc, cat, words, progress, saved, url, (loc != "feed") as i64],
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $7, $8, $9)",
             )
+            .bind(id).bind(title).bind(loc).bind(cat).bind(words).bind(progress).bind(saved).bind(url).bind(loc != "feed")
+            .execute(&db.pool)
+            .await
             .unwrap();
         }
-        conn.execute("INSERT INTO doc_tags VALUES ('a', 'favorite'), ('b', 'food')", []).unwrap();
-        conn.execute("UPDATE documents SET status = 'failed', error = 'not found' WHERE id = 'b'", []).unwrap();
-        conn.execute("UPDATE documents SET status = 'processing' WHERE id = 'd'", []).unwrap();
-        conn.execute("INSERT INTO imports (id, format, created_at) VALUES (7, 'pocket', 'now')", []).unwrap();
-        conn.execute("UPDATE documents SET import_id = 7 WHERE id IN ('a', 'b')", []).unwrap();
-        conn
+        db.run("INSERT INTO doc_tags VALUES ('a', 'favorite'), ('b', 'food'), ('b', '100%_done')").await;
+        db.run("UPDATE documents SET status = 'failed', error = 'not found' WHERE id = 'b'").await;
+        db.run("UPDATE documents SET status = 'processing' WHERE id = 'd'").await;
+        db.run("INSERT INTO imports (id, format, created_at) VALUES (7, 'pocket', now())").await;
+        db.run("UPDATE documents SET import_id = 7 WHERE id IN ('a', 'b')").await;
+        db.run("UPDATE documents SET author = 'Zoë ÅNGSTRÖM', site_name = 'Rust Blog', note = '' WHERE id = 'a'").await;
+        // A date in the words of the source, and one that is not a date.
+        db.run("UPDATE documents SET published_at = '2024-02-29', published_time = '2024-02-29T00:00:00Z', last_opened_at = '2026-03-31T23:59:59.999Z' WHERE id = 'a'").await;
+        db.run("UPDATE documents SET published_at = 'last spring' WHERE id = 'b'").await;
+        db.run("INSERT INTO highlights (id, doc_id, text, start_offset, end_offset, created_at, updated_at) VALUES ('h', 'b', 'x', 0, 1, now(), now())").await;
+        db
     }
 
-    fn ids(conn: &Connection, q: &str) -> String {
-        let sql = compile(q).unwrap_or_else(|e| panic!("{q}: {e}"));
-        let mut stmt = conn.prepare(&format!("SELECT d.id FROM documents d WHERE {} ORDER BY d.id", sql.clause)).unwrap();
-        let refs: Vec<&dyn ToSql> = sql.args.iter().map(|a| a.as_ref()).collect();
-        let rows = stmt.query_map(&refs[..], |r| r.get::<_, String>(0)).unwrap();
-        rows.map(|r| r.unwrap()).collect::<Vec<_>>().join("")
+    async fn ids(db: &TestDb, q: &str) -> String {
+        // The condition must also fit in a statement that has values already.
+        let mut args = vec![Arg::Text("none".into())];
+        let clause = compile(q, &mut args).unwrap_or_else(|e| panic!("{q}: {e}"));
+        let sql = format!("SELECT d.id FROM documents d WHERE d.id != $1 AND {clause} ORDER BY d.id");
+        let rows = query(sql, args).fetch_all(&db.pool).await.unwrap_or_else(|e| panic!("{q}: {e}"));
+        rows.iter().map(|r| r.get::<String, _>(0)).collect()
+    }
+
+    #[tokio::test]
+    async fn queries() {
+        let db = db().await;
+        for (q, want) in [
+            ("tag:favorite", "a"),
+            ("tag:Favorite", "a"),
+            ("tag__not:favorite", "bcd"),
+            ("tag__exists:false", "cd"),
+            ("tag__exists:true", "ab"),
+            ("tag__contains:AVO", "a"),
+            // % and _ are ordinary characters.
+            ("tag__contains:0%_d", "b"),
+            ("tag__contains:%", "b"),
+            ("title__contains:%", ""),
+            (r#"feed:true AND title__contains:"rust""#, "c"),
+            ("feed:false title__contains:RUST", "a"),
+            ("rust", "ac"),
+            ("location:later OR location:archive", "ab"),
+            ("(location:later OR location:archive) AND words__gt:1000", "b"),
+            ("location:later OR location:archive AND words__gt:1000", "ab"),
+            ("location__not:feed", "abd"),
+            ("NOT type:article", "cd"),
+            ("type:pdf", "d"),
+            ("words__lt:1200 words__gt:0", "ac"),
+            ("words:900", "a"),
+            ("words__gte:900 words__lte:5000", "ab"),
+            ("words__gt:899.5 words__lt:900.5", "a"),
+            ("progress__gt:25", "a"),
+            ("progress:50%", "a"),
+            ("seen:false", "c"),
+            ("seen__not:false", "abd"),
+            ("domain:rust-lang.org", "a"),
+            ("domain:RUST-lang.org", "a"),
+            ("domain__not:rust-lang.org", "bcd"),
+            (r#"title:"a paper""#, "d"),
+            (r#"title__not:"a paper""#, "abc"),
+            // Upper and lower case are the same for letters with accents too.
+            ("author:\"zoë ångström\"", "a"),
+            ("author__contains:ångs", "a"),
+            ("author__exists:false", "bcd"),
+            ("author__not:zoe", "abcd"),
+            ("site:\"rust blog\"", "a"),
+            ("note__exists:true", ""),
+            ("note__exists:false", "abcd"),
+            ("highlights__gt:0", "b"),
+            ("highlights:0", "acd"),
+            ("status:failed", "b"),
+            ("status:Processing", "d"),
+            ("status:ready", "ac"),
+            ("status__not:ready", "bd"),
+            ("import__exists:true", "ab"),
+            ("import__exists:false", "cd"),
+            ("import:7", "ab"),
+            ("import:8", ""),
+            ("import__not:7", "cd"),
+        ] {
+            assert_eq!(ids(&db, q).await, want, "{q}");
+        }
+    }
+
+    #[tokio::test]
+    async fn dates() {
+        let db = db().await;
+        for (q, want) in [
+            ("saved__gt:2w", "ac"),
+            ("saved__lt:2w", "bd"),
+            ("saved__gt:1y", "abcd"),
+            ("saved__gt:2020", "abcd"),
+            ("published:2024", "a"),
+            ("published:2024-02", "a"),
+            ("published:2024-02-29", "a"),
+            ("published:2024-03", ""),
+            ("published__not:2024-03", "a"),
+            ("published__gte:2024-02-29", "a"),
+            ("published__lt:2024-02-29", ""),
+            ("published__exists:true", "ab"),
+            ("published__exists:false", "cd"),
+            // The last millisecond of a period belongs to it.
+            ("opened:2026-03-31", "a"),
+            ("opened:2026-03", "a"),
+            ("opened:2026-03-31T23", "a"),
+            ("opened:2026-03-31T23:59", "a"),
+            ("opened:2026-03-31T23:59:59", "a"),
+            ("opened:2026-03-31T23:59:59.999Z", "a"),
+            ("opened:2026-04", ""),
+            ("opened__lt:2026-04-01", "a"),
+            ("opened__exists:true", "a"),
+            ("opened__exists:false", "bcd"),
+            ("updated__exists:true", "abcd"),
+        ] {
+            assert_eq!(ids(&db, q).await, want, "{q}");
+        }
     }
 
     #[test]
-    fn queries() {
-        let conn = db();
-        assert_eq!(ids(&conn, "tag:favorite"), "a");
-        assert_eq!(ids(&conn, "tag__not:favorite"), "bcd");
-        assert_eq!(ids(&conn, "tag__exists:false"), "cd");
-        assert_eq!(ids(&conn, r#"feed:true AND title__contains:"rust""#), "c");
-        assert_eq!(ids(&conn, "feed:false title__contains:RUST"), "a");
-        assert_eq!(ids(&conn, "rust"), "ac");
-        assert_eq!(ids(&conn, "location:later OR location:archive"), "ab");
-        assert_eq!(ids(&conn, "(location:later OR location:archive) AND words__gt:1000"), "b");
-        assert_eq!(ids(&conn, "location:later OR location:archive AND words__gt:1000"), "ab");
-        assert_eq!(ids(&conn, "NOT type:article"), "cd");
-        assert_eq!(ids(&conn, "type:pdf"), "d");
-        assert_eq!(ids(&conn, "words__lt:1200 words__gt:0"), "ac");
-        assert_eq!(ids(&conn, "progress__gt:25"), "a");
-        assert_eq!(ids(&conn, "saved__gt:2w"), "ac");
-        assert_eq!(ids(&conn, "saved__lt:2w"), "bd");
-        assert_eq!(ids(&conn, "seen:false"), "c");
-        assert_eq!(ids(&conn, "domain:rust-lang.org"), "a");
-        assert_eq!(ids(&conn, r#"title:"a paper""#), "d");
-        assert_eq!(ids(&conn, "highlights__gt:0"), "");
-        assert_eq!(ids(&conn, "status:failed"), "b");
-        assert_eq!(ids(&conn, "status:Processing"), "d");
-        assert_eq!(ids(&conn, "status:ready"), "ac");
-        assert_eq!(ids(&conn, "status__not:ready"), "bd");
-        assert_eq!(ids(&conn, "import__exists:true"), "ab");
-        assert_eq!(ids(&conn, "import__exists:false"), "cd");
-        assert_eq!(ids(&conn, "import:7"), "ab");
-        assert_eq!(ids(&conn, "import:8"), "");
-        assert_eq!(ids(&conn, "import__not:7"), "cd");
+    fn placeholders_continue_after_the_values_that_are_there() {
+        let mut args = vec![Arg::Int(1), Arg::Bool(true)];
+        assert_eq!(compile("tag:a words__gt:5", &mut args).unwrap(), "(EXISTS (SELECT 1 FROM doc_tags t WHERE t.doc_id = d.id AND t.name = $3) AND (d.word_count > $4))");
+        assert_eq!(args.len(), 4);
     }
 
     #[test]
     fn errors() {
-        for q in ["", "tag:", "(tag:a", "tag:a)", "AND tag:a", "tag:a OR", "colour:red", "words__gt:many", "title__gt:a", "location:nowhere", "status:broken", "status__gt:ready", "import:x", "import__exists:maybe", "import__gt:1", r#"title:"open"#] {
-            assert!(compile(q).is_err(), "{q} must fail");
+        for q in ["", "tag:", "(tag:a", "tag:a)", "AND tag:a", "tag:a OR", "colour:red", "words__gt:many", "words:nan", "title__gt:a", "location:nowhere", "status:broken", "status__gt:ready", "import:x", "import__exists:maybe", "import__gt:1", r#"title:"open"#,
+            "saved:soon", "saved:2026-13", "saved:2026-02-30", "saved__gt:9999999999999999999y", "saved__gt:999999999999y", "saved__contains:2026"] {
+            assert!(check(q).is_err(), "{q} must fail");
         }
     }
 }

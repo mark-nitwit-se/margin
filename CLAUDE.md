@@ -11,21 +11,24 @@ A self-hosted read-later app in the style of Readwise Reader: save links, PDFs a
 
 ## Direction
 
-These are decided, but not built yet. `TODO.md` (Architecture) has the work.
+These are decided. The first three are built. `TODO.md` (Architecture) has the rest of the work.
 
 - **BookOrbit is the model**, for the look and also for packaging, setup, accounts and settings. When such a question comes up, check how BookOrbit does it first (`github.com/bookorbit/bookorbit`).
-- **PostgreSQL will replace SQLite on the server.** Until that move, keep new SQL plain and avoid new SQLite-only features.
-- **One Docker image** (server plus web UI) with a Postgres container, started from a compose file and a `.env` file. The public server runs the same image.
-- **Many users on each server,** self-hosted too. The owner invites others. Do not add code that assumes one user.
-- **Clients will keep a local copy** and sync, so they work offline.
+- **PostgreSQL is the only database.** SQLite stays in `convert.rs` only, to bring in an old library.
+- **One Docker image** (server plus web UI) with a Postgres container, started from `docker-compose.yml` and a `.env` file. The public server will run the same image.
+- **Many users on each server,** self-hosted too. Not built yet. The owner invites others. Do not add code that assumes one user.
+- **Clients will keep a local copy** and sync, so they work offline. Not built yet.
 
 ## Layout
 
 | Path | What it is |
 | --- | --- |
-| `server/` | Rust server: axum + SQLite (rusqlite, bundled). One binary, `margin-server`. |
+| `server/` | Rust server: axum + PostgreSQL (sqlx). One binary, `margin-server`. |
 | `server/src/api.rs` | All HTTP routes and handlers |
-| `server/src/db.rs` | Schema, migrations, seed data |
+| `server/migrations/` | The schema, as numbered SQL files. They run when the server starts. |
+| `server/src/db.rs` | Connection, first data, locks, the search index and search queries |
+| `server/src/convert.rs` | `margin-server import-sqlite`: copies an old SQLite library into an empty database |
+| `server/src/testdb.rs` | A database schema of its own for each test |
 | `server/src/parser.rs` | Page fetch, article extraction (dom_smoothie), HTML sanitising (ammonia) |
 | `server/src/feeds.rs` | RSS and Atom polling |
 | `server/src/import.rs` | Import parsers (OPML, Pocket, Instapaper, Raindrop, CSV, text). Pure functions with tests. |
@@ -42,23 +45,27 @@ These are decided, but not built yet. `TODO.md` (Architecture) has the work.
 ## Commands
 
 ```bash
-cargo run -p margin-server                       # server on 127.0.0.1:7878, data in ./data
-cargo test -p margin-server                      # server tests
+docker compose -f docker-compose.dev.yml up -d --wait   # Postgres for development and tests, on port 54329
+cargo run -p margin-server                       # server on 127.0.0.1:7878, uploaded files in ./data
+cargo test -p margin-server                      # server tests, need the Postgres above
 cd app && pnpm dev                               # UI in a browser on :5173
 cd app && pnpm exec svelte-check --tsconfig ./tsconfig.json   # type check (0 errors expected)
 cd app && pnpm tauri build --bundles app         # target/release/bundle/macos/Margin.app
 ```
 
-`.claude/launch.json` defines `margin-server` and `margin-app` for the preview tools. Restart the server after a Rust change; Vite reloads the UI by itself.
+`.claude/launch.json` defines `margin-server` and `margin-app` for the preview tools. Restart the server after a Rust change; Vite reloads the UI by itself. With no `DATABASE_URL` and no `POSTGRES_*` variable, the server uses the development database (`docker-compose.dev.yml`).
 
 On this machine a hook blocks type checks, tests and builds unless the Bash timeout is 600000. Run them one at a time, never in parallel.
 
 ## How things work
 
 - **One user, one server.** Auth is an optional bearer token (`MARGIN_TOKEN`). There are no accounts.
-- **Database.** A single `Mutex<Connection>`. Never hold the lock across an `.await`. Do network and CPU work first, then lock.
-- **Schema changes.** The schema is `CREATE TABLE IF NOT EXISTS` in `db.rs`. Existing databases must keep working, so add a guarded `ALTER TABLE` for each new column.
-- **Slow work goes through the job queue.** A request handler inserts a placeholder document with status `processing`, calls `enqueue`, and returns. One worker runs one job at a time. Do not fetch pages or parse files in a handler. Jobs have a priority: a hand save is 0, imported feeds are 5, imported links are 10, and a lower number runs first.
+- **Database.** `state.db` is a connection pool, and requests run at the same time. Put changes that belong together in one transaction. When you read a row and then change it, lock it first (`FOR NO KEY UPDATE`, see `lock_doc`). A statement that changes many documents takes `db::lock(.., ManyDocuments)`, and adding links takes `AddLinks`. Lock a document before its job.
+- **SQL** uses `sqlx::query` with `$1` parameters, never the `query!` macros: a build must not need a database.
+- **Schema changes** are a new numbered file in `server/migrations/`. Never edit a file that is committed.
+- **Text from outside** goes through `db::clean` before it is stored: PostgreSQL cannot store the NUL character.
+- **Search.** `db::index_doc` keeps `document_search` current. Call it (or `reindex_doc`) in the same transaction when a title, author or text changes.
+- **Slow work goes through the job queue.** A request handler inserts a placeholder document with status `processing`, calls `jobs::enqueue` in the same transaction, wakes the worker after the commit (`state.jobs.notify_one()`), and returns. One worker runs one job at a time. Do not fetch pages or parse files in a handler. Jobs have a priority: a hand save is 0, imported feeds are 5, imported links are 10, and a lower number runs first.
 - **Documents** have one `location` (`inbox`, `later`, `shortlist`, `archive`, `feed`) and a `category` (`article`, `pdf`, `rss`). Delete is soft (`deleted_at`) until the Trash is emptied.
 - **A saved document is never parsed again.** Highlights depend on this: an article highlight is a pair of character offsets into the text content of the stored HTML.
 - **Stored HTML is always sanitised** with `parser::sanitize` before it goes in the database. The UI inserts it as raw HTML.

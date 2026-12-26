@@ -1,4 +1,5 @@
 use crate::error::{ApiResult, AppError};
+use crate::filter::{push, Arg};
 use crate::{db, feeds, filter, import, jobs, parser, AppState};
 use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, State};
@@ -6,10 +7,12 @@ use axum::http::header;
 use axum::response::Response;
 use axum::routing::{get, patch, post};
 use axum::{Json, Router};
-use rusqlite::types::ToSql;
-use rusqlite::{params, Connection, Row};
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sqlx::postgres::PgRow;
+use sqlx::{AssertSqlSafe, PgConnection, Row};
+use std::collections::{HashMap, HashSet};
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -79,72 +82,63 @@ pub struct Doc {
 }
 
 const SELECT_DOC: &str = "SELECT d.id, d.url, d.title, d.author, d.site_name, d.excerpt, d.image_url, d.word_count,
-    d.category, d.location, d.seen, d.reading_progress, d.note, d.feed_id, d.published_at, d.saved_at, d.updated_at,
-    d.last_opened_at, d.deleted_at,
-    (SELECT group_concat(name, char(31)) FROM doc_tags t WHERE t.doc_id = d.id),
-    (SELECT count(*) FROM highlights h WHERE h.doc_id = d.id),
+    d.category, d.location, d.seen, d.reading_progress, d.note, d.feed_id, d.published_at, d.published_time, d.saved_at,
+    d.updated_at, d.last_opened_at, d.deleted_at,
+    ARRAY(SELECT name FROM doc_tags t WHERE t.doc_id = d.id ORDER BY name COLLATE \"C\") AS tags,
+    (SELECT count(*) FROM highlights h WHERE h.doc_id = d.id) AS highlight_count,
     d.status, d.error
     FROM documents d";
 
-fn row_to_doc(r: &Row) -> rusqlite::Result<Doc> {
-    let tags: Option<String> = r.get(19)?;
-    let mut tags: Vec<String> = tags.map(|t| t.split('\u{1f}').map(String::from).collect()).unwrap_or_default();
-    tags.sort();
+fn time(r: &PgRow, col: &str) -> sqlx::Result<Option<String>> {
+    Ok(r.try_get::<Option<DateTime<Utc>>, _>(col)?.map(db::ts))
+}
+
+fn row_to_doc(r: &PgRow) -> sqlx::Result<Doc> {
+    let published_at: Option<String> = r.try_get("published_at")?;
+    let published_time: Option<DateTime<Utc>> = r.try_get("published_time")?;
+    let saved_at: DateTime<Utc> = r.try_get("saved_at")?;
     Ok(Doc {
-        id: r.get(0)?,
-        url: r.get(1)?,
-        title: r.get(2)?,
-        author: r.get(3)?,
-        site_name: r.get(4)?,
-        excerpt: r.get(5)?,
-        image_url: r.get(6)?,
-        word_count: r.get(7)?,
-        category: r.get(8)?,
-        location: r.get(9)?,
-        seen: r.get::<_, i64>(10)? != 0,
-        reading_progress: r.get(11)?,
-        note: r.get(12)?,
-        feed_id: r.get(13)?,
-        published_at: r.get(14)?,
-        saved_at: r.get(15)?,
-        updated_at: r.get(16)?,
-        last_opened_at: r.get(17)?,
-        deleted_at: r.get(18)?,
-        tags,
-        highlight_count: r.get(20)?,
-        status: r.get(21)?,
-        error: r.get(22)?,
+        id: r.try_get("id")?,
+        url: r.try_get("url")?,
+        title: r.try_get("title")?,
+        author: r.try_get("author")?,
+        site_name: r.try_get("site_name")?,
+        excerpt: r.try_get("excerpt")?,
+        image_url: r.try_get("image_url")?,
+        word_count: r.try_get("word_count")?,
+        category: r.try_get("category")?,
+        location: r.try_get("location")?,
+        seen: r.try_get("seen")?,
+        reading_progress: r.try_get("reading_progress")?,
+        note: r.try_get("note")?,
+        feed_id: r.try_get("feed_id")?,
+        // A feed item is saved at its publication date, and the API gives both in the same form.
+        saved_at: published_at.clone().filter(|_| published_time == Some(saved_at)).unwrap_or_else(|| db::ts(saved_at)),
+        published_at,
+        updated_at: db::ts(r.try_get("updated_at")?),
+        last_opened_at: time(r, "last_opened_at")?,
+        deleted_at: time(r, "deleted_at")?,
+        tags: r.try_get("tags")?,
+        highlight_count: r.try_get("highlight_count")?,
+        status: r.try_get("status")?,
+        error: r.try_get("error")?,
         content_html: None,
     })
 }
 
-fn load_doc(conn: &Connection, id: &str, with_content: bool) -> rusqlite::Result<Doc> {
-    let mut doc = conn.query_row(&format!("{SELECT_DOC} WHERE d.id = ?1"), [id], row_to_doc)?;
+async fn load_doc(conn: &mut PgConnection, id: &str, with_content: bool) -> sqlx::Result<Doc> {
+    let row = sqlx::query(AssertSqlSafe(format!("{SELECT_DOC} WHERE d.id = $1"))).bind(id).fetch_one(&mut *conn).await?;
+    let mut doc = row_to_doc(&row)?;
     if with_content {
-        doc.content_html = Some(conn.query_row("SELECT content_html FROM documents WHERE id = ?1", [id], |r| r.get(0))?);
+        doc.content_html = Some(sqlx::query_scalar("SELECT content_html FROM documents WHERE id = $1").bind(id).fetch_one(conn).await?);
     }
     Ok(doc)
 }
 
-/// Turns free text into a safe FTS5 query with prefix matching on the last word.
-fn fts_query(q: &str) -> Option<String> {
-    let words: Vec<String> = q
-        .split_whitespace()
-        .map(|w| w.chars().filter(|c| c.is_alphanumeric() || *c == '-' || *c == '\'').collect::<String>())
-        .filter(|w| !w.is_empty())
-        .collect();
-    if words.is_empty() {
-        return None;
-    }
-    let n = words.len();
-    Some(
-        words
-            .iter()
-            .enumerate()
-            .map(|(i, w)| if i == n - 1 { format!("\"{w}\"*") } else { format!("\"{w}\"") })
-            .collect::<Vec<_>>()
-            .join(" "),
-    )
+/// The status and category of a document. The document stays locked until the transaction ends, so that two
+/// requests for the same document run one after the other.
+async fn lock_doc(tx: &mut PgConnection, id: &str) -> sqlx::Result<(String, String)> {
+    sqlx::query_as("SELECT status, category FROM documents WHERE id = $1 FOR NO KEY UPDATE").bind(id).fetch_one(tx).await
 }
 
 #[derive(Deserialize, Default)]
@@ -166,40 +160,38 @@ struct ListParams {
 
 async fn list_documents(State(state): State<AppState>, Query(p): Query<ListParams>) -> ApiResult<Json<Vec<Doc>>> {
     let mut wheres: Vec<String> = vec![];
-    let mut args: Vec<Box<dyn ToSql>> = vec![];
-    match p.location.as_deref() {
-        Some("trash") => wheres.push("d.deleted_at IS NOT NULL".into()),
-        Some("library") => wheres.push("d.deleted_at IS NULL AND d.location != 'feed'".into()),
-        Some(loc) => {
-            wheres.push("d.deleted_at IS NULL AND d.location = ?".into());
-            args.push(Box::new(loc.to_string()));
-        }
+    let mut args: Vec<Arg> = vec![];
+    match p.location {
+        Some(l) if l == "trash" => wheres.push("d.deleted_at IS NOT NULL".into()),
+        Some(l) if l == "library" => wheres.push("d.deleted_at IS NULL AND d.location != 'feed'".into()),
+        Some(loc) => wheres.push(format!("d.deleted_at IS NULL AND d.location = {}", push(&mut args, Arg::Text(loc)))),
         None => wheres.push("d.deleted_at IS NULL".into()),
     }
     if let Some(c) = p.category {
-        wheres.push("d.category = ?".into());
-        args.push(Box::new(c));
+        wheres.push(format!("d.category = {}", push(&mut args, Arg::Text(c))));
     }
     if let Some(t) = p.tag {
-        wheres.push("EXISTS (SELECT 1 FROM doc_tags t WHERE t.doc_id = d.id AND t.name = ?)".into());
-        args.push(Box::new(t));
+        let t = push(&mut args, Arg::Text(t));
+        wheres.push(format!("EXISTS (SELECT 1 FROM doc_tags t WHERE t.doc_id = d.id AND t.name = {t})"));
     }
     if let Some(f) = p.feed_id {
-        wheres.push("d.feed_id = ?".into());
-        args.push(Box::new(f));
+        wheres.push(format!("d.feed_id = {}", push(&mut args, Arg::Text(f))));
     }
     if let Some(s) = p.seen {
-        wheres.push("d.seen = ?".into());
-        args.push(Box::new(s as i64));
+        wheres.push(format!("d.seen = {}", push(&mut args, Arg::Bool(s))));
     }
-    if let Some(q) = p.q.as_deref().and_then(fts_query) {
-        wheres.push("d.id IN (SELECT doc_id FROM docs_fts WHERE docs_fts MATCH ?)".into());
-        args.push(Box::new(q));
+    if let Some(q) = p.q.as_deref().and_then(db::search_query) {
+        let config = push(&mut args, Arg::Text(db::search_config().into()));
+        let exact = push(&mut args, Arg::Text(q.exact));
+        let mut cond = format!("s.tsv @@ to_tsquery({config}::text::regconfig, {exact})");
+        if let Some(loose) = q.loose {
+            let loose = push(&mut args, Arg::Text(loose));
+            cond = format!("({cond} OR (s.partial_positions AND s.tsv @@ to_tsquery({config}::text::regconfig, {loose})))");
+        }
+        wheres.push(format!("d.id IN (SELECT s.doc_id FROM document_search s WHERE {cond})"));
     }
     if let Some(f) = p.filter.as_deref().filter(|f| !f.trim().is_empty()) {
-        let sql = filter::compile(f).map_err(AppError::bad_request)?;
-        wheres.push(sql.clause);
-        args.extend(sql.args);
+        wheres.push(filter::compile(f, &mut args).map_err(AppError::bad_request)?);
     }
     let order = match p.sort.as_deref() {
         Some("updated") => "d.updated_at DESC",
@@ -221,45 +213,33 @@ async fn list_documents(State(state): State<AppState>, Query(p): Query<ListParam
         }
         _ => "d.saved_at DESC",
     };
-    let sql = format!(
-        "{SELECT_DOC} WHERE {} ORDER BY {order} LIMIT ? OFFSET ?",
-        wheres.join(" AND ")
-    );
-    args.push(Box::new(p.limit.unwrap_or(200).clamp(1, 1000)));
-    args.push(Box::new(p.offset.unwrap_or(0).max(0)));
-    let conn = state.db.lock().unwrap();
-    let mut stmt = conn.prepare(&sql)?;
-    let refs: Vec<&dyn ToSql> = args.iter().map(|a| a.as_ref()).collect();
-    let docs = stmt.query_map(&refs[..], row_to_doc)?.collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(Json(docs))
+    let limit = push(&mut args, Arg::Int(p.limit.unwrap_or(200).clamp(1, 1000)));
+    let offset = push(&mut args, Arg::Int(p.offset.unwrap_or(0).max(0)));
+    // The id gives documents with the same value a fixed order.
+    let sql = format!("{SELECT_DOC} WHERE {} ORDER BY {order}, d.id DESC LIMIT {limit} OFFSET {offset}", wheres.join(" AND "));
+    let rows = filter::query(sql, args).fetch_all(&state.db).await?;
+    Ok(Json(rows.iter().map(row_to_doc).collect::<sqlx::Result<_>>()?))
 }
 
 async fn counts(State(state): State<AppState>) -> ApiResult<Json<Value>> {
-    let conn = state.db.lock().unwrap();
+    let mut conn = state.db.acquire().await?;
     let mut out = serde_json::Map::new();
-    let mut stmt = conn.prepare("SELECT location, count(*) FROM documents WHERE deleted_at IS NULL GROUP BY location")?;
-    let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
-    for row in rows {
-        let (loc, n) = row?;
+    let rows: Vec<(String, i64)> = sqlx::query_as("SELECT location, count(*) FROM documents WHERE deleted_at IS NULL GROUP BY location")
+        .fetch_all(&mut *conn)
+        .await?;
+    for (loc, n) in rows {
         out.insert(loc, json!(n));
     }
-    let unseen: i64 = conn.query_row(
-        "SELECT count(*) FROM documents WHERE deleted_at IS NULL AND location = 'feed' AND seen = 0",
-        [],
-        |r| r.get(0),
-    )?;
-    let trash: i64 = conn.query_row("SELECT count(*) FROM documents WHERE deleted_at IS NOT NULL", [], |r| r.get(0))?;
-    let processing: i64 = conn.query_row(
-        "SELECT count(*) FROM documents WHERE deleted_at IS NULL AND status = 'processing'",
-        [],
-        |r| r.get(0),
-    )?;
-    // Feeds that wait for their first fetch in the job queue, such as those of an OPML import.
-    let feeds_pending: i64 = conn.query_row(
-        "SELECT count(*) FROM jobs WHERE feed_id IS NOT NULL AND status IN ('queued', 'running')",
-        [],
-        |r| r.get(0),
-    )?;
+    // `feeds_pending`: feeds that wait for their first fetch in the job queue, such as those of an OPML import.
+    let (unseen, processing, trash, feeds_pending): (i64, i64, i64, i64) = sqlx::query_as(
+        "SELECT count(*) FILTER (WHERE deleted_at IS NULL AND location = 'feed' AND NOT seen),
+            count(*) FILTER (WHERE deleted_at IS NULL AND status = 'processing'),
+            count(*) FILTER (WHERE deleted_at IS NOT NULL),
+            (SELECT count(*) FROM jobs WHERE feed_id IS NOT NULL AND status IN ('queued', 'running'))
+         FROM documents",
+    )
+    .fetch_one(&mut *conn)
+    .await?;
     out.insert("feeds_pending".into(), json!(feeds_pending));
     out.insert("feed_unseen".into(), json!(unseen));
     out.insert("processing".into(), json!(processing));
@@ -267,14 +247,15 @@ async fn counts(State(state): State<AppState>) -> ApiResult<Json<Value>> {
     Ok(Json(Value::Object(out)))
 }
 
-fn set_tags(conn: &Connection, doc_id: &str, tags: &[String]) -> rusqlite::Result<()> {
-    conn.execute("DELETE FROM doc_tags WHERE doc_id = ?1", [doc_id])?;
-    for tag in tags {
-        let tag = tag.trim().to_lowercase();
-        if !tag.is_empty() {
-            conn.execute("INSERT OR IGNORE INTO doc_tags (doc_id, name) VALUES (?1, ?2)", params![doc_id, tag])?;
-        }
-    }
+/// Replaces the tags of a document. Lock the document first, so that two changes do not mix.
+async fn set_tags(tx: &mut PgConnection, doc_id: &str, tags: &[String]) -> sqlx::Result<()> {
+    sqlx::query("DELETE FROM doc_tags WHERE doc_id = $1").bind(doc_id).execute(&mut *tx).await?;
+    let tags: Vec<String> = tags.iter().filter_map(|t| db::clean_tag(t)).collect();
+    sqlx::query("INSERT INTO doc_tags (doc_id, name) SELECT $1, unnest($2::text[]) ON CONFLICT DO NOTHING")
+        .bind(doc_id)
+        .bind(tags)
+        .execute(tx)
+        .await?;
     Ok(())
 }
 
@@ -301,40 +282,49 @@ async fn save_document(State(state): State<AppState>, Json(body): Json<SaveBody>
         return Err(AppError::bad_request("unknown location"));
     }
 
-    // A document that is saved again moves to the top of its list. If it failed before, Margin tries it again.
-    {
-        let conn = state.db.lock().unwrap();
-        let existing: Option<(String, String, String)> = conn
-            .query_row(
-                "SELECT id, status, category FROM documents WHERE url = ?1 AND deleted_at IS NULL AND location != 'feed'",
-                [&url],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-            .ok();
-        if let Some((id, status, category)) = existing {
-            let now = db::now();
-            conn.execute("UPDATE documents SET saved_at = ?1, updated_at = ?1 WHERE id = ?2", params![now, id])?;
-            if status == "failed" {
-                conn.execute("UPDATE documents SET status = 'processing', error = NULL WHERE id = ?1", [&id])?;
-                enqueue_for(&state, &conn, &id, &category)?;
-            }
-            return Ok(Json(load_doc(&conn, &id, false)?));
-        }
-    }
+    let mut tx = state.db.begin().await?;
+    // Two saves of the same address at the same time must not make two documents.
+    db::lock(&mut tx, db::Lock::AddLinks).await?;
 
-    // The page is fetched and read by a background job. The placeholder shows the address until then.
-    let id = uuid::Uuid::new_v4().to_string();
+    // A document that is saved again moves to the top of its list. If it failed before, Margin tries it again.
+    let existing: Option<(String, String, String)> = sqlx::query_as(
+        "SELECT id, status, category FROM documents WHERE url = $1 AND deleted_at IS NULL AND location != 'feed'
+         ORDER BY saved_at DESC, id LIMIT 1 FOR NO KEY UPDATE",
+    )
+    .bind(&url)
+    .fetch_optional(&mut *tx)
+    .await?;
     let now = db::now();
-    let conn = state.db.lock().unwrap();
-    conn.execute(
-        "INSERT INTO documents (id, url, title, site_name, category, location, seen, status, saved_at, updated_at)
-         VALUES (?1, ?2, ?2, ?3, 'article', ?4, 1, 'processing', ?5, ?5)",
-        params![id, url, parser::host_of(&url), location, now],
-    )?;
-    set_tags(&conn, &id, &body.tags)?;
-    db::index_doc(&conn, &id, &url, None, "")?;
-    state.enqueue(&conn, jobs::FETCH_ARTICLE, &id, None)?;
-    Ok(Json(load_doc(&conn, &id, false)?))
+    let id = if let Some((id, status, category)) = existing {
+        sqlx::query("UPDATE documents SET saved_at = $1, updated_at = $1 WHERE id = $2").bind(now).bind(&id).execute(&mut *tx).await?;
+        if status == "failed" {
+            sqlx::query("UPDATE documents SET status = 'processing', error = NULL WHERE id = $1").bind(&id).execute(&mut *tx).await?;
+            enqueue_for(&mut tx, &id, &category).await?;
+        }
+        id
+    } else {
+        // The page is fetched and read by a background job. The placeholder shows the address until then.
+        let id = uuid::Uuid::new_v4().to_string();
+        sqlx::query(
+            "INSERT INTO documents (id, url, title, site_name, category, location, seen, status, saved_at, updated_at)
+             VALUES ($1, $2, $2, $3, 'article', $4, TRUE, 'processing', $5, $5)",
+        )
+        .bind(&id)
+        .bind(&url)
+        .bind(parser::host_of(&url))
+        .bind(location)
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
+        set_tags(&mut tx, &id, &body.tags).await?;
+        db::index_doc(&mut tx, &id, &url, None, "").await?;
+        jobs::enqueue(&mut tx, jobs::FETCH_ARTICLE, &id, None, now).await?;
+        id
+    };
+    let doc = load_doc(&mut tx, &id, false).await?;
+    tx.commit().await?;
+    state.jobs.notify_one();
+    Ok(Json(doc))
 }
 
 async fn upload_document(State(state): State<AppState>, mut multipart: Multipart) -> ApiResult<Json<Doc>> {
@@ -351,26 +341,43 @@ async fn upload_document(State(state): State<AppState>, mut multipart: Multipart
         let rel = format!("files/{id}.pdf");
         tokio::fs::write(state.data_dir.join(&rel), &bytes).await.map_err(|e| anyhow::anyhow!(e))?;
         let title = filename.trim_end_matches(".pdf").trim_end_matches(".PDF").replace(['_', '-'], " ");
+        let title = db::clean(title);
         // The text is read by a background job. The PDF can be read in the app before that.
-        let now = db::now();
-        let conn = state.db.lock().unwrap();
-        conn.execute(
-            "INSERT INTO documents (id, title, category, location, seen, file_path, status, saved_at, updated_at)
-             VALUES (?1, ?2, 'pdf', 'inbox', 1, ?3, 'processing', ?4, ?4)",
-            params![id, title, rel, now],
-        )?;
-        db::index_doc(&conn, &id, &title, None, "")?;
-        state.enqueue(&conn, jobs::EXTRACT_PDF, &id, Some(&jobs::pdf_payload(&title)))?;
-        return Ok(Json(load_doc(&conn, &id, false)?));
+        let stored = async {
+            let mut tx = state.db.begin().await?;
+            let now = db::now();
+            sqlx::query(
+                "INSERT INTO documents (id, title, category, location, seen, file_path, status, saved_at, updated_at)
+                 VALUES ($1, $2, 'pdf', 'inbox', TRUE, $3, 'processing', $4, $4)",
+            )
+            .bind(&id)
+            .bind(&title)
+            .bind(&rel)
+            .bind(now)
+            .execute(&mut *tx)
+            .await?;
+            db::index_doc(&mut tx, &id, &title, None, "").await?;
+            jobs::enqueue(&mut tx, jobs::EXTRACT_PDF, &id, Some(&jobs::pdf_payload(&title)), now).await?;
+            let doc = load_doc(&mut tx, &id, false).await?;
+            tx.commit().await?;
+            Ok::<Doc, sqlx::Error>(doc)
+        };
+        let doc = match stored.await {
+            Ok(doc) => doc,
+            Err(e) => {
+                // No document points to the file.
+                let _ = tokio::fs::remove_file(state.data_dir.join(&rel)).await;
+                return Err(AppError::from(e));
+            }
+        };
+        state.jobs.notify_one();
+        return Ok(Json(doc));
     }
     Err(AppError::bad_request("the request has no file"))
 }
 
 async fn document_file(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<Response> {
-    let rel: Option<String> = {
-        let conn = state.db.lock().unwrap();
-        conn.query_row("SELECT file_path FROM documents WHERE id = ?1", [&id], |r| r.get(0))?
-    };
+    let rel: Option<String> = sqlx::query_scalar("SELECT file_path FROM documents WHERE id = $1").bind(&id).fetch_one(&state.db).await?;
     let rel = rel.ok_or_else(AppError::not_found)?;
     let bytes = tokio::fs::read(state.data_dir.join(rel)).await.map_err(|_| AppError::not_found())?;
     Ok(Response::builder()
@@ -380,12 +387,9 @@ async fn document_file(State(state): State<AppState>, Path(id): Path<String>) ->
 }
 
 async fn get_document(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<Json<Doc>> {
-    let conn = state.db.lock().unwrap();
-    conn.execute(
-        "UPDATE documents SET last_opened_at = ?1, seen = 1 WHERE id = ?2",
-        params![db::now(), id],
-    )?;
-    Ok(Json(load_doc(&conn, &id, true)?))
+    let mut conn = state.db.acquire().await?;
+    sqlx::query("UPDATE documents SET last_opened_at = $1, seen = TRUE WHERE id = $2").bind(db::now()).bind(&id).execute(&mut *conn).await?;
+    Ok(Json(load_doc(&mut conn, &id, true).await?))
 }
 
 #[derive(Deserialize)]
@@ -406,41 +410,50 @@ async fn update_document(
     Path(id): Path<String>,
     Json(body): Json<UpdateBody>,
 ) -> ApiResult<Json<Doc>> {
-    let conn = state.db.lock().unwrap();
+    if body.location.as_deref().is_some_and(|l| !valid_location(l)) {
+        return Err(AppError::bad_request("unknown location"));
+    }
+    let title = body.title.map(|t| db::clean(t).trim().to_string()).filter(|t| !t.is_empty());
+    // An empty author or note removes it. A missing one leaves it as it is.
+    let author = body.author.map(|a| Some(db::clean(a).trim().to_string()).filter(|a| !a.is_empty()));
+    let note = body.note.map(|n| Some(db::clean(n).trim().to_string()).filter(|n| !n.is_empty()));
     let now = db::now();
-    if let Some(loc) = &body.location {
-        if !valid_location(loc) {
-            return Err(AppError::bad_request("unknown location"));
-        }
-        conn.execute("UPDATE documents SET location = ?1, seen = 1 WHERE id = ?2", params![loc, id])?;
-    }
-    if let Some(p) = body.reading_progress {
-        conn.execute("UPDATE documents SET reading_progress = ?1 WHERE id = ?2", params![p.clamp(0.0, 1.0), id])?;
-    }
-    if let Some(t) = body.title.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
-        conn.execute("UPDATE documents SET title = ?1 WHERE id = ?2", params![t, id])?;
-        conn.execute("UPDATE docs_fts SET title = ?1 WHERE doc_id = ?2", params![t, id])?;
-    }
-    if let Some(a) = &body.author {
-        let a = Some(a.trim()).filter(|a| !a.is_empty());
-        conn.execute("UPDATE documents SET author = ?1 WHERE id = ?2", params![a, id])?;
-        conn.execute("UPDATE docs_fts SET author = ?1 WHERE doc_id = ?2", params![a.unwrap_or(""), id])?;
-    }
-    if let Some(n) = &body.note {
-        let n = Some(n.trim()).filter(|n| !n.is_empty());
-        conn.execute("UPDATE documents SET note = ?1 WHERE id = ?2", params![n, id])?;
-    }
-    if let Some(s) = body.seen {
-        conn.execute("UPDATE documents SET seen = ?1 WHERE id = ?2", params![s as i64, id])?;
+    let mut tx = state.db.begin().await?;
+    lock_doc(&mut tx, &id).await?;
+    sqlx::query(
+        "UPDATE documents SET
+            location = coalesce($2, location),
+            seen = coalesce($3, seen OR $2 IS NOT NULL),
+            reading_progress = coalesce($4, reading_progress),
+            title = coalesce($5, title),
+            author = CASE WHEN $6 THEN $7 ELSE author END,
+            note = CASE WHEN $8 THEN $9 ELSE note END,
+            saved_at = CASE WHEN $10 THEN $11 ELSE saved_at END,
+            updated_at = $11
+         WHERE id = $1",
+    )
+    .bind(&id)
+    .bind(&body.location)
+    .bind(body.seen)
+    .bind(body.reading_progress.map(|p| p.clamp(0.0, 1.0)))
+    .bind(&title)
+    .bind(author.is_some())
+    .bind(author.clone().flatten())
+    .bind(note.is_some())
+    .bind(note.flatten())
+    .bind(body.bump == Some(true))
+    .bind(now)
+    .execute(&mut *tx)
+    .await?;
+    if title.is_some() || author.is_some() {
+        db::reindex_doc(&mut tx, &id).await?;
     }
     if let Some(tags) = &body.tags {
-        set_tags(&conn, &id, tags)?;
+        set_tags(&mut tx, &id, tags).await?;
     }
-    if body.bump == Some(true) {
-        conn.execute("UPDATE documents SET saved_at = ?1 WHERE id = ?2", params![now, id])?;
-    }
-    conn.execute("UPDATE documents SET updated_at = ?1 WHERE id = ?2", params![now, id])?;
-    Ok(Json(load_doc(&conn, &id, false)?))
+    let doc = load_doc(&mut tx, &id, false).await?;
+    tx.commit().await?;
+    Ok(Json(doc))
 }
 
 #[derive(Deserialize)]
@@ -454,12 +467,16 @@ async fn bulk_move(State(state): State<AppState>, Json(body): Json<BulkMoveBody>
     if !valid_location(&body.from) || !valid_location(&body.to) {
         return Err(AppError::bad_request("unknown location"));
     }
-    let conn = state.db.lock().unwrap();
-    let n = conn.execute(
-        "UPDATE documents SET location = ?1, updated_at = ?2 WHERE location = ?3 AND deleted_at IS NULL",
-        params![body.to, db::now(), body.from],
-    )?;
-    Ok(Json(json!({ "moved": n })))
+    let mut tx = state.db.begin().await?;
+    db::lock(&mut tx, db::Lock::ManyDocuments).await?;
+    let done = sqlx::query("UPDATE documents SET location = $1, updated_at = $2 WHERE location = $3 AND deleted_at IS NULL")
+        .bind(body.to)
+        .bind(db::now())
+        .bind(body.from)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(Json(json!({ "moved": done.rows_affected() })))
 }
 
 #[derive(Deserialize)]
@@ -467,14 +484,13 @@ struct DeleteParams {
     permanent: Option<bool>,
 }
 
-fn purge(state: &AppState, conn: &Connection, id: &str) -> rusqlite::Result<()> {
-    let file: Option<String> = conn.query_row("SELECT file_path FROM documents WHERE id = ?1", [id], |r| r.get(0))?;
-    if let Some(rel) = file {
-        let _ = std::fs::remove_file(state.data_dir.join(rel));
+/// Deletes the uploaded files of documents that are gone from the database.
+async fn remove_files(state: &AppState, files: impl IntoIterator<Item = Option<String>>) {
+    for rel in files.into_iter().flatten() {
+        if let Err(e) = tokio::fs::remove_file(state.data_dir.join(&rel)).await {
+            tracing::warn!("could not delete the file {rel}: {e}");
+        }
     }
-    conn.execute("DELETE FROM docs_fts WHERE doc_id = ?1", [id])?;
-    conn.execute("DELETE FROM documents WHERE id = ?1", [id])?;
-    Ok(())
 }
 
 async fn delete_document(
@@ -482,31 +498,35 @@ async fn delete_document(
     Path(id): Path<String>,
     Query(p): Query<DeleteParams>,
 ) -> ApiResult<Json<Value>> {
-    let conn = state.db.lock().unwrap();
     if p.permanent == Some(true) {
-        purge(&state, &conn, &id)?;
+        let file: Option<String> =
+            sqlx::query_scalar("DELETE FROM documents WHERE id = $1 RETURNING file_path").bind(&id).fetch_one(&state.db).await?;
+        remove_files(&state, [file]).await;
     } else {
-        conn.execute("UPDATE documents SET deleted_at = ?1 WHERE id = ?2", params![db::now(), id])?;
+        sqlx::query("UPDATE documents SET deleted_at = $1 WHERE id = $2").bind(db::now()).bind(&id).execute(&state.db).await?;
     }
     Ok(Json(json!({ "ok": true })))
 }
 
 async fn restore_document(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<Json<Doc>> {
-    let conn = state.db.lock().unwrap();
-    conn.execute("UPDATE documents SET deleted_at = NULL WHERE id = ?1", [&id])?;
+    let mut tx = state.db.begin().await?;
+    let (status, category) = lock_doc(&mut tx, &id).await?;
+    sqlx::query("UPDATE documents SET deleted_at = NULL WHERE id = $1").bind(&id).execute(&mut *tx).await?;
     // The worker skips documents in the Trash. A restored document that was still waiting gets a new job.
-    let (status, category): (String, String) =
-        conn.query_row("SELECT status, category FROM documents WHERE id = ?1", [&id], |r| Ok((r.get(0)?, r.get(1)?)))?;
-    if status == "processing" && !jobs::has_active_job(&conn, &id)? {
-        enqueue_for(&state, &conn, &id, &category)?;
+    if status == "processing" && !jobs::has_active_job(&mut tx, &id).await? {
+        enqueue_for(&mut tx, &id, &category).await?;
     }
-    Ok(Json(load_doc(&conn, &id, false)?))
+    let doc = load_doc(&mut tx, &id, false).await?;
+    tx.commit().await?;
+    state.jobs.notify_one();
+    Ok(Json(doc))
 }
 
-fn enqueue_for(state: &AppState, conn: &Connection, id: &str, category: &str) -> rusqlite::Result<()> {
+/// Adds the job that reads a document again. Wake the worker after the commit.
+async fn enqueue_for(tx: &mut PgConnection, id: &str, category: &str) -> sqlx::Result<()> {
     let kind = jobs::kind_for(category);
     let (title, imported): (String, bool) =
-        conn.query_row("SELECT title, import_id IS NOT NULL FROM documents WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        sqlx::query_as("SELECT title, import_id IS NOT NULL FROM documents WHERE id = $1").bind(id).fetch_one(&mut *tx).await?;
     let payload = if kind == jobs::EXTRACT_PDF {
         Some(jobs::pdf_payload(&title))
     } else if imported {
@@ -515,14 +535,14 @@ fn enqueue_for(state: &AppState, conn: &Connection, id: &str, category: &str) ->
     } else {
         None
     };
-    state.enqueue(conn, kind, id, payload.as_ref())
+    jobs::enqueue(tx, kind, id, payload.as_ref(), Utc::now()).await?;
+    Ok(())
 }
 
 /// Runs the processing of a failed document again.
 async fn retry_document(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<Json<Doc>> {
-    let conn = state.db.lock().unwrap();
-    let (status, category): (String, String) =
-        conn.query_row("SELECT status, category FROM documents WHERE id = ?1", [&id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    let mut tx = state.db.begin().await?;
+    let (status, category) = lock_doc(&mut tx, &id).await?;
     if status != "failed" {
         return Err(AppError::bad_request(if status == "processing" {
             "Margin is still reading this document"
@@ -530,25 +550,28 @@ async fn retry_document(State(state): State<AppState>, Path(id): Path<String>) -
             "only a document that failed can be tried again"
         }));
     }
-    conn.execute(
-        "UPDATE documents SET status = 'processing', error = NULL, updated_at = ?1 WHERE id = ?2",
-        params![db::now(), id],
-    )?;
-    enqueue_for(&state, &conn, &id, &category)?;
-    Ok(Json(load_doc(&conn, &id, false)?))
+    sqlx::query("UPDATE documents SET status = 'processing', error = NULL, updated_at = $1 WHERE id = $2")
+        .bind(db::now())
+        .bind(&id)
+        .execute(&mut *tx)
+        .await?;
+    enqueue_for(&mut tx, &id, &category).await?;
+    let doc = load_doc(&mut tx, &id, false).await?;
+    tx.commit().await?;
+    state.jobs.notify_one();
+    Ok(Json(doc))
 }
 
 async fn empty_trash(State(state): State<AppState>) -> ApiResult<Json<Value>> {
-    let conn = state.db.lock().unwrap();
-    let ids: Vec<String> = {
-        let mut stmt = conn.prepare("SELECT id FROM documents WHERE deleted_at IS NOT NULL")?;
-        let rows = stmt.query_map([], |r| r.get(0))?;
-        rows.collect::<rusqlite::Result<_>>()?
-    };
-    for id in &ids {
-        purge(&state, &conn, id)?;
-    }
-    Ok(Json(json!({ "deleted": ids.len() })))
+    // One statement: a document that is restored at the same time is either gone or safe, never half deleted.
+    let mut tx = state.db.begin().await?;
+    db::lock(&mut tx, db::Lock::ManyDocuments).await?;
+    let files: Vec<Option<String>> =
+        sqlx::query_scalar("DELETE FROM documents WHERE deleted_at IS NOT NULL RETURNING file_path").fetch_all(&mut *tx).await?;
+    tx.commit().await?;
+    let n = files.len();
+    remove_files(&state, files).await;
+    Ok(Json(json!({ "deleted": n })))
 }
 
 // ---------------------------------------------------------------- highlights
@@ -574,47 +597,44 @@ struct Highlight {
 const SELECT_HL: &str = "SELECT h.id, h.doc_id, h.text, h.note, h.color, h.tags, h.start_offset, h.end_offset,
     h.created_at, h.updated_at, h.page FROM highlights h";
 
-fn row_to_highlight(r: &Row) -> rusqlite::Result<Highlight> {
-    let tags: String = r.get(5)?;
+fn row_to_highlight(r: &PgRow) -> sqlx::Result<Highlight> {
     Ok(Highlight {
-        id: r.get(0)?,
-        doc_id: r.get(1)?,
-        text: r.get(2)?,
-        note: r.get(3)?,
-        color: r.get(4)?,
-        tags: serde_json::from_str(&tags).unwrap_or_default(),
-        start_offset: r.get(6)?,
-        end_offset: r.get(7)?,
-        created_at: r.get(8)?,
-        updated_at: r.get(9)?,
-        page: r.get(10)?,
+        id: r.try_get("id")?,
+        doc_id: r.try_get("doc_id")?,
+        text: r.try_get("text")?,
+        note: r.try_get("note")?,
+        color: r.try_get("color")?,
+        tags: r.try_get("tags")?,
+        start_offset: r.try_get("start_offset")?,
+        end_offset: r.try_get("end_offset")?,
+        created_at: db::ts(r.try_get("created_at")?),
+        updated_at: db::ts(r.try_get("updated_at")?),
+        page: r.try_get("page")?,
         doc_title: None,
     })
 }
 
+async fn load_highlight(conn: &mut PgConnection, id: &str) -> sqlx::Result<Highlight> {
+    row_to_highlight(&sqlx::query(AssertSqlSafe(format!("{SELECT_HL} WHERE h.id = $1"))).bind(id).fetch_one(conn).await?)
+}
+
 async fn list_doc_highlights(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<Json<Vec<Highlight>>> {
-    let conn = state.db.lock().unwrap();
-    let mut stmt = conn.prepare(&format!("{SELECT_HL} WHERE h.doc_id = ?1 ORDER BY coalesce(h.page, 0), h.start_offset"))?;
-    let rows = stmt.query_map([id], row_to_highlight)?.collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(Json(rows))
+    let sql = format!("{SELECT_HL} WHERE h.doc_id = $1 ORDER BY coalesce(h.page, 0), h.start_offset, h.created_at, h.id");
+    let rows = sqlx::query(AssertSqlSafe(sql)).bind(id).fetch_all(&state.db).await?;
+    Ok(Json(rows.iter().map(row_to_highlight).collect::<sqlx::Result<_>>()?))
 }
 
 async fn list_highlights(State(state): State<AppState>) -> ApiResult<Json<Vec<Highlight>>> {
-    let conn = state.db.lock().unwrap();
-    let mut stmt = conn.prepare(
+    let rows = sqlx::query(
         "SELECT h.id, h.doc_id, h.text, h.note, h.color, h.tags, h.start_offset, h.end_offset, h.created_at,
-            h.updated_at, h.page, d.title
+            h.updated_at, h.page, d.title AS doc_title
          FROM highlights h JOIN documents d ON d.id = h.doc_id
-         WHERE d.deleted_at IS NULL ORDER BY h.created_at DESC LIMIT 500",
-    )?;
-    let rows = stmt
-        .query_map([], |r| {
-            let mut h = row_to_highlight(r)?;
-            h.doc_title = r.get(11)?;
-            Ok(h)
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(Json(rows))
+         WHERE d.deleted_at IS NULL ORDER BY h.created_at DESC, h.id LIMIT 500",
+    )
+    .fetch_all(&state.db)
+    .await?;
+    let row = |r: &PgRow| Ok(Highlight { doc_title: r.try_get("doc_title")?, ..row_to_highlight(r)? });
+    Ok(Json(rows.iter().map(row).collect::<sqlx::Result<_>>()?))
 }
 
 #[derive(Deserialize)]
@@ -641,27 +661,29 @@ async fn create_highlight(
     if body.page.is_some_and(|p| p < 1) {
         return Err(AppError::bad_request("the page number must be 1 or more"));
     }
-    let conn = state.db.lock().unwrap();
     let id = uuid::Uuid::new_v4().to_string();
     let now = db::now();
-    conn.execute(
+    let mut tx = state.db.begin().await?;
+    sqlx::query(
         "INSERT INTO highlights (id, doc_id, text, note, color, tags, start_offset, end_offset, page, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)",
-        params![
-            id,
-            doc_id,
-            body.text,
-            body.note,
-            body.color.unwrap_or_else(|| "yellow".into()),
-            serde_json::to_string(&body.tags).unwrap(),
-            body.start_offset,
-            body.end_offset,
-            body.page,
-            now
-        ],
-    )?;
-    conn.execute("UPDATE documents SET updated_at = ?1 WHERE id = ?2", params![now, doc_id])?;
-    Ok(Json(conn.query_row(&format!("{SELECT_HL} WHERE h.id = ?1"), [&id], row_to_highlight)?))
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10)",
+    )
+    .bind(&id)
+    .bind(&doc_id)
+    .bind(db::clean(body.text))
+    .bind(body.note.map(db::clean))
+    .bind(body.color.unwrap_or_else(|| "yellow".into()))
+    .bind(body.tags.into_iter().map(db::clean).collect::<Vec<_>>())
+    .bind(body.start_offset)
+    .bind(body.end_offset)
+    .bind(body.page)
+    .bind(now)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query("UPDATE documents SET updated_at = $1 WHERE id = $2").bind(now).bind(&doc_id).execute(&mut *tx).await?;
+    let highlight = load_highlight(&mut tx, &id).await?;
+    tx.commit().await?;
+    Ok(Json(highlight))
 }
 
 #[derive(Deserialize)]
@@ -676,87 +698,82 @@ async fn update_highlight(
     Path(id): Path<String>,
     Json(body): Json<HighlightPatch>,
 ) -> ApiResult<Json<Highlight>> {
-    let conn = state.db.lock().unwrap();
-    if let Some(n) = &body.note {
-        let n = Some(n.trim()).filter(|n| !n.is_empty());
-        conn.execute("UPDATE highlights SET note = ?1 WHERE id = ?2", params![n, id])?;
-    }
-    if let Some(c) = &body.color {
-        conn.execute("UPDATE highlights SET color = ?1 WHERE id = ?2", params![c, id])?;
-    }
-    if let Some(t) = &body.tags {
-        conn.execute("UPDATE highlights SET tags = ?1 WHERE id = ?2", params![serde_json::to_string(t).unwrap(), id])?;
-    }
-    conn.execute("UPDATE highlights SET updated_at = ?1 WHERE id = ?2", params![db::now(), id])?;
-    Ok(Json(conn.query_row(&format!("{SELECT_HL} WHERE h.id = ?1"), [&id], row_to_highlight)?))
+    let note = body.note.map(|n| Some(db::clean(n).trim().to_string()).filter(|n| !n.is_empty()));
+    let mut conn = state.db.acquire().await?;
+    sqlx::query(
+        "UPDATE highlights SET note = CASE WHEN $2 THEN $3 ELSE note END, color = coalesce($4, color), tags = coalesce($5, tags), updated_at = $6
+         WHERE id = $1",
+    )
+    .bind(&id)
+    .bind(note.is_some())
+    .bind(note.flatten())
+    .bind(body.color)
+    .bind(body.tags.map(|t| t.into_iter().map(db::clean).collect::<Vec<_>>()))
+    .bind(db::now())
+    .execute(&mut *conn)
+    .await?;
+    Ok(Json(load_highlight(&mut conn, &id).await?))
 }
 
 async fn delete_highlight(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
-    let conn = state.db.lock().unwrap();
-    conn.execute("DELETE FROM highlights WHERE id = ?1", [id])?;
+    sqlx::query("DELETE FROM highlights WHERE id = $1").bind(id).execute(&state.db).await?;
     Ok(Json(json!({ "ok": true })))
 }
 
 // ---------------------------------------------------------------- tags
 
 async fn list_tags(State(state): State<AppState>) -> ApiResult<Json<Vec<Value>>> {
-    let conn = state.db.lock().unwrap();
-    let mut stmt = conn.prepare(
+    let rows: Vec<(String, i64)> = sqlx::query_as(
         "SELECT t.name, count(*) FROM doc_tags t JOIN documents d ON d.id = t.doc_id
-         WHERE d.deleted_at IS NULL GROUP BY t.name ORDER BY t.name",
-    )?;
-    let rows = stmt
-        .query_map([], |r| Ok(json!({ "name": r.get::<_, String>(0)?, "count": r.get::<_, i64>(1)? })))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(Json(rows))
+         WHERE d.deleted_at IS NULL GROUP BY t.name ORDER BY t.name COLLATE \"C\"",
+    )
+    .fetch_all(&state.db)
+    .await?;
+    Ok(Json(rows.into_iter().map(|(name, count)| json!({ "name": name, "count": count })).collect()))
 }
 
 // ---------------------------------------------------------------- filtered views
 
-fn views_json(conn: &Connection) -> rusqlite::Result<Vec<Value>> {
-    let mut stmt = conn.prepare(
-        "SELECT id, name, query, icon, pinned, on_home, show_count, split, sort FROM views ORDER BY position, created_at",
-    )?;
-    let rows = stmt.query_map([], |r| {
-        Ok((
-            r.get::<_, String>(0)?,
-            r.get::<_, String>(1)?,
-            r.get::<_, String>(2)?,
-            r.get::<_, Option<String>>(3)?,
-            r.get::<_, i64>(4)? != 0,
-            r.get::<_, i64>(5)? != 0,
-            r.get::<_, i64>(6)? != 0,
-            r.get::<_, String>(7)?,
-            r.get::<_, String>(8)?,
-        ))
-    })?;
+#[derive(sqlx::FromRow)]
+struct ViewRow {
+    id: String,
+    name: String,
+    query: String,
+    icon: Option<String>,
+    pinned: bool,
+    on_home: bool,
+    show_count: bool,
+    split: String,
+    sort: String,
+}
+
+async fn count_view(state: &AppState, query: &str) -> Option<i64> {
+    let mut args = vec![];
+    let clause = filter::compile(query, &mut args).ok()?;
+    let sql = format!("SELECT count(*) FROM documents d WHERE d.deleted_at IS NULL AND {clause}");
+    filter::query(sql, args).fetch_one(&state.db).await.ok()?.try_get(0).ok()
+}
+
+/// All views with their counts. Call this after the commit of a change: a count that fails must not undo it.
+async fn views_json(state: &AppState) -> sqlx::Result<Vec<Value>> {
+    let rows: Vec<ViewRow> = sqlx::query_as(
+        "SELECT id, name, query, icon, pinned, on_home, show_count, split, sort FROM views ORDER BY position, created_at, id",
+    )
+    .fetch_all(&state.db)
+    .await?;
     let mut out = vec![];
-    for row in rows {
-        let (id, name, query, icon, pinned, on_home, show_count, split, sort) = row?;
-        let count = if show_count {
-            filter::compile(&query).ok().and_then(|sql| {
-                let refs: Vec<&dyn ToSql> = sql.args.iter().map(|a| a.as_ref()).collect();
-                conn.query_row(
-                    &format!("SELECT count(*) FROM documents d WHERE d.deleted_at IS NULL AND {}", sql.clause),
-                    &refs[..],
-                    |r| r.get::<_, i64>(0),
-                )
-                .ok()
-            })
-        } else {
-            None
-        };
+    for v in rows {
+        let count = if v.show_count { count_view(state, &v.query).await } else { None };
         out.push(json!({
-            "id": id, "name": name, "query": query, "icon": icon, "pinned": pinned, "on_home": on_home,
-            "show_count": show_count, "split": split, "sort": sort, "count": count,
+            "id": v.id, "name": v.name, "query": v.query, "icon": v.icon, "pinned": v.pinned, "on_home": v.on_home,
+            "show_count": v.show_count, "split": v.split, "sort": v.sort, "count": count,
         }));
     }
     Ok(out)
 }
 
 async fn list_views(State(state): State<AppState>) -> ApiResult<Json<Vec<Value>>> {
-    let conn = state.db.lock().unwrap();
-    Ok(Json(views_json(&conn)?))
+    Ok(Json(views_json(&state).await?))
 }
 
 #[derive(Deserialize)]
@@ -771,52 +788,58 @@ struct ViewBody {
     sort: Option<String>,
 }
 
-fn apply_view(conn: &Connection, id: &str, body: &ViewBody) -> ApiResult<()> {
-    if let Some(name) = body.name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
-        conn.execute("UPDATE views SET name = ?1 WHERE id = ?2", params![name, id])?;
+async fn apply_view(conn: &mut PgConnection, id: &str, body: ViewBody) -> ApiResult<()> {
+    let name = body.name.map(|n| db::clean(n).trim().to_string()).filter(|n| !n.is_empty());
+    let query = body.query.map(|q| q.trim().to_string());
+    if let Some(query) = &query {
+        filter::check(query).map_err(AppError::bad_request)?;
     }
-    if let Some(query) = body.query.as_deref().map(str::trim) {
-        filter::compile(query).map_err(AppError::bad_request)?;
-        conn.execute("UPDATE views SET query = ?1 WHERE id = ?2", params![query, id])?;
+    if body.split.as_deref().is_some_and(|s| !matches!(s, "none" | "location" | "seen")) {
+        return Err(AppError::bad_request("unknown split"));
     }
-    if let Some(icon) = &body.icon {
-        let icon = Some(icon.trim()).filter(|i| !i.is_empty());
-        conn.execute("UPDATE views SET icon = ?1 WHERE id = ?2", params![icon, id])?;
-    }
-    if let Some(v) = body.pinned {
-        conn.execute("UPDATE views SET pinned = ?1 WHERE id = ?2", params![v as i64, id])?;
-    }
-    if let Some(v) = body.on_home {
-        conn.execute("UPDATE views SET on_home = ?1 WHERE id = ?2", params![v as i64, id])?;
-    }
-    if let Some(v) = body.show_count {
-        conn.execute("UPDATE views SET show_count = ?1 WHERE id = ?2", params![v as i64, id])?;
-    }
-    if let Some(split) = body.split.as_deref() {
-        if !matches!(split, "none" | "location" | "seen") {
-            return Err(AppError::bad_request("unknown split"));
-        }
-        conn.execute("UPDATE views SET split = ?1 WHERE id = ?2", params![split, id])?;
-    }
-    if let Some(sort) = body.sort.as_deref() {
-        conn.execute("UPDATE views SET sort = ?1 WHERE id = ?2", params![sort, id])?;
-    }
+    // An empty icon removes it.
+    let icon = body.icon.map(|i| Some(db::clean(i).trim().to_string()).filter(|i| !i.is_empty()));
+    sqlx::query(
+        "UPDATE views SET name = coalesce($2, name), query = coalesce($3, query), icon = CASE WHEN $4 THEN $5 ELSE icon END,
+            pinned = coalesce($6, pinned), on_home = coalesce($7, on_home), show_count = coalesce($8, show_count),
+            split = coalesce($9, split), sort = coalesce($10, sort)
+         WHERE id = $1",
+    )
+    .bind(id)
+    .bind(name)
+    .bind(query)
+    .bind(icon.is_some())
+    .bind(icon.flatten())
+    .bind(body.pinned)
+    .bind(body.on_home)
+    .bind(body.show_count)
+    .bind(body.split)
+    .bind(body.sort)
+    .execute(conn)
+    .await?;
     Ok(())
 }
 
 async fn create_view(State(state): State<AppState>, Json(body): Json<ViewBody>) -> ApiResult<Json<Value>> {
     let name = body.name.as_deref().map(str::trim).filter(|n| !n.is_empty()).ok_or_else(|| AppError::bad_request("the view needs a name"))?;
     let query = body.query.as_deref().map(str::trim).unwrap_or("");
-    filter::compile(query).map_err(AppError::bad_request)?;
-    let conn = state.db.lock().unwrap();
+    filter::check(query).map_err(AppError::bad_request)?;
     let id = uuid::Uuid::new_v4().to_string();
-    let position: i64 = conn.query_row("SELECT coalesce(max(position), 0) + 1 FROM views", [], |r| r.get(0))?;
-    conn.execute(
-        "INSERT INTO views (id, name, query, position, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
-        params![id, name, query, position, db::now()],
-    )?;
-    apply_view(&conn, &id, &body)?;
-    Ok(Json(json!({ "id": id, "views": views_json(&conn)? })))
+    let mut tx = state.db.begin().await?;
+    db::lock(&mut tx, db::Lock::AddView).await?;
+    sqlx::query(
+        "INSERT INTO views (id, name, query, position, created_at)
+         SELECT $1, $2, $3, coalesce(max(position), 0) + 1, $4 FROM views",
+    )
+    .bind(&id)
+    .bind(name)
+    .bind(query)
+    .bind(db::now())
+    .execute(&mut *tx)
+    .await?;
+    apply_view(&mut tx, &id, body).await?;
+    tx.commit().await?;
+    Ok(Json(json!({ "id": id, "views": views_json(&state).await? })))
 }
 
 async fn update_view(
@@ -824,43 +847,43 @@ async fn update_view(
     Path(id): Path<String>,
     Json(body): Json<ViewBody>,
 ) -> ApiResult<Json<Vec<Value>>> {
-    let conn = state.db.lock().unwrap();
-    apply_view(&conn, &id, &body)?;
-    Ok(Json(views_json(&conn)?))
+    apply_view(&mut *state.db.acquire().await?, &id, body).await?;
+    Ok(Json(views_json(&state).await?))
 }
 
 async fn delete_view(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<Json<Vec<Value>>> {
-    let conn = state.db.lock().unwrap();
-    conn.execute("DELETE FROM views WHERE id = ?1", [id])?;
-    Ok(Json(views_json(&conn)?))
+    sqlx::query("DELETE FROM views WHERE id = $1").bind(id).execute(&state.db).await?;
+    Ok(Json(views_json(&state).await?))
 }
 
 // ---------------------------------------------------------------- feeds
 
-fn feeds_json(conn: &Connection) -> rusqlite::Result<Vec<Value>> {
-    let mut stmt = conn.prepare(
+async fn feeds_json(state: &AppState) -> sqlx::Result<Vec<Value>> {
+    let rows = sqlx::query(
         "SELECT f.id, f.url, f.title, f.site_url, f.folder, f.last_fetched_at, f.last_error,
-            (SELECT count(*) FROM documents d WHERE d.feed_id = f.id AND d.location = 'feed' AND d.seen = 0 AND d.deleted_at IS NULL)
-         FROM feeds f ORDER BY f.title COLLATE NOCASE",
-    )?;
-    let rows = stmt.query_map([], |r| {
-        Ok(json!({
-            "id": r.get::<_, String>(0)?,
-            "url": r.get::<_, String>(1)?,
-            "title": r.get::<_, String>(2)?,
-            "site_url": r.get::<_, Option<String>>(3)?,
-            "folder": r.get::<_, Option<String>>(4)?,
-            "last_fetched_at": r.get::<_, Option<String>>(5)?,
-            "last_error": r.get::<_, Option<String>>(6)?,
-            "unseen": r.get::<_, i64>(7)?,
-        }))
-    })?;
-    rows.collect()
+            (SELECT count(*) FROM documents d WHERE d.feed_id = f.id AND d.location = 'feed' AND NOT d.seen AND d.deleted_at IS NULL) AS unseen
+         FROM feeds f ORDER BY lower(f.title) COLLATE \"C\", f.created_at, f.id",
+    )
+    .fetch_all(&state.db)
+    .await?;
+    rows.iter()
+        .map(|r| {
+            Ok(json!({
+                "id": r.try_get::<String, _>("id")?,
+                "url": r.try_get::<String, _>("url")?,
+                "title": r.try_get::<String, _>("title")?,
+                "site_url": r.try_get::<Option<String>, _>("site_url")?,
+                "folder": r.try_get::<Option<String>, _>("folder")?,
+                "last_fetched_at": time(r, "last_fetched_at")?,
+                "last_error": r.try_get::<Option<String>, _>("last_error")?,
+                "unseen": r.try_get::<i64, _>("unseen")?,
+            }))
+        })
+        .collect()
 }
 
 async fn list_feeds(State(state): State<AppState>) -> ApiResult<Json<Vec<Value>>> {
-    let conn = state.db.lock().unwrap();
-    Ok(Json(feeds_json(&conn)?))
+    Ok(Json(feeds_json(&state).await?))
 }
 
 #[derive(Deserialize)]
@@ -877,26 +900,21 @@ async fn add_feed(State(state): State<AppState>, Json(body): Json<FeedBody>) -> 
     let (final_url, feed) = feeds::fetch_feed(&state.http, &url)
         .await
         .map_err(|e| AppError::bad_request(format!("{e:#}")))?;
-    let title = feeds::feed_title(&feed, &final_url);
-    let id = {
-        let conn = state.db.lock().unwrap();
-        let existing: Option<String> = conn.query_row("SELECT id FROM feeds WHERE url = ?1", [&final_url], |r| r.get(0)).ok();
-        match existing {
-            Some(id) => id,
-            None => {
-                let id = uuid::Uuid::new_v4().to_string();
-                conn.execute(
-                    "INSERT INTO feeds (id, url, title, site_url, folder, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                    params![id, final_url, title, feeds::feed_site_url(&feed), body.folder, db::now()],
-                )?;
-                id
-            }
-        }
-    };
+    let title = db::clean(feeds::feed_title(&feed, &final_url));
+    // Nothing happens if there is a subscription to this address already.
+    sqlx::query("INSERT INTO feeds (id, url, title, site_url, folder, created_at) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING")
+        .bind(uuid::Uuid::new_v4().to_string())
+        .bind(&final_url)
+        .bind(&title)
+        .bind(feeds::feed_site_url(&feed).map(db::clean))
+        .bind(body.folder.map(db::clean))
+        .bind(db::now())
+        .execute(&state.db)
+        .await?;
+    let id: String = sqlx::query_scalar("SELECT id FROM feeds WHERE url = $1").bind(&final_url).fetch_one(&state.db).await?;
     // A new subscription starts with its 20 most recent items.
-    feeds::store_entries(&state, &id, &title, &feed, 20)?;
-    let conn = state.db.lock().unwrap();
-    Ok(Json(feeds_json(&conn)?))
+    feeds::store_entries(&state, &id, &title, &feed, 20).await?;
+    Ok(Json(feeds_json(&state).await?))
 }
 
 #[derive(Deserialize)]
@@ -910,28 +928,30 @@ async fn update_feed(
     Path(id): Path<String>,
     Json(body): Json<FeedPatch>,
 ) -> ApiResult<Json<Vec<Value>>> {
-    let conn = state.db.lock().unwrap();
-    if let Some(t) = body.title.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
-        conn.execute("UPDATE feeds SET title = ?1 WHERE id = ?2", params![t, id])?;
-        conn.execute("UPDATE documents SET site_name = ?1 WHERE feed_id = ?2", params![t, id])?;
+    let mut tx = state.db.begin().await?;
+    db::lock(&mut tx, db::Lock::ManyDocuments).await?;
+    if let Some(t) = body.title.map(|t| db::clean(t).trim().to_string()).filter(|t| !t.is_empty()) {
+        sqlx::query("UPDATE feeds SET title = $1 WHERE id = $2").bind(&t).bind(&id).execute(&mut *tx).await?;
+        sqlx::query("UPDATE documents SET site_name = $1 WHERE feed_id = $2").bind(&t).bind(&id).execute(&mut *tx).await?;
     }
-    if let Some(f) = &body.folder {
-        let f = Some(f.trim()).filter(|f| !f.is_empty());
-        conn.execute("UPDATE feeds SET folder = ?1 WHERE id = ?2", params![f, id])?;
+    if let Some(f) = body.folder {
+        let f = Some(db::clean(f).trim().to_string()).filter(|f| !f.is_empty());
+        sqlx::query("UPDATE feeds SET folder = $1 WHERE id = $2").bind(f).bind(&id).execute(&mut *tx).await?;
     }
-    Ok(Json(feeds_json(&conn)?))
+    tx.commit().await?;
+    Ok(Json(feeds_json(&state).await?))
 }
 
 async fn delete_feed(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<Json<Vec<Value>>> {
-    let conn = state.db.lock().unwrap();
+    let mut tx = state.db.begin().await?;
+    db::lock(&mut tx, db::Lock::ManyDocuments).await?;
+    // A refresh that runs at this time locks the feed too. It must not add items between the two deletes.
+    sqlx::query("SELECT 1 FROM feeds WHERE id = $1 FOR UPDATE").bind(&id).execute(&mut *tx).await?;
     // Items that are still in the Feed go away with the subscription. Items moved to the Library stay.
-    conn.execute(
-        "DELETE FROM docs_fts WHERE doc_id IN (SELECT id FROM documents WHERE feed_id = ?1 AND location = 'feed')",
-        [&id],
-    )?;
-    conn.execute("DELETE FROM documents WHERE feed_id = ?1 AND location = 'feed'", [&id])?;
-    conn.execute("DELETE FROM feeds WHERE id = ?1", [&id])?;
-    Ok(Json(feeds_json(&conn)?))
+    sqlx::query("DELETE FROM documents WHERE feed_id = $1 AND location = 'feed'").bind(&id).execute(&mut *tx).await?;
+    sqlx::query("DELETE FROM feeds WHERE id = $1").bind(&id).execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(Json(feeds_json(&state).await?))
 }
 
 async fn refresh_feeds(State(state): State<AppState>) -> ApiResult<Json<Value>> {
@@ -945,28 +965,25 @@ struct MarkSeenBody {
 }
 
 async fn mark_feed_seen(State(state): State<AppState>, Json(body): Json<MarkSeenBody>) -> ApiResult<Json<Value>> {
-    let conn = state.db.lock().unwrap();
-    let n = match body.feed_id {
-        Some(f) => conn.execute("UPDATE documents SET seen = 1 WHERE location = 'feed' AND feed_id = ?1", [f])?,
-        None => conn.execute("UPDATE documents SET seen = 1 WHERE location = 'feed'", [])?,
-    };
-    Ok(Json(json!({ "updated": n })))
+    let mut tx = state.db.begin().await?;
+    db::lock(&mut tx, db::Lock::ManyDocuments).await?;
+    let done = sqlx::query("UPDATE documents SET seen = TRUE WHERE location = 'feed' AND ($1::text IS NULL OR feed_id = $1)")
+        .bind(body.feed_id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(Json(json!({ "updated": done.rows_affected() })))
 }
 
 // ---------------------------------------------------------------- settings
 
 async fn get_settings(State(state): State<AppState>) -> ApiResult<Json<Value>> {
-    let conn = state.db.lock().unwrap();
-    let raw: Option<String> = conn.query_row("SELECT value FROM settings WHERE key = 'client'", [], |r| r.get(0)).ok();
-    Ok(Json(raw.and_then(|r| serde_json::from_str(&r).ok()).unwrap_or_else(|| json!({}))))
+    let value: Option<Value> = sqlx::query_scalar("SELECT value FROM settings WHERE key = 'client'").fetch_optional(&state.db).await?;
+    Ok(Json(value.unwrap_or_else(|| json!({}))))
 }
 
 async fn put_settings(State(state): State<AppState>, Json(body): Json<Value>) -> ApiResult<Json<Value>> {
-    let conn = state.db.lock().unwrap();
-    conn.execute(
-        "INSERT INTO settings (key, value) VALUES ('client', ?1) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-        [body.to_string()],
-    )?;
+    db::set_setting(&mut *state.db.acquire().await?, "client", &body).await?;
     Ok(Json(body))
 }
 
@@ -982,33 +999,24 @@ struct ImportPlan {
     existing_feeds: usize,
 }
 
-fn plan_import(conn: &Connection, parsed: import::Parsed) -> rusqlite::Result<ImportPlan> {
-    let mut new_items = vec![];
-    let mut existing_links = 0;
-    {
-        let mut stmt = conn.prepare_cached(
-            "SELECT EXISTS (SELECT 1 FROM documents WHERE url = ?1 AND deleted_at IS NULL AND location != 'feed')",
-        )?;
-        for (i, item) in parsed.items.iter().enumerate() {
-            if stmt.query_row([&item.url], |r| r.get::<_, bool>(0))? {
-                existing_links += 1;
-            } else {
-                new_items.push(i);
-            }
-        }
-    }
-    let mut new_feeds = vec![];
-    let mut existing_feeds = 0;
-    {
-        let mut stmt = conn.prepare_cached("SELECT EXISTS (SELECT 1 FROM feeds WHERE url = ?1)")?;
-        for (i, feed) in parsed.feeds.iter().enumerate() {
-            if stmt.query_row([&feed.url], |r| r.get::<_, bool>(0))? {
-                existing_feeds += 1;
-            } else {
-                new_feeds.push(i);
-            }
-        }
-    }
+async fn plan_import(conn: &mut PgConnection, parsed: import::Parsed) -> sqlx::Result<ImportPlan> {
+    let urls: Vec<&str> = parsed.items.iter().map(|i| i.url.as_str()).collect();
+    let known: Vec<String> = sqlx::query_scalar(
+        "SELECT u.url FROM unnest($1::text[]) AS u (url)
+         WHERE EXISTS (SELECT 1 FROM documents d WHERE d.url = u.url AND d.deleted_at IS NULL AND d.location != 'feed')",
+    )
+    .bind(&urls)
+    .fetch_all(&mut *conn)
+    .await?;
+    let known: HashSet<String> = known.into_iter().collect();
+    let new_items: Vec<usize> = (0..parsed.items.len()).filter(|&i| !known.contains(&parsed.items[i].url)).collect();
+
+    let urls: Vec<&str> = parsed.feeds.iter().map(|f| f.url.as_str()).collect();
+    let known: Vec<String> = sqlx::query_scalar("SELECT url FROM feeds WHERE url = ANY($1)").bind(&urls).fetch_all(conn).await?;
+    let known: HashSet<String> = known.into_iter().collect();
+    let new_feeds: Vec<usize> = (0..parsed.feeds.len()).filter(|&i| !known.contains(&parsed.feeds[i].url)).collect();
+
+    let (existing_links, existing_feeds) = (parsed.items.len() - new_items.len(), parsed.feeds.len() - new_feeds.len());
     Ok(ImportPlan { parsed, new_items, new_feeds, existing_links, existing_feeds })
 }
 
@@ -1113,165 +1121,465 @@ async fn import_file(State(state): State<AppState>, mut multipart: Multipart) ->
         return Err(AppError::bad_request("Margin found no links or feeds in this file."));
     }
 
-    let mut conn = state.db.lock().unwrap();
-    let plan = plan_import(&conn, parsed)?;
+    let mut tx = state.db.begin().await?;
+    if !dry_run {
+        // The check for links that are here already and the inserts belong together.
+        db::lock(&mut tx, db::Lock::AddLinks).await?;
+    }
+    let plan = plan_import(&mut tx, parsed).await?;
     let mut summary = plan_summary(&plan, &filename, &unread, &allowed);
     // A file with nothing new leaves no import behind.
     if dry_run || (plan.new_items.is_empty() && plan.new_feeds.is_empty()) {
         return Ok(Json(summary));
     }
-
-    let tx = conn.transaction()?;
-    let format = plan.parsed.format.unwrap_or(import::Format::Csv);
-    tx.execute(
-        "INSERT INTO imports (format, filename, created_at, links, feeds, existing, invalid, duplicates) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-        params![
-            format.id(),
-            filename,
-            db::now(),
-            plan.new_items.len() as i64,
-            plan.new_feeds.len() as i64,
-            (plan.existing_links + plan.existing_feeds) as i64,
-            plan.parsed.invalid as i64,
-            plan.parsed.duplicates as i64
-        ],
-    )?;
-    let import_id = tx.last_insert_rowid();
-    let now = chrono::Utc::now();
-    {
-        let mut insert_doc = tx.prepare_cached(
-            "INSERT INTO documents (id, url, title, site_name, image_url, note, category, location, seen, status, saved_at, updated_at, import_id)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'article', ?7, 1, 'processing', ?8, ?9, ?10)",
-        )?;
-        let mut insert_tag = tx.prepare_cached("INSERT OR IGNORE INTO doc_tags (doc_id, name) VALUES (?1, ?2)")?;
-        // A new document has no row in the index yet, so there is nothing to delete first.
-        let mut insert_fts = tx.prepare_cached("INSERT INTO docs_fts (doc_id, title, author, body) VALUES (?1, ?2, '', '')")?;
-        let updated = db::now();
-        for (n, &i) in plan.new_items.iter().enumerate() {
-            let it = &plan.parsed.items[i];
-            let id = uuid::Uuid::new_v4().to_string();
-            let title = it.title.clone().unwrap_or_else(|| it.url.clone());
-            // A link with no date keeps its place in the file: the first line is the newest.
-            let saved = it.saved_at.unwrap_or_else(|| now - chrono::Duration::milliseconds(n as i64));
-            let saved = saved.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-            let location = import_location(it.place, &unread, &allowed);
-            insert_doc.execute(params![
-                id,
-                it.url,
-                title,
-                parser::host_of(&it.url),
-                it.image,
-                it.note,
-                location,
-                saved,
-                updated,
-                import_id
-            ])?;
-            for tag in &it.tags {
-                insert_tag.execute(params![id, tag])?;
-            }
-            insert_fts.execute(params![id, title])?;
-            let payload = it.title.as_deref().map(jobs::article_payload);
-            jobs::enqueue_with(&tx, jobs::FETCH_ARTICLE, jobs::Target::Doc(&id), payload.as_ref(), jobs::PRIORITY_LOW, now)?;
-        }
-        let mut insert_feed =
-            tx.prepare_cached("INSERT OR IGNORE INTO feeds (id, url, title, folder, created_at) VALUES (?1, ?2, ?3, ?4, ?5)")?;
-        for &i in &plan.new_feeds {
-            let f = &plan.parsed.feeds[i];
-            let id = uuid::Uuid::new_v4().to_string();
-            let title = f.title.clone().or_else(|| parser::host_of(&f.url)).unwrap_or_else(|| f.url.clone());
-            if insert_feed.execute(params![id, f.url, title, f.folder, updated])? == 1 {
-                jobs::enqueue_with(&tx, jobs::REFRESH_FEED, jobs::Target::Feed(&id), None, jobs::PRIORITY_FEED, now)?;
-            }
-        }
-    }
-    tx.commit()?;
-    drop(conn);
+    let import_id = store_import(&mut tx, &plan, &filename, &unread, &allowed).await?;
+    tx.commit().await?;
     state.jobs.notify_one();
     summary["import_id"] = json!(import_id);
     Ok(Json(summary))
 }
 
-async fn list_imports(State(state): State<AppState>) -> ApiResult<Json<Vec<Value>>> {
-    let conn = state.db.lock().unwrap();
-    let mut live: std::collections::HashMap<i64, (i64, i64, i64)> = std::collections::HashMap::new();
-    {
-        let mut stmt = conn.prepare(
-            "SELECT import_id, status, count(*) FROM documents WHERE import_id IS NOT NULL AND deleted_at IS NULL GROUP BY import_id, status",
-        )?;
-        let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?)))?;
-        for row in rows {
-            let (id, status, n) = row?;
-            let e = live.entry(id).or_default();
-            match status.as_str() {
-                "ready" => e.0 += n,
-                "processing" => e.1 += n,
-                _ => e.2 += n,
+/// How many links of an import go to the database in one statement.
+const IMPORT_BATCH: usize = 500;
+
+async fn store_import(tx: &mut PgConnection, plan: &ImportPlan, filename: &str, unread: &str, allowed: &[String]) -> sqlx::Result<i64> {
+    let import_id: i64 = sqlx::query_scalar(
+        "INSERT INTO imports (format, filename, created_at, links, feeds, existing, invalid, duplicates)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id",
+    )
+    .bind(plan.parsed.format.unwrap_or(import::Format::Csv).id())
+    .bind(db::clean(filename))
+    .bind(db::now())
+    .bind(plan.new_items.len() as i64)
+    .bind(plan.new_feeds.len() as i64)
+    .bind((plan.existing_links + plan.existing_feeds) as i64)
+    .bind(plan.parsed.invalid as i64)
+    .bind(plan.parsed.duplicates as i64)
+    .fetch_one(&mut *tx)
+    .await?;
+    let now = db::now();
+    for (batch, indexes) in plan.new_items.chunks(IMPORT_BATCH).enumerate() {
+        let (mut ids, mut urls, mut titles, mut sites) = (vec![], vec![], vec![], vec![]);
+        let (mut images, mut notes, mut locations, mut saved, mut payloads) = (vec![], vec![], vec![], vec![], vec![]);
+        let (mut tag_docs, mut tag_names) = (vec![], vec![]);
+        for (n, &i) in indexes.iter().enumerate() {
+            let it = &plan.parsed.items[i];
+            let id = uuid::Uuid::new_v4().to_string();
+            let title = it.title.clone().map(db::clean);
+            payloads.push(title.as_deref().map(jobs::article_payload));
+            titles.push(title.unwrap_or_else(|| it.url.clone()));
+            urls.push(it.url.clone());
+            sites.push(parser::host_of(&it.url));
+            images.push(it.image.clone().map(db::clean));
+            notes.push(it.note.clone().map(db::clean));
+            locations.push(import_location(it.place, unread, allowed).to_string());
+            // A link with no date keeps its place in the file: the first line is the newest.
+            saved.push(it.saved_at.unwrap_or_else(|| now - chrono::Duration::milliseconds((batch * IMPORT_BATCH + n) as i64)));
+            for tag in it.tags.iter().filter_map(|t| db::clean_tag(t)) {
+                tag_docs.push(id.clone());
+                tag_names.push(tag);
             }
+            ids.push(id);
+        }
+        sqlx::query(
+            "INSERT INTO documents (id, url, title, site_name, image_url, note, location, saved_at, category, seen, status, updated_at, import_id)
+             SELECT n.*, 'article', TRUE, 'processing', $1, $2
+             FROM unnest($3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::text[], $9::text[], $10::timestamptz[]) AS n",
+        )
+        .bind(now)
+        .bind(import_id)
+        .bind(&ids)
+        .bind(&urls)
+        .bind(&titles)
+        .bind(&sites)
+        .bind(&images)
+        .bind(&notes)
+        .bind(&locations)
+        .bind(&saved)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query("INSERT INTO doc_tags (doc_id, name) SELECT * FROM unnest($1::text[], $2::text[]) ON CONFLICT DO NOTHING")
+            .bind(&tag_docs)
+            .bind(&tag_names)
+            .execute(&mut *tx)
+            .await?;
+        db::index_titles(tx, &ids, &titles).await?;
+        jobs::enqueue_articles(tx, &ids, &payloads, now).await?;
+    }
+    for &i in &plan.new_feeds {
+        let f = &plan.parsed.feeds[i];
+        let id = uuid::Uuid::new_v4().to_string();
+        let title = f.title.clone().or_else(|| parser::host_of(&f.url)).unwrap_or_else(|| f.url.clone());
+        let done = sqlx::query("INSERT INTO feeds (id, url, title, folder, created_at) VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING")
+            .bind(&id)
+            .bind(&f.url)
+            .bind(db::clean(title))
+            .bind(f.folder.clone().map(db::clean))
+            .bind(now)
+            .execute(&mut *tx)
+            .await?;
+        if done.rows_affected() == 1 {
+            jobs::enqueue_with(tx, jobs::REFRESH_FEED, jobs::Target::Feed(&id), None, jobs::PRIORITY_FEED, now).await?;
         }
     }
-    let mut stmt = conn.prepare(
+    Ok(import_id)
+}
+
+async fn list_imports(State(state): State<AppState>) -> ApiResult<Json<Vec<Value>>> {
+    let counts: Vec<(i64, String, i64)> = sqlx::query_as(
+        "SELECT import_id, status, count(*) FROM documents WHERE import_id IS NOT NULL AND deleted_at IS NULL GROUP BY import_id, status",
+    )
+    .fetch_all(&state.db)
+    .await?;
+    let mut live: HashMap<i64, (i64, i64, i64)> = HashMap::new();
+    for (id, status, n) in counts {
+        let e = live.entry(id).or_default();
+        match status.as_str() {
+            "ready" => e.0 += n,
+            "processing" => e.1 += n,
+            _ => e.2 += n,
+        }
+    }
+    let rows = sqlx::query(
         "SELECT id, format, filename, created_at, links, feeds, existing, invalid, duplicates FROM imports ORDER BY id DESC LIMIT 50",
-    )?;
-    let rows = stmt
-        .query_map([], |r| {
-            let id: i64 = r.get(0)?;
-            let format: String = r.get(1)?;
-            let (ready, processing, failed) = live.get(&id).copied().unwrap_or_default();
-            let label = match format.as_str() {
-                "opml" => "OPML",
-                "pocket" => "Pocket",
-                "instapaper" => "Instapaper",
-                "raindrop" => "Raindrop.io",
-                "readwise" => "Readwise Reader",
-                "bookmarks" => "Browser bookmarks",
-                "text" => "List of links",
-                _ => "CSV",
-            };
-            Ok(json!({
-                "id": id, "format": format, "label": label, "filename": r.get::<_, Option<String>>(2)?,
-                "created_at": r.get::<_, String>(3)?, "links": r.get::<_, i64>(4)?, "feeds": r.get::<_, i64>(5)?,
-                "existing": r.get::<_, i64>(6)?, "invalid": r.get::<_, i64>(7)?, "duplicates": r.get::<_, i64>(8)?,
-                "ready": ready, "processing": processing, "failed": failed,
-            }))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(Json(rows))
+    )
+    .fetch_all(&state.db)
+    .await?;
+    let row = |r: &PgRow| {
+        let id: i64 = r.try_get("id")?;
+        let format: String = r.try_get("format")?;
+        let (ready, processing, failed) = live.get(&id).copied().unwrap_or_default();
+        let label = match format.as_str() {
+            "opml" => "OPML",
+            "pocket" => "Pocket",
+            "instapaper" => "Instapaper",
+            "raindrop" => "Raindrop.io",
+            "readwise" => "Readwise Reader",
+            "bookmarks" => "Browser bookmarks",
+            "text" => "List of links",
+            _ => "CSV",
+        };
+        let n = |col: &str| r.try_get::<i64, _>(col);
+        Ok(json!({
+            "id": id, "format": format, "label": label, "filename": r.try_get::<Option<String>, _>("filename")?,
+            "created_at": time(r, "created_at")?, "links": n("links")?, "feeds": n("feeds")?,
+            "existing": n("existing")?, "invalid": n("invalid")?, "duplicates": n("duplicates")?,
+            "ready": ready, "processing": processing, "failed": failed,
+        }))
+    };
+    Ok(Json(rows.iter().map(row).collect::<sqlx::Result<_>>()?))
 }
 
 /// Queues the failed documents of an import again, with low priority.
 async fn retry_import_failed(State(state): State<AppState>, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
-    let mut conn = state.db.lock().unwrap();
-    let tx = conn.transaction()?;
-    let docs: Vec<(String, String)> = {
-        let mut stmt = tx.prepare(
-            "SELECT id, title FROM documents WHERE import_id = ?1 AND status = 'failed' AND deleted_at IS NULL AND category = 'article'",
-        )?;
-        let rows = stmt.query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?;
-        rows.collect::<rusqlite::Result<_>>()?
-    };
-    let now = chrono::Utc::now();
-    let updated = db::now();
-    for (doc_id, title) in &docs {
-        tx.execute("UPDATE documents SET status = 'processing', error = NULL, updated_at = ?1 WHERE id = ?2", params![updated, doc_id])?;
-        let payload = jobs::article_payload(title);
-        jobs::enqueue_with(&tx, jobs::FETCH_ARTICLE, jobs::Target::Doc(doc_id), Some(&payload), jobs::PRIORITY_LOW, now)?;
-    }
-    tx.commit()?;
-    drop(conn);
+    let mut tx = state.db.begin().await?;
+    db::lock(&mut tx, db::Lock::ManyDocuments).await?;
+    let docs: Vec<(String, String)> = sqlx::query_as(
+        "UPDATE documents SET status = 'processing', error = NULL, updated_at = $1
+         WHERE import_id = $2 AND status = 'failed' AND deleted_at IS NULL AND category = 'article' RETURNING id, title",
+    )
+    .bind(db::now())
+    .bind(id)
+    .fetch_all(&mut *tx)
+    .await?;
+    let (ids, payloads): (Vec<String>, Vec<Option<Value>>) =
+        docs.into_iter().map(|(id, title)| (id, Some(jobs::article_payload(&title)))).unzip();
+    jobs::enqueue_articles(&mut tx, &ids, &payloads, Utc::now()).await?;
+    tx.commit().await?;
     state.jobs.notify_one();
-    Ok(Json(json!({ "retried": docs.len() })))
+    Ok(Json(json!({ "retried": ids.len() })))
 }
 
 /// Deletes the failed documents of an import for good. Dead links are common in an old library.
 async fn delete_import_failed(State(state): State<AppState>, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
-    let mut conn = state.db.lock().unwrap();
-    let tx = conn.transaction()?;
-    tx.execute(
-        "DELETE FROM docs_fts WHERE doc_id IN (SELECT id FROM documents WHERE import_id = ?1 AND status = 'failed' AND file_path IS NULL)",
-        [id],
-    )?;
-    let n = tx.execute("DELETE FROM documents WHERE import_id = ?1 AND status = 'failed' AND file_path IS NULL", [id])?;
-    tx.commit()?;
-    Ok(Json(json!({ "deleted": n })))
+    let mut tx = state.db.begin().await?;
+    db::lock(&mut tx, db::Lock::ManyDocuments).await?;
+    let done = sqlx::query("DELETE FROM documents WHERE import_id = $1 AND status = 'failed' AND file_path IS NULL")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(Json(json!({ "deleted": done.rows_affected() })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testdb::TestDb;
+    use axum::http::{Request, StatusCode};
+    use tower::ServiceExt;
+
+    struct Api {
+        db: TestDb,
+        state: AppState,
+    }
+
+    impl Api {
+        async fn new() -> Api {
+            let db = TestDb::new().await;
+            let data_dir = std::env::temp_dir().join(format!("margin-test-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(data_dir.join("files")).unwrap();
+            let state = AppState { db: db.pool.clone(), http: reqwest::Client::new(), data_dir, token: None, jobs: Default::default() };
+            Api { db, state }
+        }
+
+        async fn call(&self, method: &str, path: &str, body: Value) -> (StatusCode, Value) {
+            let req = Request::builder().method(method).uri(path).header("content-type", "application/json");
+            let req = req.body(Body::from(body.to_string())).unwrap();
+            let res = router().with_state(self.state.clone()).oneshot(req).await.unwrap();
+            let status = res.status();
+            let bytes = axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
+            (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+        }
+
+        async fn ok(&self, method: &str, path: &str, body: Value) -> Value {
+            let (status, v) = self.call(method, path, body).await;
+            assert_eq!(status, StatusCode::OK, "{method} {path}: {v}");
+            v
+        }
+
+        async fn doc(&self, id: &str, title: &str, body: &str) {
+            sqlx::query("INSERT INTO documents (id, title, saved_at, updated_at) VALUES ($1, $2, now(), now())")
+                .bind(id)
+                .bind(title)
+                .execute(&self.db.pool)
+                .await
+                .unwrap();
+            db::index_doc(&mut *self.db.pool.acquire().await.unwrap(), id, title, None, body).await.unwrap();
+        }
+
+        async fn search(&self, q: &str) -> String {
+            let q: String = url::form_urlencoded::byte_serialize(q.as_bytes()).collect();
+            let docs = self.ok("GET", &format!("/api/documents?q={q}"), json!(null)).await;
+            let mut ids: Vec<&str> = docs.as_array().unwrap().iter().map(|d| d["id"].as_str().unwrap()).collect();
+            ids.sort();
+            ids.join("")
+        }
+    }
+
+    impl Drop for Api {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.state.data_dir);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_same_link_saved_many_times_at_once_is_one_document() {
+        let api = Api::new().await;
+        let body = || json!({ "url": "https://x.example.com/a", "tags": ["One", " one ", "two"] });
+        let calls = futures_all((0..8).map(|_| api.ok("POST", "/api/documents", body()))).await;
+        assert!(calls.iter().all(|d| d["id"] == calls[0]["id"] && d["tags"] == json!(["one", "two"])));
+        assert_eq!(api.db.count("SELECT count(*) FROM documents").await, 1);
+        assert_eq!(api.db.count("SELECT count(*) FROM jobs").await, 1);
+    }
+
+    /// Runs futures at the same time, without a new dependency.
+    async fn futures_all<F: std::future::Future>(futures: impl Iterator<Item = F>) -> Vec<F::Output> {
+        let mut futures: Vec<_> = futures.map(|f| (Box::pin(f), None)).collect();
+        std::future::poll_fn(|cx| {
+            let mut wait = false;
+            for (f, out) in futures.iter_mut().filter(|(_, out)| out.is_none()) {
+                match f.as_mut().poll(cx) {
+                    std::task::Poll::Ready(v) => *out = Some(v),
+                    std::task::Poll::Pending => wait = true,
+                }
+            }
+            if wait { std::task::Poll::Pending } else { std::task::Poll::Ready(()) }
+        })
+        .await;
+        futures.into_iter().map(|(_, out)| out.unwrap()).collect()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn changes_to_one_document_at_once_do_not_mix() {
+        let api = Api::new().await;
+        api.doc("a", "A", "").await;
+        futures_all((0..12).map(|i| {
+            let body = if i % 3 == 0 { json!({ "note": format!("n{i}") }) } else { json!({ "tags": [format!("t{i}"), format!("u{i}")] }) };
+            api.ok("PATCH", "/api/documents/a", body)
+        }))
+        .await;
+        let doc = api.ok("GET", "/api/documents/a", json!(null)).await;
+        // The tags are those of one request, not a mix of several, and the note is still there.
+        let tags = doc["tags"].as_array().unwrap();
+        assert_eq!(tags.len(), 2);
+        assert_eq!(tags[0].as_str().unwrap()[1..], tags[1].as_str().unwrap()[1..]);
+        assert!(doc["note"].is_string());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_failed_document_that_is_retried_twice_at_once_gets_one_job() {
+        let api = Api::new().await;
+        api.doc("a", "A", "").await;
+        api.db.run("UPDATE documents SET status = 'failed', error = 'x', url = 'https://x.example.com'").await;
+        let answers = futures_all((0..4).map(|_| api.call("POST", "/api/documents/a/retry", json!(null)))).await;
+        assert_eq!(answers.iter().filter(|(s, _)| *s == StatusCode::OK).count(), 1);
+        assert_eq!(api.db.count("SELECT count(*) FROM jobs").await, 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn bulk_changes_at_once_do_not_block_each_other() {
+        let api = Api::new().await;
+        api.db.run("INSERT INTO documents (id, title, location, saved_at, updated_at)
+            SELECT i::text, 'T', CASE WHEN i % 2 = 0 THEN 'later' ELSE 'shortlist' END, now(), now() FROM generate_series(1, 400) i").await;
+        for _ in 0..5 {
+            futures_all((0..12).map(|i| {
+                let one = format!("/api/documents/{}", i + 1);
+                let api = &api;
+                async move {
+                    match i % 4 {
+                        0 => api.ok("POST", "/api/documents/bulk-move", json!({ "from": "later", "to": "shortlist" })).await,
+                        1 => api.ok("POST", "/api/documents/bulk-move", json!({ "from": "shortlist", "to": "later" })).await,
+                        2 => api.ok("PATCH", &one, json!({ "location": "feed", "tags": ["a"] })).await,
+                        _ => api.ok("POST", "/api/feed/mark-seen", json!({})).await,
+                    }
+                }
+            }))
+            .await;
+        }
+    }
+
+    #[tokio::test]
+    async fn search() {
+        let api = Api::new().await;
+        api.doc("a", "Über die Brücke", "It's a read-later app at docs.example.com/guide/start, version 2.5").await;
+        api.doc("b", "Later", "you read this. a later page; the example of a com").await;
+        api.doc("c", "https://www.example.org/2026/rust_async", "").await;
+        for (q, want) in [
+            ("read", "ab"),
+            ("READ later", "ab"),
+            // Words that are typed as one stand next to each other in the text.
+            ("read-later", "a"),
+            ("example.com", "a"),
+            ("it's", "a"),
+            ("2.5", "a"),
+            // The last word can be the start of a word. The others cannot.
+            ("brid", ""),
+            ("bru", "a"),
+            ("exam", "abc"),
+            ("exam read", ""),
+            // Accents and case do not matter.
+            ("uber brucke", "a"),
+            ("ÜBER", "a"),
+            ("rust", "c"),
+            ("guide", "a"),
+            // Text with no words does not limit the list, as before.
+            ("&", "abc"),
+            ("' : !", "abc"),
+            // Anything else is only words.
+            ("read & later", "ab"),
+            ("read | nothing", ""),
+            ("read:*", "ab"),
+            ("'read' <-> \"later", "ab"),
+            ("\\ read \\' (", "ab"),
+            ("!read", "ab"),
+            ("read\0", "ab"),
+            ("日本", ""),
+        ] {
+            assert_eq!(api.search(q).await, want, "{q}");
+        }
+        // A new title replaces the old one in the index, and the text stays.
+        api.ok("PATCH", "/api/documents/a", json!({ "title": "Tunnel", "author": "Zoë" })).await;
+        assert_eq!(api.search("brucke").await, "");
+        assert_eq!(api.search("tunnel zoe guide").await, "a");
+    }
+
+    #[tokio::test]
+    async fn a_very_large_text_can_be_stored_and_searched() {
+        let api = Api::new().await;
+        // More different words than a search vector can hold.
+        let mut body = String::from("firstword ");
+        let mut n = 0u64;
+        while body.len() < jobs::MAX_PDF_TEXT - 100 {
+            n += 1;
+            body.push_str(&format!("w{:x} ", n.wrapping_mul(0x9E37_79B9_7F4A_7C15)));
+        }
+        body.push_str("firstword-again");
+        api.doc("a", "Numbers", &body).await;
+        assert_eq!(api.search("firstword").await, "a");
+        assert_eq!(api.search("numbers").await, "a");
+        // Many words, but not many different ones: all are found, and so is a phrase at the end.
+        api.doc("b", "Long", &format!("{} the very-end", "some words again and again ".repeat(100_000))).await;
+        assert_eq!(api.search("very-end").await, "b");
+        assert_eq!(api.search("end").await, "b");
+        // One "word" of 5 MB.
+        api.doc("c", "Blob", &"x".repeat(jobs::MAX_PDF_TEXT)).await;
+        assert_eq!(api.search("blob").await, "c");
+    }
+
+    #[tokio::test]
+    async fn times_keep_their_form() {
+        let api = Api::new().await;
+        api.db.run("INSERT INTO documents (id, title, published_at, published_time, saved_at, updated_at) VALUES
+            ('a', 'A', '2026-11-27T00:00:00+00:00', '2026-11-27T00:00:00Z', '2026-11-27T00:00:00Z', '2026-12-21T13:17:57.3Z')").await;
+        let doc = &api.ok("GET", "/api/documents", json!(null)).await[0];
+        assert_eq!(doc["saved_at"], "2026-11-27T00:00:00+00:00");
+        assert_eq!(doc["published_at"], "2026-11-27T00:00:00+00:00");
+        assert_eq!(doc["updated_at"], "2026-12-21T13:17:57.300Z");
+        assert_eq!(doc["last_opened_at"], Value::Null);
+        let doc = api.ok("PATCH", "/api/documents/a", json!({ "bump": true })).await;
+        assert!(doc["saved_at"].as_str().unwrap().ends_with('Z'));
+    }
+
+    #[tokio::test]
+    async fn trash() {
+        let api = Api::new().await;
+        for id in ["a", "b", "c"] {
+            api.doc(id, id, "text").await;
+        }
+        let file = api.state.data_dir.join("files/a.pdf");
+        std::fs::write(&file, "x").unwrap();
+        api.db.run("UPDATE documents SET file_path = 'files/a.pdf' WHERE id = 'a'").await;
+        api.ok("POST", "/api/documents/a/highlights", json!({ "text": "t\0", "start_offset": 0, "end_offset": 1 })).await;
+        api.ok("DELETE", "/api/documents/a", json!(null)).await;
+        api.ok("DELETE", "/api/documents/b", json!(null)).await;
+        api.ok("POST", "/api/documents/b/restore", json!(null)).await;
+        assert_eq!(api.ok("GET", "/api/counts", json!(null)).await["trash"], 1);
+        assert_eq!(api.ok("POST", "/api/trash/empty", json!(null)).await["deleted"], 1);
+        assert!(!file.exists());
+        assert_eq!(api.search("text").await, "bc");
+        assert_eq!(api.db.count("SELECT count(*) FROM highlights").await, 0);
+        api.ok("DELETE", "/api/documents/c?permanent=true", json!(null)).await;
+        assert_eq!(api.db.count("SELECT count(*) FROM document_search").await, 1);
+        for (method, path) in [("GET", "/api/documents/x"), ("PATCH", "/api/documents/x"), ("DELETE", "/api/documents/x?permanent=true"), ("POST", "/api/documents/x/restore")] {
+            assert_eq!(api.call(method, path, json!({})).await.0, StatusCode::NOT_FOUND, "{method} {path}");
+        }
+        let highlight = json!({ "text": "t", "start_offset": 0, "end_offset": 1 });
+        assert_eq!(api.call("POST", "/api/documents/x/highlights", highlight).await.0, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn views_and_settings() {
+        let api = Api::new().await;
+        db::prepare(&api.db.pool).await.unwrap();
+        // A second start does not add the built-in views again.
+        db::prepare(&api.db.pool).await.unwrap();
+        api.doc("a", "Rust", "").await;
+        let made = api.ok("POST", "/api/views", json!({ "name": "R", "query": "rust", "show_count": true, "icon": "" })).await;
+        let views = made["views"].as_array().unwrap();
+        assert_eq!(views.len(), 5);
+        assert_eq!((&views[4]["name"], &views[4]["count"], &views[4]["icon"]), (&json!("R"), &json!(1), &Value::Null));
+        let path = format!("/api/views/{}", made["id"].as_str().unwrap());
+        // A change that is not valid changes nothing.
+        let (status, _) = api.call("PATCH", &path, json!({ "name": "S", "split": "nowhere" })).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(api.ok("PATCH", &path, json!({ "pinned": false })).await[4]["name"], "R");
+        assert_eq!(api.ok("GET", "/api/settings", json!(null)).await, json!({}));
+        let settings = json!({ "font": "serif", "lineHeight": 1.7, "nested": { "a": [1, null] } });
+        api.ok("PUT", "/api/settings", settings.clone()).await;
+        assert_eq!(api.ok("GET", "/api/settings", json!(null)).await, settings);
+        assert_eq!(api.call("PUT", "/api/settings", json!({ "a": "\0" })).await.0, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn a_link_longer_than_an_index_allows() {
+        let api = Api::new().await;
+        // Not a text that repeats, which PostgreSQL would compress.
+        let long: String = (0..400).map(|_| uuid::Uuid::new_v4().simple().to_string()).collect();
+        let url = format!("https://x.example.com/{long}");
+        let a = api.ok("POST", "/api/documents", json!({ "url": url })).await;
+        let b = api.ok("POST", "/api/documents", json!({ "url": url, "tags": [long] })).await;
+        assert_eq!(a["id"], b["id"]);
+        api.ok("PATCH", &format!("/api/documents/{}", a["id"].as_str().unwrap()), json!({ "tags": [long] })).await;
+    }
 }

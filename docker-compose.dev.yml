@@ -1,0 +1,26 @@
+# PostgreSQL for development and for the server tests. The server itself runs on your machine:
+#   docker compose -f docker-compose.dev.yml up -d --wait
+#   cargo run -p margin-server
+name: margin-dev
+
+services:
+  postgres:
+    # Keep the Debian release (trixie) fixed: a new one can change the sort order of text and break indexes.
+    image: postgres:18-trixie
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: margin
+      POSTGRES_PASSWORD: margin
+      POSTGRES_DB: margin
+    ports:
+      - "127.0.0.1:54329:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", 'pg_isready -h 127.0.0.1 -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"']
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+volumes:
+  postgres_data:

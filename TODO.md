@@ -14,8 +14,7 @@ Decide and do these before more features. Each one gets more expensive as the co
 
 BookOrbit is the model for how the project is packaged and run, as well as for the look. When a question comes up about deployment, setup, accounts or settings, check how BookOrbit does it first (`github.com/bookorbit/bookorbit`).
 
-- [ ] **Move to PostgreSQL.** Decided: Postgres replaces SQLite on the server. Rewrite the queries, the search (FTS5 to Postgres full-text search), the filter compiler and the job queue claim. Use a connection pool and numbered migrations from the start. Write a one-time converter for an existing SQLite library. Server tests need a Postgres instance.
-- [ ] **Docker image and compose file, as BookOrbit does it.** One app image (server plus web UI) and a Postgres container. `docker-compose.yml` plus `.env`, bind mounts under `./data`, `APP_URL`, `PUID`/`PGID`, secrets from files (`*_FILE`), `DATABASE_URL` for a user's own Postgres, a read-only root file system and dropped capabilities. The public server runs the same image. Then a self-hosting guide: backups and a reverse proxy.
+- [ ] **The rest of the Docker setup.** Secrets from files (`*_FILE`) and `APP_URL`, as BookOrbit has them, when something needs them. A published image for amd64 and arm64, so that nobody has to build it. A guide for a reverse proxy, and restoring a backup.
 - [ ] **Where the public server runs.** Open. A container host with managed Postgres (Fly.io, Railway, a VM). Vercel can host the static web UI and a sign-up site, not the server.
 - [ ] **Users and accounts.** Each server has many users, self-hosted too: the owner invites friends and family. Needs a user on each row and in each query, a bootstrap token for the first admin account, invites, sign-in, sessions or tokens per device, password reset, roles (admin and member), open registration as a setting (off at home, on for the public server), per-user limits and quotas, and account delete and export. Later: magic links and OIDC.
 - [ ] **Offline sync.** Each client keeps a local copy and does not ask the server for each read. Needs a local store on the device, change tracking on the server, a rule for conflicts, and a queue of local changes for when the connection returns.
@@ -103,12 +102,16 @@ No agent can see the app window, so a person must check these.
 - [ ] "Retry failed" on an import runs at low priority, so it can wait a long time behind a backlog.
 - [ ] Import format details not confirmed against real exports: the newer Instapaper `Tags` column, the Readwise Reader CSV headers, the Raindrop menu path in the help text.
 - [ ] No request log. Add a trace layer for debugging.
+- [ ] Only one server can use a database. A second one could take jobs safely, but at its start it also queues the running jobs of the first again (`jobs::reset_running`).
+- [ ] Search results are in the order of the list, not by relevance.
+- [ ] In documents of more than 16,000 words, a search for joined words such as `read-later` finds the words anywhere in the text.
 - [ ] The server warns when `MARGIN_TOKEN` is not set, but it still accepts all requests on a public bind address. Consider refusing to start.
 - [ ] `/api/highlights` returns at most 500 highlights and has no paging.
 - [ ] Document lists return at most 1,000 rows and the UI asks for 200, with no paging or infinite scroll.
 
 ### UI
 
+- [ ] The web app that a server serves suggests `http://127.0.0.1:7878` as the server address. It should suggest the address it was opened from.
 - [ ] Svelte compiler warnings: `class:` and `{@const}` are deprecated. About 40 warnings. Migrate in one pass.
 - [ ] The reading progress of a PDF is not exactly stable across zoom levels.
 - [ ] A PDF selection that crosses a page which is not rendered skips that page.

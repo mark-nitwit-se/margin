@@ -1,9 +1,9 @@
 //! RSS and Atom subscriptions. New entries become documents in the Feed.
 
-use crate::{db, parser, AppState};
+use crate::{db, import, parser, AppState};
 use anyhow::{anyhow, Context, Result};
 use feed_rs::model::Feed;
-use rusqlite::params;
+use std::collections::HashSet;
 
 /// Fetches a feed. If the URL is an HTML page, tries the feed link that the page declares.
 pub async fn fetch_feed(http: &reqwest::Client, url: &str) -> Result<(String, Feed)> {
@@ -39,102 +39,149 @@ pub fn feed_site_url(feed: &Feed) -> Option<String> {
         .map(|l| l.href.clone())
 }
 
+struct Entry {
+    key: String,
+    title: String,
+    author: Option<String>,
+    excerpt: String,
+    image: Option<String>,
+    html: String,
+    text: String,
+    published: Option<String>,
+}
+
+fn entry_key(entry: &feed_rs::model::Entry) -> String {
+    let link = entry
+        .links
+        .iter()
+        .find(|l| l.rel.as_deref().unwrap_or("alternate") == "alternate")
+        .or(entry.links.first())
+        .map(|l| l.href.clone());
+    db::clean(link.unwrap_or_else(|| entry.id.clone()))
+}
+
+fn read_entry(key: String, entry: &feed_rs::model::Entry) -> Entry {
+    let raw = entry
+        .content
+        .as_ref()
+        .and_then(|c| c.body.clone())
+        .or_else(|| entry.summary.as_ref().map(|s| s.content.clone()))
+        .unwrap_or_default();
+    let html = db::clean(parser::sanitize(&raw));
+    let text = db::clean(parser::html_to_text(&html));
+    let title = entry
+        .title
+        .as_ref()
+        .map(|t| parser::html_to_text(&t.content))
+        .filter(|t| !t.is_empty())
+        .unwrap_or_else(|| parser::excerpt_of(&text, 80));
+    let image = entry
+        .media
+        .iter()
+        .flat_map(|m| m.thumbnails.iter().map(|t| t.image.uri.clone()))
+        .next()
+        .or_else(|| parser::first_image(&html))
+        .filter(|u| u.starts_with("http"));
+    Entry {
+        key,
+        title: db::clean(title),
+        author: entry.authors.first().map(|a| db::clean(a.name.clone())).filter(|a| !a.is_empty()),
+        excerpt: parser::excerpt_of(&text, 280),
+        image: image.map(db::clean),
+        html,
+        text,
+        published: entry.published.or(entry.updated).map(|d| d.to_rfc3339()),
+    }
+}
+
 /// Stores the entries of a feed that are not in the database yet. Returns the number added.
-pub fn store_entries(state: &AppState, feed_id: &str, feed_name: &str, feed: &Feed, limit: usize) -> Result<usize> {
-    let conn = state.db.lock().unwrap();
+pub async fn store_entries(state: &AppState, feed_id: &str, feed_name: &str, feed: &Feed, limit: usize) -> Result<usize> {
+    const KNOWN: &str = "SELECT url FROM documents WHERE feed_id = $1 AND url = ANY($2)";
+    let keys: Vec<String> = feed.entries.iter().take(limit).map(entry_key).collect();
+    let known: Vec<String> = sqlx::query_scalar(KNOWN).bind(feed_id).bind(&keys).fetch_all(&state.db).await?;
+    // An entry can be in the feed twice.
+    let mut seen: HashSet<String> = known.into_iter().collect();
+    let new: Vec<Entry> = feed
+        .entries
+        .iter()
+        .zip(keys)
+        .filter(|(_, key)| seen.insert(key.clone()))
+        .map(|(entry, key)| read_entry(key, entry))
+        .collect();
+
+    let mut tx = state.db.begin().await?;
+    // The lock on the feed keeps a second refresh of the same feed from adding the same entries.
+    let feed_row = sqlx::query("SELECT 1 FROM feeds WHERE id = $1 FOR NO KEY UPDATE").bind(feed_id).fetch_optional(&mut *tx).await?;
+    if feed_row.is_none() {
+        return Ok(0);
+    }
+    let keys: Vec<&str> = new.iter().map(|e| e.key.as_str()).collect();
+    let known: Vec<String> = sqlx::query_scalar(KNOWN).bind(feed_id).bind(&keys).fetch_all(&mut *tx).await?;
     let mut added = 0;
-    for entry in feed.entries.iter().take(limit) {
-        let link = entry
-            .links
-            .iter()
-            .find(|l| l.rel.as_deref().unwrap_or("alternate") == "alternate")
-            .or(entry.links.first())
-            .map(|l| l.href.clone());
-        let key = link.clone().unwrap_or_else(|| entry.id.clone());
-        let exists: bool = conn
-            .query_row("SELECT 1 FROM documents WHERE feed_id = ?1 AND url = ?2", params![feed_id, key], |_| Ok(true))
-            .unwrap_or(false);
-        if exists {
-            continue;
-        }
-        let raw = entry
-            .content
-            .as_ref()
-            .and_then(|c| c.body.clone())
-            .or_else(|| entry.summary.as_ref().map(|s| s.content.clone()))
-            .unwrap_or_default();
-        let html = parser::sanitize(&raw);
-        let text = parser::html_to_text(&html);
-        let title = entry
-            .title
-            .as_ref()
-            .map(|t| parser::html_to_text(&t.content))
-            .filter(|t| !t.is_empty())
-            .unwrap_or_else(|| parser::excerpt_of(&text, 80));
-        let author = entry.authors.first().map(|a| a.name.clone()).filter(|a| !a.is_empty());
-        let image = entry
-            .media
-            .iter()
-            .flat_map(|m| m.thumbnails.iter().map(|t| t.image.uri.clone()))
-            .next()
-            .or_else(|| parser::first_image(&html))
-            .filter(|u| u.starts_with("http"));
-        let published = entry.published.or(entry.updated).map(|d| d.to_rfc3339());
+    for e in new.iter().filter(|e| !known.contains(&e.key)) {
         let id = uuid::Uuid::new_v4().to_string();
         let now = db::now();
-        let saved_at = published.clone().unwrap_or_else(|| now.clone());
-        conn.execute(
+        let published_time = e.published.as_deref().and_then(import::parse_date);
+        sqlx::query(
             "INSERT INTO documents (id, url, title, author, site_name, excerpt, image_url, content_html, word_count,
-                category, location, feed_id, published_at, saved_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'rss', 'feed', ?10, ?11, ?12, ?13)",
-            params![
-                id,
-                key,
-                title,
-                author,
-                feed_name,
-                parser::excerpt_of(&text, 280),
-                image,
-                html,
-                text.split_whitespace().count() as i64,
-                feed_id,
-                published,
-                saved_at,
-                now
-            ],
-        )?;
-        db::index_doc(&conn, &id, &title, author.as_deref(), &text)?;
+                category, location, feed_id, published_at, published_time, saved_at, updated_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'rss', 'feed', $10, $11, $12, $13, $14)",
+        )
+        .bind(&id)
+        .bind(&e.key)
+        .bind(&e.title)
+        .bind(&e.author)
+        .bind(feed_name)
+        .bind(&e.excerpt)
+        .bind(&e.image)
+        .bind(&e.html)
+        .bind(e.text.split_whitespace().count() as i64)
+        .bind(feed_id)
+        .bind(&e.published)
+        .bind(published_time)
+        .bind(published_time.unwrap_or(now))
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
+        db::index_doc(&mut tx, &id, &e.title, e.author.as_deref(), &e.text).await?;
         added += 1;
     }
-    conn.execute("UPDATE feeds SET last_fetched_at = ?1, last_error = NULL WHERE id = ?2", params![db::now(), feed_id])?;
+    sqlx::query("UPDATE feeds SET last_fetched_at = $1, last_error = NULL WHERE id = $2").bind(db::now()).bind(feed_id).execute(&mut *tx).await?;
+    tx.commit().await?;
     Ok(added)
 }
 
+/// Keeps the reason why a feed could not be fetched, for the user.
+pub async fn set_error(state: &AppState, feed_id: &str, e: &anyhow::Error) {
+    let res = sqlx::query("UPDATE feeds SET last_error = $1 WHERE id = $2").bind(db::clean(format!("{e:#}"))).bind(feed_id).execute(&state.db).await;
+    if let Err(e) = res {
+        tracing::error!("could not store the error of feed {feed_id}: {e}");
+    }
+}
+
 pub async fn refresh_all(state: &AppState) -> usize {
-    let feeds: Vec<(String, String, String)> = {
-        let conn = state.db.lock().unwrap();
-        // A feed that waits for its first fetch in the job queue is left to that job.
-        let mut stmt = conn
-            .prepare(
-                "SELECT id, url, title FROM feeds f
-                 WHERE NOT EXISTS (SELECT 1 FROM jobs j WHERE j.feed_id = f.id AND j.status IN ('queued', 'running'))",
-            )
-            .unwrap();
-        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
-        rows.filter_map(|r| r.ok()).collect()
-    };
+    // A feed that waits for its first fetch in the job queue is left to that job.
+    let feeds: sqlx::Result<Vec<(String, String, String)>> = sqlx::query_as(
+        "SELECT id, url, title FROM feeds f
+         WHERE NOT EXISTS (SELECT 1 FROM jobs j WHERE j.feed_id = f.id AND j.status IN ('queued', 'running')) ORDER BY created_at, id",
+    )
+    .fetch_all(&state.db)
+    .await;
+    let feeds = feeds.unwrap_or_else(|e| {
+        tracing::error!("could not read the feeds: {e}");
+        vec![]
+    });
     let mut total = 0;
     for (id, url, title) in feeds {
         let result = match fetch_feed(&state.http, &url).await {
-            Ok((_, feed)) => store_entries(state, &id, &title, &feed, 50),
+            Ok((_, feed)) => store_entries(state, &id, &title, &feed, 50).await,
             Err(e) => Err(e),
         };
         match result {
             Ok(n) => total += n,
             Err(e) => {
                 tracing::warn!("feed {url} failed: {e:#}");
-                let conn = state.db.lock().unwrap();
-                let _ = conn.execute("UPDATE feeds SET last_error = ?1 WHERE id = ?2", params![format!("{e:#}"), id]);
+                set_error(state, &id, &e).await;
             }
         }
     }

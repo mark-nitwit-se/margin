@@ -1,0 +1,73 @@
+# Runs Margin on your own server: the app and a PostgreSQL database.
+#   cp .env.example .env     # then fill in the two empty values
+#   docker compose up -d
+name: margin
+
+services:
+  app:
+    # Until there is a published image, Compose builds it from this folder.
+    image: ${APP_IMAGE:-margin:local}
+    build: .
+    restart: unless-stopped
+    init: true
+    env_file:
+      - .env
+    ports:
+      - "${APP_PORT:-3030}:7878"
+    environment:
+      MARGIN_TOKEN: ${MARGIN_TOKEN:?required, set it in .env}
+      DATABASE_URL: ${DATABASE_URL:-}
+      POSTGRES_HOST: ${POSTGRES_HOST:-postgres}
+      POSTGRES_PORT: ${POSTGRES_PORT:-5432}
+      POSTGRES_USER: ${POSTGRES_USER:?required, set it in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?required, set it in .env}
+      POSTGRES_DB: ${POSTGRES_DB:?required, set it in .env}
+      PUID: ${PUID:-1000}
+      PGID: ${PGID:-1000}
+      # Fixed inside the container, whatever .env says.
+      MARGIN_BIND: 0.0.0.0:7878
+      MARGIN_DATA_DIR: /data
+      MARGIN_WEB_DIR: /app/web
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      - ./margin-data/app:/data
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    # The entry point gives the data folder to PUID:PGID and then becomes that user, which has none of these.
+    # KILL lets the init process, which stays root, pass the signal to stop on to the server.
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - KILL
+      - SETGID
+      - SETUID
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 30s
+
+  postgres:
+    # Keep the Debian release (trixie) fixed: a new one can change the sort order of text and break indexes.
+    image: postgres:18-trixie
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?required, set it in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?required, set it in .env}
+      POSTGRES_DB: ${POSTGRES_DB:?required, set it in .env}
+    volumes:
+      - ./margin-data/postgres:/var/lib/postgresql
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 30s
+    healthcheck:
+      # Over TCP: while the database is made for the first time, it answers on its socket only.
+      test: ["CMD-SHELL", 'pg_isready -h 127.0.0.1 -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"']
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+      start_interval: 1s
