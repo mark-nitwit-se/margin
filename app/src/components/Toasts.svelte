@@ -7,7 +7,7 @@
     <div class="toast" class:error={t.kind === 'error'}>
       <span>{t.text}</span>
       {#if t.undo}
-        <button onclick={t.undo}>Undo <kbd>Z</kbd></button>
+        <button onclick={t.undo}>Undo {#if app.keyOf('everywhere.undo')}<kbd>{app.keyOf('everywhere.undo')}</kbd>{/if}</button>
       {/if}
     </div>
   {/each}

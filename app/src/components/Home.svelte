@@ -283,7 +283,7 @@
                     <span class="m">{doc.site_name ?? ''}</span>
                   </button>
                 {:else}
-                  <div class="none tall">Press <kbd>A</kbd> to save your first link.</div>
+                  <div class="none tall">{#if app.keyOf('everywhere.add')}Press <kbd>{app.keyOf('everywhere.add')}</kbd> to save your first link.{:else}Save your first link with “Add link”.{/if}</div>
                 {/each}
               </div>
             {:else if section.key === 'feed'}

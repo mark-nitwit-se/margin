@@ -79,8 +79,8 @@
   </button>
 
   <div class="quick">
-    <button class="btn primary" onclick={() => (app.addOpen = true)} title="Add a link (A)"><Plus size={14} /> Add link</button>
-    <button class="icon-btn" onclick={onupload} title="Upload a PDF (U)"><Upload size={15} /></button>
+    <button class="btn primary" onclick={() => (app.addOpen = true)} title={app.withKey('Add a link', 'everywhere.add')}><Plus size={14} /> Add link</button>
+    <button class="icon-btn" onclick={onupload} title={app.withKey('Upload a PDF', 'everywhere.upload')}><Upload size={15} /></button>
   </div>
 
   <nav>
@@ -147,7 +147,7 @@
     <button class="who" title={`Signed in as ${app.user?.name} (${app.user?.email})`} aria-label="Your account" onclick={() => app.navigate({ kind: 'settings', tab: 'account' })}>
       {Array.from(app.user?.name ?? '')[0]?.toUpperCase()}
     </button>
-    <button class="icon-btn" title="Keyboard shortcuts (?)" onclick={() => (app.helpOpen = true)}>?</button>
+    <button class="icon-btn" title={app.withKey('Keyboard shortcuts', 'everywhere.help')} onclick={() => (app.helpOpen = true)}>?</button>
   </div>
 </aside>
 

@@ -155,4 +155,4 @@ The extension in `extension/` saves the page in the current tab as the browser s
 - Highlights by selection or by keyboard, notes, colours, a Notebook with Markdown export
 - Document tags, document notes, favourites, full text search, Trash, undo
 - Filtered views: saved queries such as `tag:favorite AND words__lt:1500`, pinned to the sidebar or to Home. The app has a query reference on the Views screen.
-- Command palette and single-key shortcuts (press `?` in the app)
+- Command palette and single-key shortcuts (press `?` in the app), which can be changed in Settings

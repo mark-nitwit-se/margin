@@ -165,6 +165,9 @@ export interface HomeLayout {
   hidden: string[];
 }
 
+/** The keys that differ from the defaults in `shortcuts.ts`, by the id of the action. Null means that the action has no key. */
+export type Shortcuts = Record<string, string | null>;
+
 export interface Settings {
   libraryMode: LibraryMode;
   font: 'serif' | 'sans' | 'mono';
@@ -176,6 +179,7 @@ export interface Settings {
   /** The names of the feed folders that are open in the sidebar. */
   openFolders: string[];
   home: HomeLayout;
+  shortcuts: Shortcuts;
 }
 
 export type Role = 'admin' | 'member';
@@ -247,7 +251,7 @@ export interface NewLink {
   expires_at: string;
 }
 
-export type SettingsTab = 'general' | 'account' | 'people';
+export type SettingsTab = 'general' | 'keyboard' | 'account' | 'people';
 
 export type View =
   | { kind: 'home' }

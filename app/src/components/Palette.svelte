@@ -21,9 +21,9 @@
 
   const current = app.current;
   const commands: Command[] = [
-    { label: 'Add a link', keys: 'A', run: () => (app.addOpen = true) },
-    { label: 'Upload a PDF', keys: 'U', run: onupload },
-    ...(app.canEditMetadata(current) ? [{ label: 'Edit metadata', keys: '⇧M', run: () => app.editMetadata(current) }] : []),
+    { label: 'Add a link', keys: app.keyOf('everywhere.add'), run: () => (app.addOpen = true) },
+    { label: 'Upload a PDF', keys: app.keyOf('everywhere.upload'), run: onupload },
+    ...(app.canEditMetadata(current) ? [{ label: 'Edit metadata', keys: app.keyOf(app.openDocId ? 'reading.metadata' : 'lists.metadata'), run: () => app.editMetadata(current) }] : []),
     { label: 'Go to Home', run: () => app.navigate({ kind: 'home' }) },
     { label: 'Edit Home', run: () => app.editHome() },
     ...app.locations.map((l) => ({ label: `Go to ${LOCATION_LABEL[l]}`, run: () => app.navigate({ kind: 'library', location: l }) })),
@@ -37,8 +37,9 @@
     { label: `Your account (${app.user?.name})`, run: () => app.navigate({ kind: 'settings', tab: 'account' }) },
     ...(app.isAdmin ? [{ label: 'Manage people', run: () => app.navigate({ kind: 'settings', tab: 'people' }) }] : []),
     { label: 'Sign out', run: () => app.signOut() },
-    { label: 'Undo', keys: 'Z', run: () => app.undo() },
-    { label: 'Show keyboard shortcuts', keys: '?', run: () => (app.helpOpen = true) },
+    { label: 'Undo', keys: app.keyOf('everywhere.undo'), run: () => app.undo() },
+    { label: 'Show keyboard shortcuts', keys: app.keyOf('everywhere.help'), run: () => (app.helpOpen = true) },
+    { label: 'Change keyboard shortcuts', run: () => app.navigate({ kind: 'settings', tab: 'keyboard' }) },
     ...(Object.keys(MODES) as LibraryMode[]).map((m) => ({ label: `Library mode: ${MODES[m].label} (${MODES[m].blurb})`, run: () => app.setLibraryMode(m) })),
     ...app.views.map((v) => ({ label: `View: ${v.name}`, run: () => app.navigate({ kind: 'view', id: v.id }) })),
     { label: 'Manage filtered views', run: () => app.navigate({ kind: 'views' }) },

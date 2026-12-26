@@ -1,20 +1,23 @@
 <script lang="ts">
+  import { ACTIONS, keySigns, SCOPES, scopeOf, type Scope } from '../lib/shortcuts';
   import { app } from '../lib/state.svelte';
 
-  const groups: { title: string; keys: [string, string][] }[] = [
-    {
-      title: 'Everywhere',
-      keys: [['⌘K', 'Command palette'], ['A', 'Add a link'], ['U', 'Upload a PDF'], ['/', 'Search'], ['Z', 'Undo'], ['?', 'This list'], ['Esc', 'End Edit Home (start it on Home or with ⌘K)']],
-    },
-    {
-      title: 'Lists',
-      keys: [['↓ / J', 'Next document'], ['↑ / K', 'Previous document'], ['↵ / O', 'Open'], ['E', 'Archive'], ['L', 'Later'], ['S', 'Shortlist'], ['⇧E', 'Inbox'], ['F', 'Favorite'], ['B', 'Bump to top'], ['M', 'Toggle seen'], ['⇧M', 'Edit metadata'], ['R', 'Retry a document that failed'], ['#', 'Delete']],
-    },
-    {
-      title: 'Reading',
-      keys: [['↓ / ↑', 'Move the paragraph focus'], ['H', 'Highlight the paragraph or selection'], ['N', 'Note on the highlight'], ['⇧N', 'Document note'], ['T', 'Tags'], ['⇧M', 'Edit metadata'], ['⇧H', 'Auto highlighting on or off'], ['⌥ drag', 'Select without a highlight'], ['O', 'Open the original'], [']', 'Toggle the right panel'], ['E / L / S', 'Move the document'], ['R', 'Retry a document that failed'], ['Esc', 'Back to the list']],
-    },
+  /** What is not a single key of an action. */
+  const others: Record<Scope, [string, string][]> = {
+    everywhere: [['⌘K', 'Command palette'], ['Esc', 'End Edit Home (start it on Home or with ⌘K)']],
+    lists: [],
+    reading: [['⌥ drag', 'Select without a highlight']],
+  };
+
+  const keysIn = (scope: Scope): [string, string][] => [
+    ...ACTIONS.filter((a) => scopeOf(a) === scope).map((a): [string, string] => [keySigns(app.keys, a).join(' / '), a.label]),
+    ...others[scope],
   ];
+
+  function openSettings() {
+    app.helpOpen = false;
+    app.navigate({ kind: 'settings', tab: 'keyboard' });
+  }
 </script>
 
 <svelte:window onkeydown={(e) => e.key === 'Escape' && (app.helpOpen = false)} />
@@ -24,15 +27,16 @@
   <div class="dialog">
     <h2>Keyboard shortcuts</h2>
     <div class="cols">
-      {#each groups as g}
+      {#each SCOPES as scope (scope.id)}
         <div>
-          <div class="eyebrow">{g.title}</div>
-          {#each g.keys as [k, label]}
-            <div class="row"><span>{label}</span><kbd>{k}</kbd></div>
+          <div class="eyebrow">{scope.name}</div>
+          {#each keysIn(scope.id) as [keys, label] (label)}
+            <div class="row"><span>{label}</span>{#if keys}<kbd>{keys}</kbd>{:else}<span class="none">No key</span>{/if}</div>
           {/each}
         </div>
       {/each}
     </div>
+    <p>You can change the keys in <button onclick={openSettings}>Settings</button>.</p>
   </div>
 </div>
 
@@ -43,6 +47,8 @@
   .dialog {
     width: min(860px, calc(100vw - 40px));
     padding: 22px;
+    max-height: 82vh;
+    overflow-y: auto;
   }
   h2 {
     margin: 0 0 14px;
@@ -63,5 +69,21 @@
     gap: 10px;
     padding: 5px 0;
     color: #c3cfdd;
+  }
+  kbd {
+    flex: none;
+    white-space: nowrap;
+  }
+  .none {
+    font-size: 12px;
+    color: var(--faint);
+  }
+  p {
+    margin: 16px 0 0;
+    color: var(--muted);
+  }
+  p button {
+    color: var(--accent);
+    font-weight: 600;
   }
 </style>

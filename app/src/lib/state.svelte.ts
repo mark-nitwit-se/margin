@@ -1,6 +1,7 @@
 import { api, ApiError, configure, defaultServer, isSessionError, servedByServer, whenSessionEnds, type ListParams } from './api';
 import { hideSection, homeSections, moveSection, putViewLast, readLayout, type HomeSection } from './home';
-import type { AccountLink, Counts, Digest, Doc, Feed, FeedFolder, HomeLayout, ImportRecord, LibraryMode, Location, Metadata, SavedView, Settings, SignedIn, Tag, User, View } from './types';
+import { findAction, mainKeySign, readShortcuts, resolveKeys, type ActionId, type Scope } from './shortcuts';
+import type { AccountLink, Counts, Digest, Doc, Feed, FeedFolder, HomeLayout, ImportRecord, LibraryMode, Location, Metadata, SavedView, Settings, Shortcuts, SignedIn, Tag, User, View } from './types';
 import { parseAccountLink, today } from './util';
 
 const CONN_KEY = 'margin.connection';
@@ -29,6 +30,7 @@ const DEFAULT_SETTINGS: Settings = {
   afterMove: 'next',
   openFolders: [],
   home: { order: [], hidden: [] },
+  shortcuts: {},
 };
 
 /** A search that has a field, such as `tag:favorite`, is a query in the language of filtered views. */
@@ -137,6 +139,8 @@ class AppState {
   /** A problem with the query of the current list, shown in the list itself. */
   listError = $state('');
   settings = $state<Settings>({ ...DEFAULT_SETTINGS });
+  /** The keys of the user for each action. */
+  readonly keys = $derived(resolveKeys(this.settings.shortcuts));
   /** The sections of Home, and those that are not on it. */
   readonly home = $derived(homeSections(this.settings.home, this.views));
   /** Home shows the controls that move and hide its sections. */
@@ -310,7 +314,7 @@ class AppState {
     configure(this.server, this.token);
     const [user, settings] = await Promise.all([api.me(), api.settings()]);
     this.user = user;
-    this.settings = { ...DEFAULT_SETTINGS, ...settings, home: readLayout(settings.home) };
+    this.settings = { ...DEFAULT_SETTINGS, ...settings, home: readLayout(settings.home), shortcuts: readShortcuts(settings.shortcuts) };
     this.savedHome = this.settings.home;
     this.screen = 'app';
     await this.refreshMeta();
@@ -933,6 +937,34 @@ class AppState {
         this.error(e);
       }
     });
+  }
+
+  // ------------------------------------------------------------ shortcuts
+
+  /** The action that a key press means in this scope. The caller checks first that no dialog is open and nobody types. */
+  actionFor<S extends Scope>(e: KeyboardEvent, scope: S) {
+    return findAction(e, scope, this.keys);
+  }
+
+  /** The key of an action as people see it, or nothing. */
+  keyOf(id: ActionId): string {
+    return mainKeySign(this.keys, id);
+  }
+
+  /** A tooltip with the key of the action, if it has one. */
+  withKey(text: string, id: ActionId): string {
+    const key = this.keyOf(id);
+    return key ? `${text} (${key})` : text;
+  }
+
+  /** The tooltip of a button that moves a document. */
+  moveTitle(to: Location, scope: 'lists' | 'reading'): string {
+    const text = `Move to ${LOCATION_LABEL[to]}`;
+    return to === 'feed' ? text : this.withKey(text, `${scope}.${to}`);
+  }
+
+  setShortcuts(shortcuts: Shortcuts) {
+    this.updateSettings({ shortcuts }, 0);
   }
 
   // ------------------------------------------------------------ undo and toasts

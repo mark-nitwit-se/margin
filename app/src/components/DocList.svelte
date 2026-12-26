@@ -74,7 +74,6 @@
     { id: 'rss', label: 'RSS' },
   ];
   const moveIcons = { inbox: Inbox, later: Clock, shortlist: Star, archive: Archive, feed: Inbox };
-  const moveKeys: Record<string, string> = { inbox: '⇧E', later: 'L', shortlist: 'S', archive: 'E' };
 
   $effect(() => {
     if (v.kind === 'search') searchInput?.focus();
@@ -125,57 +124,48 @@
       if (e.key === 'Escape' || e.key === 'ArrowDown' || e.key === 'Enter') (e.target as HTMLElement).blur();
       return;
     }
-    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    const action = app.actionFor(e, 'lists');
+    if (!action) return;
+    e.preventDefault();
     const doc = app.focused;
-    const key = e.shiftKey && e.key.length === 1 ? `shift+${e.key.toLowerCase()}` : e.key;
-    switch (key) {
-      case 'j':
-      case 'ArrowDown':
-        e.preventDefault();
+    switch (action) {
+      case 'lists.next':
         app.focusIndex = Math.min(app.focusIndex + 1, app.docs.length - 1);
         break;
-      case 'k':
-      case 'ArrowUp':
-        e.preventDefault();
+      case 'lists.previous':
         app.focusIndex = Math.max(app.focusIndex - 1, 0);
         break;
-      case 'Enter':
-      case 'o':
-        e.preventDefault();
+      case 'lists.open':
         if (doc) app.open(doc);
         break;
-      case 'e':
+      case 'lists.archive':
         move('archive');
         break;
-      case 'l':
+      case 'lists.later':
         move('later');
         break;
-      case 's':
+      case 'lists.shortlist':
         move('shortlist');
         break;
-      case 'shift+e':
-      case 'i':
+      case 'lists.inbox':
         move('inbox');
         break;
-      case 'f':
+      case 'lists.favorite':
         if (doc) app.toggleFavorite(doc);
         break;
-      case 'b':
+      case 'lists.bump':
         if (doc) app.bump(doc);
         break;
-      case 'm':
+      case 'lists.seen':
         if (doc) app.toggleSeen(doc);
         break;
-      case 'shift+m':
-        e.preventDefault();
+      case 'lists.metadata':
         app.editMetadata(doc);
         break;
-      case 'r':
+      case 'lists.retry':
         if (doc?.status === 'failed') app.retry(doc);
         break;
-      case '#':
-      case 'd':
-      case 'Backspace':
+      case 'lists.delete':
         if (doc) app.trash(doc);
         break;
     }
@@ -280,17 +270,17 @@
         {#if i === app.focusIndex}
           <div class="actions">
             {#if doc.status === 'failed' && !doc.deleted_at}
-              <button class="icon-btn" title="Retry (R)" onclick={() => app.retry(doc)}><RotateCw size={15} /></button>
+              <button class="icon-btn" title={app.withKey('Retry', 'lists.retry')} onclick={() => app.retry(doc)}><RotateCw size={15} /></button>
             {/if}
             {#if doc.deleted_at}
               <button class="icon-btn" title="Restore" onclick={() => app.restore(doc)}><Undo2 size={15} /></button>
             {:else}
               {#each app.locations.filter((l) => l !== doc.location) as loc}
                 {@const Icon = moveIcons[loc]}
-                <button class="icon-btn" title="Move to {LOCATION_LABEL[loc]} ({moveKeys[loc]})" onclick={() => app.move(doc, loc)}><Icon size={15} /></button>
+                <button class="icon-btn" title={app.moveTitle(loc, 'lists')} onclick={() => app.move(doc, loc)}><Icon size={15} /></button>
               {/each}
             {/if}
-            <button class="icon-btn" title="Delete (#)" onclick={() => app.trash(doc)}><Trash2 size={15} /></button>
+            <button class="icon-btn" title={app.withKey('Delete', 'lists.delete')} onclick={() => app.trash(doc)}><Trash2 size={15} /></button>
           </div>
         {/if}
       </div>
@@ -317,7 +307,7 @@
             <strong>The Trash is empty</strong>
           {:else}
             <strong>Nothing here</strong>
-            <span>Press <kbd>A</kbd> to add a link, or drop a PDF on the window.</span>
+            <span>{#if app.keyOf('everywhere.add')}Press <kbd>{app.keyOf('everywhere.add')}</kbd> to add a link{:else}Add a link{/if}, or drop a PDF on the window.</span>
           {/if}
         </div>
       {/if}

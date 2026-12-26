@@ -3,9 +3,10 @@
   import type { LibraryMode, SettingsTab } from '../lib/types';
   import AccountSettings from './AccountSettings.svelte';
   import ImageCopies from './ImageCopies.svelte';
+  import KeyboardSettings from './KeyboardSettings.svelte';
   import PeopleSettings from './PeopleSettings.svelte';
 
-  const tabs = $derived<[SettingsTab, string][]>([['general', 'General'], ['account', 'Account'], ...(app.isAdmin ? ([['people', 'People']] as [SettingsTab, string][]) : [])]);
+  const tabs = $derived<[SettingsTab, string][]>([['general', 'General'], ['keyboard', 'Keyboard'], ['account', 'Account'], ...(app.isAdmin ? ([['people', 'People']] as [SettingsTab, string][]) : [])]);
   const tab = $derived((app.view.kind === 'settings' && tabs.find(([id]) => app.view.kind === 'settings' && id === app.view.tab)?.[0]) || 'general');
 </script>
 
@@ -19,7 +20,9 @@
     </nav>
   </header>
   <div class="body">
-    {#if tab === 'account'}
+    {#if tab === 'keyboard'}
+      <KeyboardSettings />
+    {:else if tab === 'account'}
       <AccountSettings />
     {:else if tab === 'people'}
       <PeopleSettings />

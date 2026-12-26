@@ -58,10 +58,6 @@ BookOrbit is the model for how the project is packaged and run, as well as for t
 - [ ] **Daily review.** Show past highlights again on a schedule (the Readwise Highlights side of the product). Decide if this is in scope.
 - [ ] **Notebook export template.** An editable template for the Markdown export.
 
-### Organising and finding
-
-- [ ] **Shortcut remapping.**
-
 ### Sharing and integrations
 
 - [ ] **Exports.** Documents as CSV, feeds as OPML, uploaded files as a ZIP, all highlights as Markdown.
@@ -98,6 +94,8 @@ No agent can see the app window, so a person must check these.
 - [ ] The Daily Digest card shows on Home, and an item is marked done after reading it in the app.
 - [ ] `Shift+M` opens "Edit metadata" in a list and in the reader, the date field has a usable date picker, Enter saves from each field, and the keys work again after the dialog closes.
 - [ ] In "Edit metadata", Escape in the open date picker closes only the picker, not the dialog. (The browser of an agent cannot open the picker.)
+- [ ] `#` with Shift now deletes in a list and in the reader (on a US keyboard it did nothing before), and Undo (`Z`) brings the document back.
+- [ ] The single-key shortcuts work in the macOS WebKit engine, also `?`. In Settings, Keyboard, a changed key works at once and after a restart, and `⌘K` during "Press a key" does not open the palette.
 
 ### To check by hand in Chrome
 
@@ -159,14 +157,16 @@ No agent has loaded the extension in a real Chrome. Its popup was tested in a no
 - [ ] Home reloads on each drop in the processing count during a large import.
 - [ ] The sections of Home are moved with buttons only. Drag them too.
 - [ ] The Daily Digest has no button for another selection, no choice of how many documents it has, and no email.
-- [ ] A save sends all settings, so a window that was open before a change on another device puts the old settings back (also the layout of Home) when something is changed in it.
+- [ ] A save sends all settings, so a window that was open before a change on another device puts the old settings back (also the layout of Home and the changed keys) when something is changed in it.
 - [ ] Imported feeds have no live progress in the import history.
 - [ ] Keyboard paragraph focus (arrow keys, then `H`) does not work in PDFs.
 - [ ] The reading view has no "next document" and "previous document" keys.
 - [ ] Mobile-width layout. The UI assumes a wide window.
 - [ ] The cover image of some documents is a low quality site logo. Prefer an image from the article.
 
-- [ ] `#` (delete) does nothing on keyboards where it needs Shift: the key handlers of the list and the reader see `shift+#`. In a list, `D` and Backspace work.
+- [ ] The default letters do not work on a keyboard layout without Latin letters, such as Russian or Greek. A user can give each action a key of that layout in Settings. A fallback to the place of the key (`e.code`) would fix it.
+- [ ] A sign that needs AltGr or Option, such as `]` or `#` on some layouts, is not seen as a key on macOS and Windows, because it comes with Alt. The user has to choose another key.
+- [ ] A save of changed keys that fails says nothing. The next save of any setting sends them again.
 - [ ] Undo of an edit that was made before a retry, or before the full article of a feed item came, puts back the values from before that. The title can be the address again.
 - [ ] A row stays where it is after an edit of its metadata, also when it does not match the view or the search any more. The next load of the list moves it.
 - [ ] A publication date that is not a date (any text from a page) shows as an empty field in "Edit metadata". To remove it, save a date and then clear it.
@@ -177,7 +177,7 @@ No agent has loaded the extension in a real Chrome. Its popup was tested in a no
 - [ ] Confirm the licence. The Cargo files say `AGPL-3.0-or-later`; there is no LICENSE file yet.
 - [ ] Two tests in `accounts_tests.rs` (invitation, reset link) fail now and then when the clock of the Docker machine is some milliseconds behind: they compare a time of the server with `now()` of the database.
 - [ ] UI tests. The server has unit tests; the UI has none.
-- [ ] `app/src/lib/home.ts` holds the ordering rules of Home as pure functions and has no tests. It is the first candidate when the UI gets a test runner.
+- [ ] `app/src/lib/home.ts` (the ordering rules of Home) and `app/src/lib/shortcuts.ts` (the keys) are pure functions without tests. They are the first candidates when the UI gets a test runner.
 - [ ] CI: build, test and type check on each push. The remote exists now (GitHub, private).
 - [ ] First real installation on the owner's Linux server (Intel NUC). The image was never built for amd64 or run on a Linux host.
 - [ ] The commit author address in the history is the owner's work address. Decide before the repository becomes public.

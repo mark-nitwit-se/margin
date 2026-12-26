@@ -374,78 +374,73 @@
       if (e.key === 'Escape') (e.target as HTMLElement).blur();
       return;
     }
-    if (e.metaKey || e.ctrlKey || e.altKey) return;
-    const key = e.shiftKey && e.key.length === 1 ? `shift+${e.key.toLowerCase()}` : e.key;
-    const handled = () => e.preventDefault();
-    switch (key) {
-      case 'Escape':
+    const action = app.actionFor(e, 'reading');
+    if (!action) return;
+    // Escape can also have a use outside the page, such as the end of full screen.
+    if (e.key !== 'Escape') e.preventDefault();
+    switch (action) {
+      case 'reading.back':
         if (popover) popover = null;
         else if (typeOpen) typeOpen = false;
         else app.closeDoc();
         break;
-      case 'ArrowDown':
-        handled();
+      case 'reading.next':
         if (pdfView) pdfView.scrollStep(1);
         else moveFocus(1);
         break;
-      case 'ArrowUp':
-        handled();
+      case 'reading.previous':
         if (pdfView) pdfView.scrollStep(-1);
         else moveFocus(-1);
         break;
-      case 'h':
+      case 'reading.highlight':
         highlightFocused();
         break;
-      case 'n':
-        handled();
+      case 'reading.note':
         noteFocused();
         break;
-      case 'shift+n':
-        handled();
+      case 'reading.documentNote':
         panel = 'info';
         tick().then(() => noteEl?.focus());
         break;
-      case 't':
-        handled();
+      case 'reading.tags':
         panel = 'info';
         tick().then(() => tagInput?.focus());
         break;
-      case 'shift+m':
-        handled();
+      case 'reading.metadata':
         app.editMetadata(doc);
         break;
-      case 'e':
+      case 'reading.archive':
         move('archive');
         break;
-      case 'l':
+      case 'reading.later':
         move('later');
         break;
-      case 's':
+      case 'reading.shortlist':
         move('shortlist');
         break;
-      case 'shift+e':
+      case 'reading.inbox':
         move('inbox');
         break;
-      case 'f':
+      case 'reading.favorite':
         favorite();
         break;
-      case 'o':
+      case 'reading.original':
         if (doc.url) openExternal(doc.url);
         break;
-      case 'r':
+      case 'reading.retry':
         retry();
         break;
-      case 'shift+h':
+      case 'reading.autoHighlight':
         {
           const on = !s.autoHighlight;
           app.updateSettings({ autoHighlight: on });
           app.toast(`Auto highlighting ${on ? 'on' : 'off'}`);
         }
         break;
-      case ']':
+      case 'reading.panel':
         panel = panel ? null : 'info';
         break;
-      case '#':
+      case 'reading.delete':
         remove();
         break;
     }
@@ -562,7 +557,7 @@
 <div class="reader" class:with-panel={panel}>
   <div class="main card">
     <div class="bar">
-      <button class="icon-btn" title="Back (Esc)" onclick={() => app.closeDoc()}><ArrowLeft size={16} /></button>
+      <button class="icon-btn" title={app.withKey('Back', 'reading.back')} onclick={() => app.closeDoc()}><ArrowLeft size={16} /></button>
       <div class="crumb">{doc?.site_name ?? ''}</div>
       <span class="spacer"></span>
       {#if doc}
@@ -570,20 +565,20 @@
           <div class="moves">
             {#each app.locations as loc}
               {@const Icon = moveIcons[loc]}
-              <button class="icon-btn" class:active={doc.location === loc} title="Move to {LOCATION_LABEL[loc]}" onclick={() => move(loc)}>
+              <button class="icon-btn" class:active={doc.location === loc} title={app.moveTitle(loc, 'reading')} onclick={() => move(loc)}>
                 <Icon size={15} />
               </button>
             {/each}
           </div>
         {/if}
         {#if doc.status === 'failed' && !doc.deleted_at}
-          <button class="icon-btn retry" title="Retry (R)" onclick={retry}><RotateCw size={15} /></button>
+          <button class="icon-btn retry" title={app.withKey('Retry', 'reading.retry')} onclick={retry}><RotateCw size={15} /></button>
         {/if}
-        <button class="icon-btn" class:fav={doc.tags.includes('favorite')} title="Favorite (F)" onclick={favorite}><Heart size={15} /></button>
+        <button class="icon-btn" class:fav={doc.tags.includes('favorite')} title={app.withKey('Favorite', 'reading.favorite')} onclick={favorite}><Heart size={15} /></button>
         {#if doc.url}
-          <button class="icon-btn" title="Open the original (O)" onclick={() => openExternal(doc!.url!)}><ExternalLink size={15} /></button>
+          <button class="icon-btn" title={app.withKey('Open the original', 'reading.original')} onclick={() => openExternal(doc!.url!)}><ExternalLink size={15} /></button>
         {/if}
-        <button class="icon-btn" title="Delete (#)" onclick={remove}><Trash2 size={15} /></button>
+        <button class="icon-btn" title={app.withKey('Delete', 'reading.delete')} onclick={remove}><Trash2 size={15} /></button>
         <span class="sep"></span>
         {#if doc.category === 'pdf'}
           <div class="zoom">
@@ -714,7 +709,7 @@
             <input class="input" value={doc.author ?? ''} placeholder="Unknown" disabled={!app.canEditMetadata(doc)} onchange={(e) => editField(e.currentTarget, 'author')} />
           </label>
           {#if !doc.deleted_at}
-            <button class="btn edit" title="Edit metadata (⇧M)" disabled={!app.canEditMetadata(doc)} onclick={() => app.editMetadata(doc)}><Pencil size={13} /> Edit metadata</button>
+            <button class="btn edit" title={app.withKey('Edit metadata', 'reading.metadata')} disabled={!app.canEditMetadata(doc)} onclick={() => app.editMetadata(doc)}><Pencil size={13} /> Edit metadata</button>
           {/if}
           <div class="field">
             <span class="eyebrow">Tags</span>
@@ -788,7 +783,10 @@
               {#if doc.category === 'pdf'}
                 <span>Select text to highlight it.</span>
               {:else}
-                <span>Select text to highlight it. Or use <kbd>↓</kbd> to move through paragraphs and press <kbd>H</kbd>.</span>
+                <span>
+                  Select text to highlight it.
+                  {#if app.keyOf('reading.highlight')}Or use <kbd>↓</kbd> to move through paragraphs and press <kbd>{app.keyOf('reading.highlight')}</kbd>.{/if}
+                </span>
               {/if}
             </div>
           {/each}

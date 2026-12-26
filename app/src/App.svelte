@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { isPaletteKey } from './lib/shortcuts';
   import { app } from './lib/state.svelte';
   import { isTyping } from './lib/util';
   import Connect from './components/Connect.svelte';
@@ -32,29 +33,30 @@
 
   function onKey(e: KeyboardEvent) {
     if (!app.connected) return;
-    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+    if (isPaletteKey(e)) {
       e.preventDefault();
       // The palette on top of this dialog could close it, and lose what the user typed.
       if (!app.editing) app.paletteOpen = !app.paletteOpen;
       return;
     }
-    if (isTyping(e) || modalOpen() || e.metaKey || e.ctrlKey || e.altKey) return;
-    switch (e.key) {
-      case 'a':
-        e.preventDefault();
+    if (isTyping(e) || modalOpen()) return;
+    const action = app.actionFor(e, 'everywhere');
+    if (!action) return;
+    e.preventDefault();
+    switch (action) {
+      case 'everywhere.add':
         app.addOpen = true;
         break;
-      case 'u':
+      case 'everywhere.upload':
         fileInput.click();
         break;
-      case '/':
-        e.preventDefault();
+      case 'everywhere.search':
         app.navigate({ kind: 'search', q: '' });
         break;
-      case '?':
+      case 'everywhere.help':
         app.helpOpen = true;
         break;
-      case 'z':
+      case 'everywhere.undo':
         app.undo();
         break;
     }

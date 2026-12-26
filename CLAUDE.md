@@ -52,6 +52,7 @@ A self-hosted read-later app in the style of Readwise Reader: save links, PDFs a
 | `app/src/lib/highlight.ts` | Highlight offsets and painting |
 | `app/src/lib/drag.svelte.ts` | Moves a row of a list with the mouse (the pinned views in the sidebar) |
 | `app/src/lib/home.ts` | The sections of Home: the built-in ones, and their order from the settings and the views. Pure functions. |
+| `app/src/lib/shortcuts.ts` | The registry of keyboard shortcuts, and which key means which action for this user. Pure functions. |
 | `app/src/lib/images.ts` | Puts the stored copies of images in an article |
 | `app/src/components/` | Screens and widgets. `Reader.svelte` is the reading view. |
 | `app/src-tauri/` | Tauri 2 shell. Thin: plugins only, no app logic. |
@@ -106,7 +107,7 @@ On this machine a hook blocks type checks, tests and builds unless the Bash time
 - **Home** is a list of sections: the built-in ones (`BUILT_IN` in `home.ts`) and the views with `on_home`. The setting `home` has the order of the keys and the hidden built-in keys, nothing else. Keys that do not exist are ignored and missing ones get a default place, so a new section needs no migration. Put a view on Home with `app.showOnHome`, not `updateView`.
 - **In the Tauri app**, requests go through `tauri-plugin-http` and external links through `tauri-plugin-opener`. `api.ts` and `util.ts` pick the right path; components must not call `fetch` or `window.open` themselves.
 - **Sign-in in the UI.** `app.screen` says what the window shows. A 401 for a session goes to the sign-in screen by itself. `reset()` in `state.svelte.ts` forgets everything of the user, so new state about a user must be cleared there too.
-- **Keyboard first.** Each action has a single-key shortcut. A new one goes in the handler (`App.svelte`, `DocList.svelte` or `Reader.svelte`), in `Help.svelte`, and in the command palette when it fits.
+- **Keyboard first.** Each action has a single-key shortcut, and the user can change it. A new shortcut is a new entry in `shortcuts.ts`, and its handler (`App.svelte`, `DocList.svelte` or `Reader.svelte`) asks for the action with `app.actionFor`. No handler compares letters. Help and Settings show it by themselves. Text that names a key takes it from `app.keyOf` or `app.withKey`, because it can be another key or none. Add the action to the command palette when it fits.
 
 ## Conventions
 
@@ -141,6 +142,17 @@ A brief that worked well has these parts:
 - **Report:** files changed, choices, what was verified and how, what was not verified, and what is left running. Ask it to be exact about failures.
 
 When the report comes back, do not trust it alone: run the tests, read the risky parts of the diff (migrations, deletes, auth, SQL), and repeat the main flow yourself on a scratch server. Then tell the owner what you checked and what only the sub-agent checked.
+
+What made this loop work better (learned over six features in a row):
+
+- **A second sub-agent reviews the diff, read-only,** before the commit. It gets the diff and the rules, not the report of the first one, and one question to look at hardest (for example "what can a client store with this flag" or "does every old key do the same"). It ranks findings as must fix, should fix and nit. Each of the six reviews found real problems that the tests and the browser check had missed.
+- **Fixes go back to the sub-agent that wrote the code** (`SendMessage`), as a numbered list. It keeps its context, so this is fast.
+- **Keep the scratch setup running until the fixes are in,** and tell the sub-agent that it may use it and must not stop it. Keep the sign-in of the browser until your last check. Restart the scratch server yourself after a Rust change, and make the scratch database again if a migration that is not committed has changed.
+- **The brief says what the existing controls do in the new view,** and lists the edge cases to report on. For a change to existing behaviour it asks for a table of every case before the work starts, checked row by row at the end.
+- **The brief asks the sub-agent to read its own diff as a reviewer** before it reports, and to end with what in the brief was unclear. Use that for the next brief.
+- **Fix a cheap problem in a migration before its first commit.** After the commit it needs a new file.
+- **Environment:** the shell is zsh (a variable is not split into words) and `date` is the GNU one. The Browser pane paints no frames while a script runs, so take a screenshot in a separate step. Use real key presses for keyboard checks: a scripted event skips the path that breaks. The pane cannot hold a key down or open a native date picker; such checks go in `TODO.md` for a person.
+- **A first account for a scratch server** takes a few lines of shell: wait for the port, call the setup with the token `scratch-setup-token` and a random password that is never printed, and give the session token to the page on 5173. Delete any file with the token at once.
 
 ## TODO.md
 

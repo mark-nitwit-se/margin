@@ -72,6 +72,9 @@ export function openExternal(url: string) {
   else window.open(url, '_blank', 'noopener');
 }
 
+/** The key of the command palette, as the keyboard of this system has it. */
+export const PALETTE_KEY = /Mac|iPhone|iPad/.test(navigator.userAgent) ? '⌘K' : 'Ctrl+K';
+
 export function isTyping(e: KeyboardEvent): boolean {
   const t = e.target as HTMLElement | null;
   return !!t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable);
