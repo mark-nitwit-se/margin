@@ -9,8 +9,10 @@
 //! (location:later OR location:shortlist) words__lt:1500 saved__gt:2w
 //! ```
 //!
-//! A word without a field searches the title. `compile` turns a query into an SQL condition on `documents d`.
+//! A word without a field searches the title. `compile` turns a query into an SQL condition on `documents d`. The
+//! condition always holds the user, so it never matches a document of someone else.
 
+use crate::auth::UserId;
 use chrono::{DateTime, Datelike, Duration, NaiveDate, NaiveDateTime, SubsecRound, Utc};
 use sqlx::postgres::{PgArguments, Postgres};
 
@@ -412,9 +414,21 @@ fn parse_date(v: &str) -> Result<When, String> {
     Ok(When::Period(start(from), start(to)))
 }
 
-/// Compiles a query to a condition. The values are added to `args`, which can hold values already, so that the
-/// placeholders fit in a larger statement.
-pub fn compile(input: &str, args: &mut Vec<Arg>) -> Result<String, String> {
+/// Compiles a query of a user to a condition that only matches documents of that user, whatever the query says. The
+/// values are added to `args`, which can hold values already, so that the placeholders fit in a larger statement.
+pub fn compile(user: &UserId, input: &str, args: &mut Vec<Arg>) -> Result<String, String> {
+    let scope = owned_by(user, args);
+    let clause = compile_terms(input, args)?;
+    Ok(format!("({scope} AND ({clause}))"))
+}
+
+/// The condition that a document belongs to a user.
+pub fn owned_by(user: &UserId, args: &mut Vec<Arg>) -> String {
+    format!("d.user_id = {}", push(args, Arg::Text(user.as_str().into())))
+}
+
+/// The condition for the query alone. It says nothing about the user, so it is only for `compile` and `check`.
+fn compile_terms(input: &str, args: &mut Vec<Arg>) -> Result<String, String> {
     let toks = tokenize(input)?;
     if toks.is_empty() {
         return Err("the query is empty".into());
@@ -430,7 +444,7 @@ pub fn compile(input: &str, args: &mut Vec<Arg>) -> Result<String, String> {
 
 /// Says if a query is valid, with the reason if it is not.
 pub fn check(input: &str) -> Result<(), String> {
-    compile(input, &mut vec![]).map(|_| ())
+    compile_terms(input, &mut vec![]).map(|_| ())
 }
 
 #[cfg(test)]
@@ -451,8 +465,8 @@ mod tests {
         ];
         for (id, title, loc, cat, words, progress, saved, url) in rows {
             sqlx::query(
-                "INSERT INTO documents (id, title, location, category, word_count, reading_progress, saved_at, updated_at, url, seen)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $7, $8, $9)",
+                "INSERT INTO documents (user_id, id, title, location, category, word_count, reading_progress, saved_at, updated_at, url, seen)
+                 VALUES (owner(), $1, $2, $3, $4, $5, $6, $7, $7, $8, $9)",
             )
             .bind(id).bind(title).bind(loc).bind(cat).bind(words).bind(progress).bind(saved).bind(url).bind(loc != "feed")
             .execute(&db.pool)
@@ -462,7 +476,7 @@ mod tests {
         db.run("INSERT INTO doc_tags VALUES ('a', 'favorite'), ('b', 'food'), ('b', '100%_done')").await;
         db.run("UPDATE documents SET status = 'failed', error = 'not found' WHERE id = 'b'").await;
         db.run("UPDATE documents SET status = 'processing' WHERE id = 'd'").await;
-        db.run("INSERT INTO imports (id, format, created_at) VALUES (7, 'pocket', now())").await;
+        db.run("INSERT INTO imports (user_id, id, format, created_at) VALUES (owner(), 7, 'pocket', now())").await;
         db.run("UPDATE documents SET import_id = 7 WHERE id IN ('a', 'b')").await;
         db.run("UPDATE documents SET author = 'Zoë ÅNGSTRÖM', site_name = 'Rust Blog', note = '' WHERE id = 'a'").await;
         // A date in the words of the source, and one that is not a date.
@@ -475,7 +489,7 @@ mod tests {
     async fn ids(db: &TestDb, q: &str) -> String {
         // The condition must also fit in a statement that has values already.
         let mut args = vec![Arg::Text("none".into())];
-        let clause = compile(q, &mut args).unwrap_or_else(|e| panic!("{q}: {e}"));
+        let clause = compile(&db.owner, q, &mut args).unwrap_or_else(|e| panic!("{q}: {e}"));
         let sql = format!("SELECT d.id FROM documents d WHERE d.id != $1 AND {clause} ORDER BY d.id");
         let rows = query(sql, args).fetch_all(&db.pool).await.unwrap_or_else(|e| panic!("{q}: {e}"));
         rows.iter().map(|r| r.get::<String, _>(0)).collect()
@@ -578,8 +592,11 @@ mod tests {
     #[test]
     fn placeholders_continue_after_the_values_that_are_there() {
         let mut args = vec![Arg::Int(1), Arg::Bool(true)];
-        assert_eq!(compile("tag:a words__gt:5", &mut args).unwrap(), "(EXISTS (SELECT 1 FROM doc_tags t WHERE t.doc_id = d.id AND t.name = $3) AND (d.word_count > $4))");
-        assert_eq!(args.len(), 4);
+        assert_eq!(
+            compile(&UserId::from("u"), "tag:a words__gt:5", &mut args).unwrap(),
+            "(d.user_id = $3 AND ((EXISTS (SELECT 1 FROM doc_tags t WHERE t.doc_id = d.id AND t.name = $4) AND (d.word_count > $5))))"
+        );
+        assert_eq!(args.len(), 5);
     }
 
     #[test]
@@ -587,6 +604,45 @@ mod tests {
         for q in ["", "tag:", "(tag:a", "tag:a)", "AND tag:a", "tag:a OR", "colour:red", "words__gt:many", "words:nan", "title__gt:a", "location:nowhere", "status:broken", "status__gt:ready", "import:x", "import__exists:maybe", "import__gt:1", r#"title:"open"#,
             "saved:soon", "saved:2026-13", "saved:2026-02-30", "saved__gt:9999999999999999999y", "saved__gt:999999999999y", "saved__contains:2026"] {
             assert!(check(q).is_err(), "{q} must fail");
+        }
+    }
+
+    /// No query gives a document of another user, however it is written.
+    #[tokio::test]
+    async fn a_query_cannot_leave_the_library_of_its_user() {
+        let db = db().await;
+        let other = db.user("other").await;
+        db.run("INSERT INTO imports (user_id, id, format, created_at) VALUES ('other', 8, 'pocket', now())").await;
+        db.run("INSERT INTO documents (user_id, id, title, url, import_id, saved_at, updated_at, last_opened_at) VALUES ('other', 'z', 'Rust', 'https://z.example.com', 8, now(), now(), now())").await;
+        db.run("INSERT INTO doc_tags VALUES ('z', 'favorite')").await;
+        for (q, want) in [
+            ("tag:favorite", "a"),
+            ("NOT tag:favorite", "bcd"),
+            ("NOT (tag:favorite)", "bcd"),
+            ("NOT NOT tag:favorite", "a"),
+            ("tag:favorite OR NOT tag:favorite", "abcd"),
+            ("tag:x OR location:inbox OR feed:true OR feed:false", "abcd"),
+            ("(tag:x) OR (seen:true OR seen:false)", "abcd"),
+            ("NOT (location:inbox AND NOT location:inbox)", "abcd"),
+            ("tag__exists:true OR tag__exists:false", "abcd"),
+            ("words__gte:0 OR title:x", "abcd"),
+            ("import:8", ""),
+            ("import__not:7 OR import:8", "cd"),
+            ("saved__gt:1900", "abcd"),
+            (r#""x) OR (1=1" OR title__exists:true"#, "abcd"),
+            (r#"title:"') OR 1=1 --" OR title:rust"#, ""),
+            (r#"title:"$1" OR author__not:"$1""#, "abcd"),
+            (r#"title:other OR title:"d.user_id""#, ""),
+        ] {
+            assert_eq!(ids(&db, q).await, want, "{q}");
+            let mut args = vec![];
+            let clause = compile(&other, q, &mut args).unwrap();
+            let rows = query(format!("SELECT d.id FROM documents d WHERE {clause}"), args).fetch_all(&db.pool).await.unwrap();
+            assert!(rows.iter().all(|r| r.get::<String, _>(0) == "z"), "{q}");
+        }
+        // A query that tries to close the parentheses of the condition is not valid.
+        for q in ["tag:a) OR (tag:b", ") OR (seen:true", "user:other", "user_id:other", "tag:a)) OR ((seen:true"] {
+            assert!(compile(&other, q, &mut vec![]).is_err(), "{q}");
         }
     }
 }

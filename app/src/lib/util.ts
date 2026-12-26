@@ -46,3 +46,56 @@ export function isTyping(e: KeyboardEvent): boolean {
   const t = e.target as HTMLElement | null;
   return !!t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable);
 }
+
+export function fileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  const units = ['KB', 'MB', 'GB', 'TB'];
+  let n = bytes / 1024;
+  let i = 0;
+  while (n >= 1000 && i < units.length - 1) {
+    n /= 1024;
+    i++;
+  }
+  return `${n < 10 ? n.toFixed(1) : Math.round(n)} ${units[i]}`;
+}
+
+/** The name of this device in the list of devices of the account. */
+export function deviceName(): string {
+  const ua = navigator.userAgent;
+  const system = /iPhone|iPad/.test(ua) ? 'iOS' : /Android/.test(ua) ? 'Android' : /Mac/.test(ua) ? 'macOS' : /Windows/.test(ua) ? 'Windows' : /Linux/.test(ua) ? 'Linux' : '';
+  const browser = /Edg\//.test(ua) ? 'Edge' : /Firefox\//.test(ua) ? 'Firefox' : /Chrome\//.test(ua) ? 'Chrome' : /Safari\//.test(ua) ? 'Safari' : 'Browser';
+  const client = '__TAURI_INTERNALS__' in window ? 'Margin app' : browser;
+  return system ? `${client} on ${system}` : client;
+}
+
+/**
+ * The address of an invitation or a reset link. The token is after the `#`: a browser does not send that part to a
+ * server, so it is in no log, and any server that can give out index.html can serve the link.
+ */
+export function accountLink(server: string, kind: 'invite' | 'reset', token: string): string {
+  return `${server}/#/${kind}/${token}`;
+}
+
+/** Reads such a link. Returns nothing for any other text. */
+export function parseAccountLink(text: string): { server: string; token: string } | null {
+  const m = /^(https?:\/\/[^#]+?)\/*#\/(?:invite|reset)\/([\w-]+)$/.exec(text.trim());
+  return m && { server: m[1], token: m[2] };
+}
+
+/** Copies text. The clipboard of the browser is only there with https, and many home servers have plain http. */
+export async function copyText(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    const area = document.createElement('textarea');
+    area.value = text;
+    area.style.position = 'fixed';
+    area.style.opacity = '0';
+    document.body.append(area);
+    area.select();
+    const done = document.execCommand('copy');
+    area.remove();
+    return done;
+  }
+}

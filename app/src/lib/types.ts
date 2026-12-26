@@ -123,6 +123,77 @@ export interface Settings {
   afterMove: 'next' | 'list';
 }
 
+export type Role = 'admin' | 'member';
+
+export interface User {
+  id: string;
+  email: string;
+  name: string;
+  role: Role;
+}
+
+export interface ServerStatus {
+  name: string;
+  version: string;
+  /** Nobody has made the first account yet. */
+  setup_required: boolean;
+  registration_open: boolean;
+}
+
+/** The answer to a sign-in, and to everything else that signs a user in. */
+export interface SignedIn {
+  token: string;
+  user: User;
+}
+
+/** What an invitation or a reset link is for. */
+export interface AccountLink {
+  kind: 'invite' | 'reset';
+  /** The address that the invitation is for, if there is one, or the address of the account. */
+  email: string | null;
+  /** Who sent the invitation, or whose account it is. */
+  name: string;
+}
+
+/** A device that is signed in. */
+export interface Device {
+  id: string;
+  device: string;
+  current: boolean;
+  created_at: string;
+  last_used_at: string;
+}
+
+/** A user as an admin sees them. */
+export interface Person extends User {
+  you: boolean;
+  disabled: boolean;
+  created_at: string;
+  last_active_at: string | null;
+  documents: number;
+  /** Bytes of the uploaded files. */
+  storage: number;
+}
+
+export interface Invite {
+  id: string;
+  email: string | null;
+  role: Role;
+  created_at: string;
+  expires_at: string;
+  created_by: string;
+}
+
+/** A new invitation or reset link. The server gives the token this one time only. */
+export interface NewLink {
+  id: string;
+  kind: 'invite' | 'reset';
+  token: string;
+  expires_at: string;
+}
+
+export type SettingsTab = 'general' | 'account' | 'people';
+
 export type View =
   | { kind: 'home' }
   | { kind: 'library'; location: Location }
@@ -134,5 +205,5 @@ export type View =
   | { kind: 'highlights' }
   | { kind: 'trash' }
   | { kind: 'feeds' }
-  | { kind: 'settings' }
+  | { kind: 'settings'; tab?: SettingsTab }
   | { kind: 'import' };

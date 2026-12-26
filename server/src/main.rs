@@ -1,4 +1,6 @@
+mod accounts;
 mod api;
+mod auth;
 mod convert;
 mod db;
 mod error;
@@ -6,16 +8,16 @@ mod feeds;
 mod filter;
 mod import;
 mod jobs;
+mod net;
 mod parser;
 mod pdf;
 #[cfg(test)]
+mod isolation_tests;
+#[cfg(test)]
 mod testdb;
 
-use axum::extract::{Request, State};
-use axum::http::{header, Method, StatusCode};
-use axum::middleware::{self, Next};
-use axum::response::Response;
 use sqlx::PgPool;
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -26,28 +28,37 @@ use tracing_subscriber::{filter::Targets, layer::SubscriberExt, util::Subscriber
 #[derive(Clone)]
 pub struct AppState {
     pub db: PgPool,
-    pub http: reqwest::Client,
+    /// For addresses that come from users.
+    pub http: net::Fetcher,
     pub data_dir: PathBuf,
-    pub token: Option<String>,
+    pub auth: auth::SharedAuth,
+    /// Lets anyone make an account, until an admin chooses.
+    pub open_registration: bool,
     /// Wakes the job worker. Call it after the transaction that adds a job is committed.
     pub jobs: Arc<tokio::sync::Notify>,
 }
 
-async fn auth(State(state): State<AppState>, req: Request, next: Next) -> Result<Response, StatusCode> {
-    let Some(expected) = &state.token else { return Ok(next.run(req).await) };
-    if req.method() == Method::OPTIONS || req.uri().path() == "/api/health" || !req.uri().path().starts_with("/api/") {
-        return Ok(next.run(req).await);
+/// An environment variable. An empty one counts as not set: Compose passes on empty values.
+fn env(name: &str) -> Option<String> {
+    std::env::var(name).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
+}
+
+fn env_switch(name: &str) -> anyhow::Result<bool> {
+    match env(name).map(|v| v.to_lowercase()).as_deref() {
+        None | Some("false" | "0" | "no" | "off") => Ok(false),
+        Some("true" | "1" | "yes" | "on") => Ok(true),
+        Some(other) => Err(anyhow::anyhow!("{name} must be true or false, not \"{other}\"")),
     }
-    let given = req
-        .headers()
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "));
-    if given == Some(expected.as_str()) {
-        Ok(next.run(req).await)
-    } else {
-        Err(StatusCode::UNAUTHORIZED)
+}
+
+/// The token for the first account.
+fn setup_token() -> Option<String> {
+    let old = env("MARGIN_TOKEN");
+    // Also when both are set: the Compose file gives the old one its new name.
+    if old.is_some() {
+        tracing::info!("MARGIN_TOKEN is the old name of MARGIN_SETUP_TOKEN. It is only for the first account of the server now. People sign in with an email address and a password.");
     }
+    env("MARGIN_SETUP_TOKEN").or(old)
 }
 
 fn main() -> anyhow::Result<()> {
@@ -120,9 +131,9 @@ async fn run(args: Vec<String>) -> anyhow::Result<()> {
     tracing_subscriber::fmt().with_ansi(colour).finish().with(filter).init();
     let result = match args.get(1).map(String::as_str) {
         None => serve().await,
-        Some("import-sqlite") => match args.get(2) {
-            Some(path) => convert::run(std::path::Path::new(path), &data_dir()).await,
-            None => Err(anyhow::anyhow!("usage: margin-server import-sqlite <path-to-margin.db>")),
+        Some("import-sqlite") => match convert::arguments(&args[2..]) {
+            Ok((path, user)) => convert::run(&path, user.as_deref(), &data_dir()).await,
+            Err(e) => Err(e),
         },
         Some(other) => Err(anyhow::anyhow!("margin-server does not know the command \"{other}\"")),
     };
@@ -149,17 +160,19 @@ pub async fn open_database() -> anyhow::Result<PgPool> {
 async fn serve() -> anyhow::Result<()> {
     let data_dir = data_dir();
     let bind = bind_address();
-    let token = std::env::var("MARGIN_TOKEN").ok().filter(|t| !t.is_empty());
+    let (allow_private, trust_proxy, open_registration) =
+        (env_switch("MARGIN_ALLOW_PRIVATE_FETCH")?, env_switch("MARGIN_TRUST_PROXY")?, env_switch("MARGIN_OPEN_REGISTRATION")?);
     let web_dir = std::env::var("MARGIN_WEB_DIR").unwrap_or_else(|_| "app/dist".into());
 
     std::fs::create_dir_all(data_dir.join("files"))
         .map_err(|e| anyhow::anyhow!("Margin cannot write to its data folder {}: {e}", data_dir.display()))?;
     let pool = open_database().await?;
     db::prepare(&pool).await?;
-    let http = reqwest::Client::builder()
-        .user_agent(concat!("Mozilla/5.0 (compatible; Margin/", env!("CARGO_PKG_VERSION"), "; self-hosted read-later app)"))
-        .timeout(Duration::from_secs(30))
-        .build()?;
+    db::measure_files(&pool, &data_dir).await?;
+    if allow_private {
+        tracing::warn!("MARGIN_ALLOW_PRIVATE_FETCH is on: users can make this server read addresses in its private network");
+    }
+    let http = net::Fetcher::new(allow_private)?;
     // The address comes before the jobs: a second server that is started by mistake stops here, and does not take
     // the running jobs of the first one.
     let listener = tokio::net::TcpListener::bind(&bind).await.map_err(|e| anyhow::anyhow!("Margin cannot listen on {bind}: {e}"))?;
@@ -171,7 +184,8 @@ async fn serve() -> anyhow::Result<()> {
     }
     jobs::prune(&mut conn, 30, chrono::Utc::now()).await?;
     drop(conn);
-    let state = AppState { db: pool, http, data_dir, token, jobs: Arc::new(tokio::sync::Notify::new()) };
+    let auth = Arc::new(auth::Auth::new(setup_token(), trust_proxy));
+    let state = AppState { db: pool, http, data_dir, auth, open_registration, jobs: Arc::new(tokio::sync::Notify::new()) };
 
     // One worker runs the background jobs, one at a time.
     let (stop, stopped) = tokio::sync::watch::channel(false);
@@ -181,27 +195,29 @@ async fn serve() -> anyhow::Result<()> {
     let bg = state.clone();
     tokio::spawn(async move {
         loop {
-            let added = feeds::refresh_all(&bg).await;
+            let added = feeds::refresh(&bg, None).await;
             if added > 0 {
                 tracing::info!("feeds: {added} new items");
+            }
+            if let Ok(mut conn) = bg.db.acquire().await {
+                if let Err(e) = auth::prune(&mut conn).await {
+                    tracing::warn!("could not remove old sessions: {e}");
+                }
             }
             tokio::time::sleep(Duration::from_secs(15 * 60)).await;
         }
     });
 
     let cors = CorsLayer::new().allow_origin(Any).allow_methods(Any).allow_headers(Any);
-    let mut app = api::router()
-        .layer(middleware::from_fn_with_state(state.clone(), auth))
-        .layer(cors)
-        .with_state(state.clone());
+    let mut app = api::routes(&state).0.layer(cors).with_state(state.clone());
     if std::path::Path::new(&web_dir).join("index.html").exists() {
         let index = ServeFile::new(std::path::Path::new(&web_dir).join("index.html"));
         app = app.fallback_service(ServeDir::new(&web_dir).fallback(index));
         tracing::info!("serving the web app from {web_dir}");
     }
 
-    if state.token.is_none() {
-        tracing::warn!("MARGIN_TOKEN is not set: the API accepts all requests");
+    if accounts::setup_required(&state.db).await? {
+        state.auth.announce_setup();
     }
     tracing::info!("margin-server listens on http://{bind}");
     tokio::spawn(async move {
@@ -210,7 +226,7 @@ async fn serve() -> anyhow::Result<()> {
         let _ = stop.send(true);
     });
     let mut stopping = stopped.clone();
-    let server = axum::serve(listener, app).with_graceful_shutdown(async move {
+    let server = axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>()).with_graceful_shutdown(async move {
         jobs::until_stopped(&mut stopping).await;
     });
     let mut stopping = stopped;

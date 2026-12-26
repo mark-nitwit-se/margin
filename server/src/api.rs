@@ -1,51 +1,158 @@
+//! The routes and the handlers of the library.
+//!
+//! Each user sees only their own library. A handler gets the user as an argument (`user: User`), and each query has
+//! `user_id = ...` in it, or starts from a row that was found that way. The id of something that belongs to another user
+//! is the same as an id that does not exist: the answer is 404.
+
+use crate::auth::{self, User, UserId};
 use crate::error::{ApiResult, AppError};
 use crate::filter::{push, Arg};
-use crate::{db, feeds, filter, import, jobs, parser, AppState};
+use crate::{accounts, db, feeds, filter, import, jobs, parser, AppState};
 use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, State};
-use axum::http::header;
+use axum::handler::Handler;
+use axum::http::{header, Method};
+use axum::middleware::from_fn_with_state;
 use axum::response::Response;
-use axum::routing::{get, patch, post};
+use axum::routing::{on, MethodFilter};
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sqlx::postgres::PgRow;
+use sqlx::postgres::{PgQueryResult, PgRow};
 use sqlx::{AssertSqlSafe, PgConnection, Row};
 use std::collections::{HashMap, HashSet};
 
-pub fn router() -> Router<AppState> {
-    Router::new()
-        .route("/api/health", get(health))
-        .route("/api/counts", get(counts))
-        .route("/api/documents", get(list_documents).post(save_document))
-        .route("/api/documents/upload", post(upload_document))
-        .route("/api/documents/bulk-move", post(bulk_move))
-        .route("/api/documents/{id}", get(get_document).patch(update_document).delete(delete_document))
-        .route("/api/documents/{id}/restore", post(restore_document))
-        .route("/api/documents/{id}/retry", post(retry_document))
-        .route("/api/documents/{id}/file", get(document_file))
-        .route("/api/documents/{id}/highlights", get(list_doc_highlights).post(create_highlight))
-        .route("/api/highlights", get(list_highlights))
-        .route("/api/highlights/{id}", patch(update_highlight).delete(delete_highlight))
-        .route("/api/tags", get(list_tags))
-        .route("/api/views", get(list_views).post(create_view))
-        .route("/api/views/{id}", patch(update_view).delete(delete_view))
-        .route("/api/feeds", get(list_feeds).post(add_feed))
-        .route("/api/feeds/refresh", post(refresh_feeds))
-        .route("/api/feeds/{id}", patch(update_feed).delete(delete_feed))
-        .route("/api/feed/mark-seen", post(mark_feed_seen))
-        .route("/api/settings", get(get_settings).put(put_settings))
-        .route("/api/trash/empty", post(empty_trash))
-        .route("/api/import", post(import_file))
-        .route("/api/imports", get(list_imports))
-        .route("/api/imports/{id}/retry-failed", post(retry_import_failed))
-        .route("/api/imports/{id}/failed", axum::routing::delete(delete_import_failed))
-        .layer(DefaultBodyLimit::max(500 * 1024 * 1024))
+/// Who can use a route.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Access {
+    /// Anyone, without a session. The handler must check a token or a password itself, or say nothing private.
+    Public,
+    /// A user who is signed in.
+    User,
+    Admin,
 }
 
-async fn health(State(state): State<AppState>) -> Json<Value> {
-    Json(json!({ "name": "margin-server", "version": env!("CARGO_PKG_VERSION"), "auth_required": state.token.is_some() }))
+/// What the tests need to know about a route.
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(Debug, Clone)]
+pub struct Route {
+    pub access: Access,
+    pub method: Method,
+    pub path: &'static str,
+}
+
+/// Collects the routes. Each route says who can use it, and `add` puts the gate for that in front of the handler.
+/// The list of the routes lets the tests check that they cover all of them.
+struct Routes<'a> {
+    state: &'a AppState,
+    router: Router<AppState>,
+    list: Vec<Route>,
+}
+
+impl Routes<'_> {
+    fn add<H, T>(self, access: Access, method: Method, path: &'static str, handler: H) -> Self
+    where
+        H: Handler<T, AppState>,
+        T: 'static,
+    {
+        // The default limit of the framework is 2 MB, which is enough for JSON.
+        self.add_with_limit(access, method, path, handler, if access == Access::Public { 64 * 1024 } else { 2 * 1024 * 1024 })
+    }
+
+    fn add_with_limit<H, T>(mut self, access: Access, method: Method, path: &'static str, handler: H, max_body: usize) -> Self
+    where
+        H: Handler<T, AppState>,
+        T: 'static,
+    {
+        let filter = MethodFilter::try_from(method.clone()).expect("a method that routes can have");
+        let route = on(filter, handler).route_layer(DefaultBodyLimit::max(max_body));
+        let route = match access {
+            Access::Public => route,
+            Access::User => route.route_layer(from_fn_with_state(self.state.clone(), auth::require_user)),
+            Access::Admin => route.route_layer(from_fn_with_state(self.state.clone(), auth::require_admin)),
+        };
+        self.router = self.router.route(path, route);
+        self.list.push(Route { access, method, path });
+        self
+    }
+}
+
+/// The API, and the list of its routes. Add a route here only, with `add`.
+pub fn routes(state: &AppState) -> (Router<AppState>, Vec<Route>) {
+    use Access::{Admin, Public, User};
+    const GET: Method = Method::GET;
+    const POST: Method = Method::POST;
+    const PUT: Method = Method::PUT;
+    const PATCH: Method = Method::PATCH;
+    const DELETE: Method = Method::DELETE;
+    const MAX_UPLOAD: usize = 500 * 1024 * 1024;
+    let all = Routes { state, router: Router::new(), list: vec![] }
+        .add(Public, GET, "/api/health", health)
+        .add(Public, GET, "/api/status", accounts::status)
+        .add(Public, POST, "/api/setup", accounts::setup)
+        .add(Public, POST, "/api/auth/sign-in", accounts::sign_in)
+        .add(Public, POST, "/api/auth/register", accounts::register)
+        .add(Public, POST, "/api/auth/link", accounts::read_link)
+        .add(Public, POST, "/api/auth/accept-invite", accounts::accept_invite)
+        .add(Public, POST, "/api/auth/reset-password", accounts::reset_password)
+        .add(User, POST, "/api/auth/sign-out", accounts::sign_out)
+        .add(User, GET, "/api/me", accounts::me)
+        .add(User, PATCH, "/api/me", accounts::update_me)
+        .add(User, POST, "/api/me/password", accounts::change_password)
+        .add(User, POST, "/api/me/delete", accounts::delete_me)
+        .add(User, GET, "/api/me/sessions", accounts::list_sessions)
+        .add(User, POST, "/api/me/sessions/end-others", accounts::end_other_sessions)
+        .add(User, DELETE, "/api/me/sessions/{id}", accounts::end_session)
+        .add(Admin, GET, "/api/admin/users", accounts::list_users)
+        .add(Admin, PATCH, "/api/admin/users/{id}", accounts::update_user)
+        .add(Admin, DELETE, "/api/admin/users/{id}", accounts::delete_user)
+        .add(Admin, POST, "/api/admin/users/{id}/reset-link", accounts::create_reset_link)
+        .add(Admin, GET, "/api/admin/invites", accounts::list_invites)
+        .add(Admin, POST, "/api/admin/invites", accounts::create_invite)
+        .add(Admin, DELETE, "/api/admin/invites/{id}", accounts::delete_invite)
+        .add(Admin, GET, "/api/admin/settings", accounts::get_server_settings)
+        .add(Admin, PATCH, "/api/admin/settings", accounts::update_server_settings)
+        .add(User, GET, "/api/counts", counts)
+        .add(User, GET, "/api/documents", list_documents)
+        .add(User, POST, "/api/documents", save_document)
+        .add_with_limit(User, POST, "/api/documents/upload", upload_document, MAX_UPLOAD)
+        .add(User, POST, "/api/documents/bulk-move", bulk_move)
+        .add(User, GET, "/api/documents/{id}", get_document)
+        .add(User, PATCH, "/api/documents/{id}", update_document)
+        .add(User, DELETE, "/api/documents/{id}", delete_document)
+        .add(User, POST, "/api/documents/{id}/restore", restore_document)
+        .add(User, POST, "/api/documents/{id}/retry", retry_document)
+        .add(User, GET, "/api/documents/{id}/file", document_file)
+        .add(User, GET, "/api/documents/{id}/highlights", list_doc_highlights)
+        .add(User, POST, "/api/documents/{id}/highlights", create_highlight)
+        .add(User, GET, "/api/highlights", list_highlights)
+        .add(User, PATCH, "/api/highlights/{id}", update_highlight)
+        .add(User, DELETE, "/api/highlights/{id}", delete_highlight)
+        .add(User, GET, "/api/tags", list_tags)
+        .add(User, GET, "/api/views", list_views)
+        .add(User, POST, "/api/views", create_view)
+        .add(User, PATCH, "/api/views/{id}", update_view)
+        .add(User, DELETE, "/api/views/{id}", delete_view)
+        .add(User, GET, "/api/feeds", list_feeds)
+        .add(User, POST, "/api/feeds", add_feed)
+        .add(User, POST, "/api/feeds/refresh", refresh_feeds)
+        .add(User, PATCH, "/api/feeds/{id}", update_feed)
+        .add(User, DELETE, "/api/feeds/{id}", delete_feed)
+        .add(User, POST, "/api/feed/mark-seen", mark_feed_seen)
+        .add(User, GET, "/api/settings", get_settings)
+        .add(User, PUT, "/api/settings", put_settings)
+        .add(User, POST, "/api/trash/empty", empty_trash)
+        .add_with_limit(User, POST, "/api/import", import_file, MAX_UPLOAD)
+        .add(User, GET, "/api/imports", list_imports)
+        .add(User, POST, "/api/imports/{id}/retry-failed", retry_import_failed)
+        .add(User, DELETE, "/api/imports/{id}/failed", delete_import_failed);
+    (all.router, all.list)
+}
+
+/// Says that the server runs. The health check of the Docker image uses it.
+async fn health() -> Json<Value> {
+    Json(json!({ "name": "margin-server", "version": env!("CARGO_PKG_VERSION") }))
 }
 
 // ---------------------------------------------------------------- documents
@@ -126,19 +233,26 @@ fn row_to_doc(r: &PgRow) -> sqlx::Result<Doc> {
     })
 }
 
-async fn load_doc(conn: &mut PgConnection, id: &str, with_content: bool) -> sqlx::Result<Doc> {
-    let row = sqlx::query(AssertSqlSafe(format!("{SELECT_DOC} WHERE d.id = $1"))).bind(id).fetch_one(&mut *conn).await?;
+async fn load_doc(conn: &mut PgConnection, user: &UserId, id: &str, with_content: bool) -> sqlx::Result<Doc> {
+    let sql = format!("{SELECT_DOC} WHERE d.id = $1 AND d.user_id = $2");
+    let row = sqlx::query(AssertSqlSafe(sql)).bind(id).bind(user).fetch_one(&mut *conn).await?;
     let mut doc = row_to_doc(&row)?;
     if with_content {
-        doc.content_html = Some(sqlx::query_scalar("SELECT content_html FROM documents WHERE id = $1").bind(id).fetch_one(conn).await?);
+        let content = sqlx::query_scalar("SELECT content_html FROM documents WHERE id = $1 AND user_id = $2").bind(id).bind(user);
+        doc.content_html = Some(content.fetch_one(conn).await?);
     }
     Ok(doc)
 }
 
-/// The status and category of a document. The document stays locked until the transaction ends, so that two
-/// requests for the same document run one after the other.
-async fn lock_doc(tx: &mut PgConnection, id: &str) -> sqlx::Result<(String, String)> {
-    sqlx::query_as("SELECT status, category FROM documents WHERE id = $1 FOR NO KEY UPDATE").bind(id).fetch_one(tx).await
+/// The status and category of a document of this user. The document stays locked until the transaction ends, so that
+/// two requests for the same document run one after the other. A document of another user is not found.
+async fn lock_doc(tx: &mut PgConnection, user: &UserId, id: &str) -> sqlx::Result<(String, String)> {
+    sqlx::query_as("SELECT status, category FROM documents WHERE id = $1 AND user_id = $2 FOR NO KEY UPDATE").bind(id).bind(user).fetch_one(tx).await
+}
+
+/// The answer for a change that found nothing to change: there is no such thing, or it belongs to another user.
+fn found(done: PgQueryResult) -> ApiResult<()> {
+    if done.rows_affected() == 0 { Err(AppError::not_found()) } else { Ok(()) }
 }
 
 #[derive(Deserialize, Default)]
@@ -158,9 +272,9 @@ struct ListParams {
     offset: Option<i64>,
 }
 
-async fn list_documents(State(state): State<AppState>, Query(p): Query<ListParams>) -> ApiResult<Json<Vec<Doc>>> {
-    let mut wheres: Vec<String> = vec![];
+async fn list_documents(State(state): State<AppState>, user: User, Query(p): Query<ListParams>) -> ApiResult<Json<Vec<Doc>>> {
     let mut args: Vec<Arg> = vec![];
+    let mut wheres: Vec<String> = vec![filter::owned_by(&user.id, &mut args)];
     match p.location {
         Some(l) if l == "trash" => wheres.push("d.deleted_at IS NOT NULL".into()),
         Some(l) if l == "library" => wheres.push("d.deleted_at IS NULL AND d.location != 'feed'".into()),
@@ -191,7 +305,7 @@ async fn list_documents(State(state): State<AppState>, Query(p): Query<ListParam
         wheres.push(format!("d.id IN (SELECT s.doc_id FROM document_search s WHERE {cond})"));
     }
     if let Some(f) = p.filter.as_deref().filter(|f| !f.trim().is_empty()) {
-        wheres.push(filter::compile(f, &mut args).map_err(AppError::bad_request)?);
+        wheres.push(filter::compile(&user.id, f, &mut args).map_err(AppError::bad_request)?);
     }
     let order = match p.sort.as_deref() {
         Some("updated") => "d.updated_at DESC",
@@ -221,10 +335,11 @@ async fn list_documents(State(state): State<AppState>, Query(p): Query<ListParam
     Ok(Json(rows.iter().map(row_to_doc).collect::<sqlx::Result<_>>()?))
 }
 
-async fn counts(State(state): State<AppState>) -> ApiResult<Json<Value>> {
+async fn counts(State(state): State<AppState>, user: User) -> ApiResult<Json<Value>> {
     let mut conn = state.db.acquire().await?;
     let mut out = serde_json::Map::new();
-    let rows: Vec<(String, i64)> = sqlx::query_as("SELECT location, count(*) FROM documents WHERE deleted_at IS NULL GROUP BY location")
+    let rows: Vec<(String, i64)> = sqlx::query_as("SELECT location, count(*) FROM documents WHERE user_id = $1 AND deleted_at IS NULL GROUP BY location")
+        .bind(&user.id)
         .fetch_all(&mut *conn)
         .await?;
     for (loc, n) in rows {
@@ -235,9 +350,10 @@ async fn counts(State(state): State<AppState>) -> ApiResult<Json<Value>> {
         "SELECT count(*) FILTER (WHERE deleted_at IS NULL AND location = 'feed' AND NOT seen),
             count(*) FILTER (WHERE deleted_at IS NULL AND status = 'processing'),
             count(*) FILTER (WHERE deleted_at IS NOT NULL),
-            (SELECT count(*) FROM jobs WHERE feed_id IS NOT NULL AND status IN ('queued', 'running'))
-         FROM documents",
+            (SELECT count(*) FROM jobs WHERE user_id = $1 AND feed_id IS NOT NULL AND status IN ('queued', 'running'))
+         FROM documents WHERE user_id = $1",
     )
+    .bind(&user.id)
     .fetch_one(&mut *conn)
     .await?;
     out.insert("feeds_pending".into(), json!(feeds_pending));
@@ -247,7 +363,7 @@ async fn counts(State(state): State<AppState>) -> ApiResult<Json<Value>> {
     Ok(Json(Value::Object(out)))
 }
 
-/// Replaces the tags of a document. Lock the document first, so that two changes do not mix.
+/// Replaces the tags of a document. Lock the document first (`lock_doc`): that checks its user, and two changes do not mix.
 async fn set_tags(tx: &mut PgConnection, doc_id: &str, tags: &[String]) -> sqlx::Result<()> {
     sqlx::query("DELETE FROM doc_tags WHERE doc_id = $1").bind(doc_id).execute(&mut *tx).await?;
     let tags: Vec<String> = tags.iter().filter_map(|t| db::clean_tag(t)).collect();
@@ -271,7 +387,7 @@ fn valid_location(loc: &str) -> bool {
     matches!(loc, "inbox" | "later" | "shortlist" | "archive" | "feed")
 }
 
-async fn save_document(State(state): State<AppState>, Json(body): Json<SaveBody>) -> ApiResult<Json<Doc>> {
+async fn save_document(State(state): State<AppState>, user: User, Json(body): Json<SaveBody>) -> ApiResult<Json<Doc>> {
     let mut url = body.url.trim().to_string();
     if !url.starts_with("http://") && !url.starts_with("https://") {
         url = format!("https://{url}");
@@ -284,50 +400,57 @@ async fn save_document(State(state): State<AppState>, Json(body): Json<SaveBody>
 
     let mut tx = state.db.begin().await?;
     // Two saves of the same address at the same time must not make two documents.
-    db::lock(&mut tx, db::Lock::AddLinks).await?;
+    db::lock(&mut tx, db::Lock::AddLinks, &user.id).await?;
 
     // A document that is saved again moves to the top of its list. If it failed before, Margin tries it again.
     let existing: Option<(String, String, String)> = sqlx::query_as(
-        "SELECT id, status, category FROM documents WHERE url = $1 AND deleted_at IS NULL AND location != 'feed'
+        "SELECT id, status, category FROM documents WHERE url = $1 AND user_id = $2 AND deleted_at IS NULL AND location != 'feed'
          ORDER BY saved_at DESC, id LIMIT 1 FOR NO KEY UPDATE",
     )
     .bind(&url)
+    .bind(&user.id)
     .fetch_optional(&mut *tx)
     .await?;
     let now = db::now();
     let id = if let Some((id, status, category)) = existing {
-        sqlx::query("UPDATE documents SET saved_at = $1, updated_at = $1 WHERE id = $2").bind(now).bind(&id).execute(&mut *tx).await?;
+        sqlx::query("UPDATE documents SET saved_at = $1, updated_at = $1 WHERE id = $2 AND user_id = $3").bind(now).bind(&id).bind(&user.id).execute(&mut *tx).await?;
         if status == "failed" {
-            sqlx::query("UPDATE documents SET status = 'processing', error = NULL WHERE id = $1").bind(&id).execute(&mut *tx).await?;
-            enqueue_for(&mut tx, &id, &category).await?;
+            sqlx::query("UPDATE documents SET status = 'processing', error = NULL WHERE id = $1 AND user_id = $2").bind(&id).bind(&user.id).execute(&mut *tx).await?;
+            enqueue_for(&mut tx, &user.id, &id, &category).await?;
         }
         id
     } else {
         // The page is fetched and read by a background job. The placeholder shows the address until then.
         let id = uuid::Uuid::new_v4().to_string();
         sqlx::query(
-            "INSERT INTO documents (id, url, title, site_name, category, location, seen, status, saved_at, updated_at)
-             VALUES ($1, $2, $2, $3, 'article', $4, TRUE, 'processing', $5, $5)",
+            "INSERT INTO documents (id, url, title, site_name, category, location, seen, status, saved_at, updated_at, user_id)
+             VALUES ($1, $2, $2, $3, 'article', $4, TRUE, 'processing', $5, $5, $6)",
         )
         .bind(&id)
         .bind(&url)
         .bind(parser::host_of(&url))
         .bind(location)
         .bind(now)
+        .bind(&user.id)
         .execute(&mut *tx)
         .await?;
         set_tags(&mut tx, &id, &body.tags).await?;
         db::index_doc(&mut tx, &id, &url, None, "").await?;
-        jobs::enqueue(&mut tx, jobs::FETCH_ARTICLE, &id, None, now).await?;
+        jobs::enqueue(&mut tx, &user.id, jobs::FETCH_ARTICLE, &id, None, now).await?;
         id
     };
-    let doc = load_doc(&mut tx, &id, false).await?;
+    let doc = load_doc(&mut tx, &user.id, &id, false).await?;
     tx.commit().await?;
     state.jobs.notify_one();
     Ok(Json(doc))
 }
 
-async fn upload_document(State(state): State<AppState>, mut multipart: Multipart) -> ApiResult<Json<Doc>> {
+/// The folder for the uploaded files of a user, in the data folder. Files from before there were users are in `files`.
+pub fn user_folder(user: &UserId) -> String {
+    format!("files/{}", user.as_str())
+}
+
+async fn upload_document(State(state): State<AppState>, user: User, mut multipart: Multipart) -> ApiResult<Json<Doc>> {
     while let Some(field) = multipart.next_field().await.map_err(|e| AppError::bad_request(e.to_string()))? {
         if field.name() != Some("file") {
             continue;
@@ -338,7 +461,9 @@ async fn upload_document(State(state): State<AppState>, mut multipart: Multipart
             return Err(AppError::bad_request("only PDF files are supported at this time"));
         }
         let id = uuid::Uuid::new_v4().to_string();
-        let rel = format!("files/{id}.pdf");
+        let folder = user_folder(&user.id);
+        let rel = format!("{folder}/{id}.pdf");
+        tokio::fs::create_dir_all(state.data_dir.join(&folder)).await.map_err(|e| anyhow::anyhow!(e))?;
         tokio::fs::write(state.data_dir.join(&rel), &bytes).await.map_err(|e| anyhow::anyhow!(e))?;
         let title = filename.trim_end_matches(".pdf").trim_end_matches(".PDF").replace(['_', '-'], " ");
         let title = db::clean(title);
@@ -347,18 +472,20 @@ async fn upload_document(State(state): State<AppState>, mut multipart: Multipart
             let mut tx = state.db.begin().await?;
             let now = db::now();
             sqlx::query(
-                "INSERT INTO documents (id, title, category, location, seen, file_path, status, saved_at, updated_at)
-                 VALUES ($1, $2, 'pdf', 'inbox', TRUE, $3, 'processing', $4, $4)",
+                "INSERT INTO documents (id, title, category, location, seen, file_path, status, saved_at, updated_at, user_id, file_size)
+                 VALUES ($1, $2, 'pdf', 'inbox', TRUE, $3, 'processing', $4, $4, $5, $6)",
             )
             .bind(&id)
             .bind(&title)
             .bind(&rel)
             .bind(now)
+            .bind(&user.id)
+            .bind(bytes.len() as i64)
             .execute(&mut *tx)
             .await?;
             db::index_doc(&mut tx, &id, &title, None, "").await?;
-            jobs::enqueue(&mut tx, jobs::EXTRACT_PDF, &id, Some(&jobs::pdf_payload(&title)), now).await?;
-            let doc = load_doc(&mut tx, &id, false).await?;
+            jobs::enqueue(&mut tx, &user.id, jobs::EXTRACT_PDF, &id, Some(&jobs::pdf_payload(&title)), now).await?;
+            let doc = load_doc(&mut tx, &user.id, &id, false).await?;
             tx.commit().await?;
             Ok::<Doc, sqlx::Error>(doc)
         };
@@ -376,8 +503,9 @@ async fn upload_document(State(state): State<AppState>, mut multipart: Multipart
     Err(AppError::bad_request("the request has no file"))
 }
 
-async fn document_file(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<Response> {
-    let rel: Option<String> = sqlx::query_scalar("SELECT file_path FROM documents WHERE id = $1").bind(&id).fetch_one(&state.db).await?;
+async fn document_file(State(state): State<AppState>, user: User, Path(id): Path<String>) -> ApiResult<Response> {
+    let rel: Option<String> =
+        sqlx::query_scalar("SELECT file_path FROM documents WHERE id = $1 AND user_id = $2").bind(&id).bind(&user.id).fetch_one(&state.db).await?;
     let rel = rel.ok_or_else(AppError::not_found)?;
     let bytes = tokio::fs::read(state.data_dir.join(rel)).await.map_err(|_| AppError::not_found())?;
     Ok(Response::builder()
@@ -386,10 +514,15 @@ async fn document_file(State(state): State<AppState>, Path(id): Path<String>) ->
         .unwrap())
 }
 
-async fn get_document(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<Json<Doc>> {
+async fn get_document(State(state): State<AppState>, user: User, Path(id): Path<String>) -> ApiResult<Json<Doc>> {
     let mut conn = state.db.acquire().await?;
-    sqlx::query("UPDATE documents SET last_opened_at = $1, seen = TRUE WHERE id = $2").bind(db::now()).bind(&id).execute(&mut *conn).await?;
-    Ok(Json(load_doc(&mut conn, &id, true).await?))
+    sqlx::query("UPDATE documents SET last_opened_at = $1, seen = TRUE WHERE id = $2 AND user_id = $3")
+        .bind(db::now())
+        .bind(&id)
+        .bind(&user.id)
+        .execute(&mut *conn)
+        .await?;
+    Ok(Json(load_doc(&mut conn, &user.id, &id, true).await?))
 }
 
 #[derive(Deserialize)]
@@ -407,6 +540,7 @@ struct UpdateBody {
 
 async fn update_document(
     State(state): State<AppState>,
+    user: User,
     Path(id): Path<String>,
     Json(body): Json<UpdateBody>,
 ) -> ApiResult<Json<Doc>> {
@@ -419,7 +553,7 @@ async fn update_document(
     let note = body.note.map(|n| Some(db::clean(n).trim().to_string()).filter(|n| !n.is_empty()));
     let now = db::now();
     let mut tx = state.db.begin().await?;
-    lock_doc(&mut tx, &id).await?;
+    lock_doc(&mut tx, &user.id, &id).await?;
     sqlx::query(
         "UPDATE documents SET
             location = coalesce($2, location),
@@ -430,7 +564,7 @@ async fn update_document(
             note = CASE WHEN $8 THEN $9 ELSE note END,
             saved_at = CASE WHEN $10 THEN $11 ELSE saved_at END,
             updated_at = $11
-         WHERE id = $1",
+         WHERE id = $1 AND user_id = $12",
     )
     .bind(&id)
     .bind(&body.location)
@@ -443,6 +577,7 @@ async fn update_document(
     .bind(note.flatten())
     .bind(body.bump == Some(true))
     .bind(now)
+    .bind(&user.id)
     .execute(&mut *tx)
     .await?;
     if title.is_some() || author.is_some() {
@@ -451,7 +586,7 @@ async fn update_document(
     if let Some(tags) = &body.tags {
         set_tags(&mut tx, &id, tags).await?;
     }
-    let doc = load_doc(&mut tx, &id, false).await?;
+    let doc = load_doc(&mut tx, &user.id, &id, false).await?;
     tx.commit().await?;
     Ok(Json(doc))
 }
@@ -463,16 +598,17 @@ struct BulkMoveBody {
 }
 
 /// Moves each document in one location to a different location.
-async fn bulk_move(State(state): State<AppState>, Json(body): Json<BulkMoveBody>) -> ApiResult<Json<Value>> {
+async fn bulk_move(State(state): State<AppState>, user: User, Json(body): Json<BulkMoveBody>) -> ApiResult<Json<Value>> {
     if !valid_location(&body.from) || !valid_location(&body.to) {
         return Err(AppError::bad_request("unknown location"));
     }
     let mut tx = state.db.begin().await?;
-    db::lock(&mut tx, db::Lock::ManyDocuments).await?;
-    let done = sqlx::query("UPDATE documents SET location = $1, updated_at = $2 WHERE location = $3 AND deleted_at IS NULL")
+    db::lock(&mut tx, db::Lock::ManyDocuments, &user.id).await?;
+    let done = sqlx::query("UPDATE documents SET location = $1, updated_at = $2 WHERE location = $3 AND user_id = $4 AND deleted_at IS NULL")
         .bind(body.to)
         .bind(db::now())
         .bind(body.from)
+        .bind(&user.id)
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
@@ -485,7 +621,7 @@ struct DeleteParams {
 }
 
 /// Deletes the uploaded files of documents that are gone from the database.
-async fn remove_files(state: &AppState, files: impl IntoIterator<Item = Option<String>>) {
+pub async fn remove_files(state: &AppState, files: impl IntoIterator<Item = Option<String>>) {
     for rel in files.into_iter().flatten() {
         if let Err(e) = tokio::fs::remove_file(state.data_dir.join(&rel)).await {
             tracing::warn!("could not delete the file {rel}: {e}");
@@ -495,38 +631,43 @@ async fn remove_files(state: &AppState, files: impl IntoIterator<Item = Option<S
 
 async fn delete_document(
     State(state): State<AppState>,
+    user: User,
     Path(id): Path<String>,
     Query(p): Query<DeleteParams>,
 ) -> ApiResult<Json<Value>> {
     if p.permanent == Some(true) {
-        let file: Option<String> =
-            sqlx::query_scalar("DELETE FROM documents WHERE id = $1 RETURNING file_path").bind(&id).fetch_one(&state.db).await?;
+        let file: Option<String> = sqlx::query_scalar("DELETE FROM documents WHERE id = $1 AND user_id = $2 RETURNING file_path")
+            .bind(&id)
+            .bind(&user.id)
+            .fetch_one(&state.db)
+            .await?;
         remove_files(&state, [file]).await;
     } else {
-        sqlx::query("UPDATE documents SET deleted_at = $1 WHERE id = $2").bind(db::now()).bind(&id).execute(&state.db).await?;
+        let done = sqlx::query("UPDATE documents SET deleted_at = $1 WHERE id = $2 AND user_id = $3").bind(db::now()).bind(&id).bind(&user.id);
+        found(done.execute(&state.db).await?)?;
     }
     Ok(Json(json!({ "ok": true })))
 }
 
-async fn restore_document(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<Json<Doc>> {
+async fn restore_document(State(state): State<AppState>, user: User, Path(id): Path<String>) -> ApiResult<Json<Doc>> {
     let mut tx = state.db.begin().await?;
-    let (status, category) = lock_doc(&mut tx, &id).await?;
-    sqlx::query("UPDATE documents SET deleted_at = NULL WHERE id = $1").bind(&id).execute(&mut *tx).await?;
+    let (status, category) = lock_doc(&mut tx, &user.id, &id).await?;
+    sqlx::query("UPDATE documents SET deleted_at = NULL WHERE id = $1 AND user_id = $2").bind(&id).bind(&user.id).execute(&mut *tx).await?;
     // The worker skips documents in the Trash. A restored document that was still waiting gets a new job.
     if status == "processing" && !jobs::has_active_job(&mut tx, &id).await? {
-        enqueue_for(&mut tx, &id, &category).await?;
+        enqueue_for(&mut tx, &user.id, &id, &category).await?;
     }
-    let doc = load_doc(&mut tx, &id, false).await?;
+    let doc = load_doc(&mut tx, &user.id, &id, false).await?;
     tx.commit().await?;
     state.jobs.notify_one();
     Ok(Json(doc))
 }
 
 /// Adds the job that reads a document again. Wake the worker after the commit.
-async fn enqueue_for(tx: &mut PgConnection, id: &str, category: &str) -> sqlx::Result<()> {
+async fn enqueue_for(tx: &mut PgConnection, user: &UserId, id: &str, category: &str) -> sqlx::Result<()> {
     let kind = jobs::kind_for(category);
     let (title, imported): (String, bool) =
-        sqlx::query_as("SELECT title, import_id IS NOT NULL FROM documents WHERE id = $1").bind(id).fetch_one(&mut *tx).await?;
+        sqlx::query_as("SELECT title, import_id IS NOT NULL FROM documents WHERE id = $1 AND user_id = $2").bind(id).bind(user).fetch_one(&mut *tx).await?;
     let payload = if kind == jobs::EXTRACT_PDF {
         Some(jobs::pdf_payload(&title))
     } else if imported {
@@ -535,14 +676,14 @@ async fn enqueue_for(tx: &mut PgConnection, id: &str, category: &str) -> sqlx::R
     } else {
         None
     };
-    jobs::enqueue(tx, kind, id, payload.as_ref(), Utc::now()).await?;
+    jobs::enqueue(tx, user, kind, id, payload.as_ref(), Utc::now()).await?;
     Ok(())
 }
 
 /// Runs the processing of a failed document again.
-async fn retry_document(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<Json<Doc>> {
+async fn retry_document(State(state): State<AppState>, user: User, Path(id): Path<String>) -> ApiResult<Json<Doc>> {
     let mut tx = state.db.begin().await?;
-    let (status, category) = lock_doc(&mut tx, &id).await?;
+    let (status, category) = lock_doc(&mut tx, &user.id, &id).await?;
     if status != "failed" {
         return Err(AppError::bad_request(if status == "processing" {
             "Margin is still reading this document"
@@ -550,24 +691,25 @@ async fn retry_document(State(state): State<AppState>, Path(id): Path<String>) -
             "only a document that failed can be tried again"
         }));
     }
-    sqlx::query("UPDATE documents SET status = 'processing', error = NULL, updated_at = $1 WHERE id = $2")
+    sqlx::query("UPDATE documents SET status = 'processing', error = NULL, updated_at = $1 WHERE id = $2 AND user_id = $3")
         .bind(db::now())
         .bind(&id)
+        .bind(&user.id)
         .execute(&mut *tx)
         .await?;
-    enqueue_for(&mut tx, &id, &category).await?;
-    let doc = load_doc(&mut tx, &id, false).await?;
+    enqueue_for(&mut tx, &user.id, &id, &category).await?;
+    let doc = load_doc(&mut tx, &user.id, &id, false).await?;
     tx.commit().await?;
     state.jobs.notify_one();
     Ok(Json(doc))
 }
 
-async fn empty_trash(State(state): State<AppState>) -> ApiResult<Json<Value>> {
+async fn empty_trash(State(state): State<AppState>, user: User) -> ApiResult<Json<Value>> {
     // One statement: a document that is restored at the same time is either gone or safe, never half deleted.
     let mut tx = state.db.begin().await?;
-    db::lock(&mut tx, db::Lock::ManyDocuments).await?;
+    db::lock(&mut tx, db::Lock::ManyDocuments, &user.id).await?;
     let files: Vec<Option<String>> =
-        sqlx::query_scalar("DELETE FROM documents WHERE deleted_at IS NOT NULL RETURNING file_path").fetch_all(&mut *tx).await?;
+        sqlx::query_scalar("DELETE FROM documents WHERE user_id = $1 AND deleted_at IS NOT NULL RETURNING file_path").bind(&user.id).fetch_all(&mut *tx).await?;
     tx.commit().await?;
     let n = files.len();
     remove_files(&state, files).await;
@@ -614,23 +756,31 @@ fn row_to_highlight(r: &PgRow) -> sqlx::Result<Highlight> {
     })
 }
 
-async fn load_highlight(conn: &mut PgConnection, id: &str) -> sqlx::Result<Highlight> {
-    row_to_highlight(&sqlx::query(AssertSqlSafe(format!("{SELECT_HL} WHERE h.id = $1"))).bind(id).fetch_one(conn).await?)
+/// A highlight belongs to the user of its document.
+async fn load_highlight(conn: &mut PgConnection, user: &UserId, id: &str) -> sqlx::Result<Highlight> {
+    let sql = format!("{SELECT_HL} JOIN documents d ON d.id = h.doc_id WHERE h.id = $1 AND d.user_id = $2");
+    row_to_highlight(&sqlx::query(AssertSqlSafe(sql)).bind(id).bind(user).fetch_one(conn).await?)
 }
 
-async fn list_doc_highlights(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<Json<Vec<Highlight>>> {
-    let sql = format!("{SELECT_HL} WHERE h.doc_id = $1 ORDER BY coalesce(h.page, 0), h.start_offset, h.created_at, h.id");
-    let rows = sqlx::query(AssertSqlSafe(sql)).bind(id).fetch_all(&state.db).await?;
+async fn list_doc_highlights(State(state): State<AppState>, user: User, Path(id): Path<String>) -> ApiResult<Json<Vec<Highlight>>> {
+    let mut conn = state.db.acquire().await?;
+    sqlx::query("SELECT 1 FROM documents WHERE id = $1 AND user_id = $2").bind(&id).bind(&user.id).fetch_one(&mut *conn).await?;
+    let sql = format!(
+        "{SELECT_HL} JOIN documents d ON d.id = h.doc_id WHERE h.doc_id = $1 AND d.user_id = $2
+         ORDER BY coalesce(h.page, 0), h.start_offset, h.created_at, h.id"
+    );
+    let rows = sqlx::query(AssertSqlSafe(sql)).bind(&id).bind(&user.id).fetch_all(&mut *conn).await?;
     Ok(Json(rows.iter().map(row_to_highlight).collect::<sqlx::Result<_>>()?))
 }
 
-async fn list_highlights(State(state): State<AppState>) -> ApiResult<Json<Vec<Highlight>>> {
+async fn list_highlights(State(state): State<AppState>, user: User) -> ApiResult<Json<Vec<Highlight>>> {
     let rows = sqlx::query(
         "SELECT h.id, h.doc_id, h.text, h.note, h.color, h.tags, h.start_offset, h.end_offset, h.created_at,
             h.updated_at, h.page, d.title AS doc_title
          FROM highlights h JOIN documents d ON d.id = h.doc_id
-         WHERE d.deleted_at IS NULL ORDER BY h.created_at DESC, h.id LIMIT 500",
+         WHERE d.user_id = $1 AND d.deleted_at IS NULL ORDER BY h.created_at DESC, h.id LIMIT 500",
     )
+    .bind(&user.id)
     .fetch_all(&state.db)
     .await?;
     let row = |r: &PgRow| Ok(Highlight { doc_title: r.try_get("doc_title")?, ..row_to_highlight(r)? });
@@ -652,6 +802,7 @@ struct HighlightBody {
 
 async fn create_highlight(
     State(state): State<AppState>,
+    user: User,
     Path(doc_id): Path<String>,
     Json(body): Json<HighlightBody>,
 ) -> ApiResult<Json<Highlight>> {
@@ -664,6 +815,7 @@ async fn create_highlight(
     let id = uuid::Uuid::new_v4().to_string();
     let now = db::now();
     let mut tx = state.db.begin().await?;
+    lock_doc(&mut tx, &user.id, &doc_id).await?;
     sqlx::query(
         "INSERT INTO highlights (id, doc_id, text, note, color, tags, start_offset, end_offset, page, created_at, updated_at)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10)",
@@ -680,8 +832,8 @@ async fn create_highlight(
     .bind(now)
     .execute(&mut *tx)
     .await?;
-    sqlx::query("UPDATE documents SET updated_at = $1 WHERE id = $2").bind(now).bind(&doc_id).execute(&mut *tx).await?;
-    let highlight = load_highlight(&mut tx, &id).await?;
+    sqlx::query("UPDATE documents SET updated_at = $1 WHERE id = $2 AND user_id = $3").bind(now).bind(&doc_id).bind(&user.id).execute(&mut *tx).await?;
+    let highlight = load_highlight(&mut tx, &user.id, &id).await?;
     tx.commit().await?;
     Ok(Json(highlight))
 }
@@ -695,6 +847,7 @@ struct HighlightPatch {
 
 async fn update_highlight(
     State(state): State<AppState>,
+    user: User,
     Path(id): Path<String>,
     Json(body): Json<HighlightPatch>,
 ) -> ApiResult<Json<Highlight>> {
@@ -702,7 +855,7 @@ async fn update_highlight(
     let mut conn = state.db.acquire().await?;
     sqlx::query(
         "UPDATE highlights SET note = CASE WHEN $2 THEN $3 ELSE note END, color = coalesce($4, color), tags = coalesce($5, tags), updated_at = $6
-         WHERE id = $1",
+         WHERE id = $1 AND EXISTS (SELECT 1 FROM documents d WHERE d.id = doc_id AND d.user_id = $7)",
     )
     .bind(&id)
     .bind(note.is_some())
@@ -710,23 +863,26 @@ async fn update_highlight(
     .bind(body.color)
     .bind(body.tags.map(|t| t.into_iter().map(db::clean).collect::<Vec<_>>()))
     .bind(db::now())
+    .bind(&user.id)
     .execute(&mut *conn)
     .await?;
-    Ok(Json(load_highlight(&mut conn, &id).await?))
+    Ok(Json(load_highlight(&mut conn, &user.id, &id).await?))
 }
 
-async fn delete_highlight(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
-    sqlx::query("DELETE FROM highlights WHERE id = $1").bind(id).execute(&state.db).await?;
+async fn delete_highlight(State(state): State<AppState>, user: User, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    let done = sqlx::query("DELETE FROM highlights h USING documents d WHERE h.id = $1 AND d.id = h.doc_id AND d.user_id = $2").bind(id).bind(&user.id);
+    found(done.execute(&state.db).await?)?;
     Ok(Json(json!({ "ok": true })))
 }
 
 // ---------------------------------------------------------------- tags
 
-async fn list_tags(State(state): State<AppState>) -> ApiResult<Json<Vec<Value>>> {
+async fn list_tags(State(state): State<AppState>, user: User) -> ApiResult<Json<Vec<Value>>> {
     let rows: Vec<(String, i64)> = sqlx::query_as(
         "SELECT t.name, count(*) FROM doc_tags t JOIN documents d ON d.id = t.doc_id
-         WHERE d.deleted_at IS NULL GROUP BY t.name ORDER BY t.name COLLATE \"C\"",
+         WHERE d.user_id = $1 AND d.deleted_at IS NULL GROUP BY t.name ORDER BY t.name COLLATE \"C\"",
     )
+    .bind(&user.id)
     .fetch_all(&state.db)
     .await?;
     Ok(Json(rows.into_iter().map(|(name, count)| json!({ "name": name, "count": count })).collect()))
@@ -747,23 +903,24 @@ struct ViewRow {
     sort: String,
 }
 
-async fn count_view(state: &AppState, query: &str) -> Option<i64> {
+async fn count_view(state: &AppState, user: &UserId, query: &str) -> Option<i64> {
     let mut args = vec![];
-    let clause = filter::compile(query, &mut args).ok()?;
+    let clause = filter::compile(user, query, &mut args).ok()?;
     let sql = format!("SELECT count(*) FROM documents d WHERE d.deleted_at IS NULL AND {clause}");
     filter::query(sql, args).fetch_one(&state.db).await.ok()?.try_get(0).ok()
 }
 
 /// All views with their counts. Call this after the commit of a change: a count that fails must not undo it.
-async fn views_json(state: &AppState) -> sqlx::Result<Vec<Value>> {
+async fn views_json(state: &AppState, user: &UserId) -> sqlx::Result<Vec<Value>> {
     let rows: Vec<ViewRow> = sqlx::query_as(
-        "SELECT id, name, query, icon, pinned, on_home, show_count, split, sort FROM views ORDER BY position, created_at, id",
+        "SELECT id, name, query, icon, pinned, on_home, show_count, split, sort FROM views WHERE user_id = $1 ORDER BY position, created_at, id",
     )
+    .bind(user)
     .fetch_all(&state.db)
     .await?;
     let mut out = vec![];
     for v in rows {
-        let count = if v.show_count { count_view(state, &v.query).await } else { None };
+        let count = if v.show_count { count_view(state, user, &v.query).await } else { None };
         out.push(json!({
             "id": v.id, "name": v.name, "query": v.query, "icon": v.icon, "pinned": v.pinned, "on_home": v.on_home,
             "show_count": v.show_count, "split": v.split, "sort": v.sort, "count": count,
@@ -772,8 +929,8 @@ async fn views_json(state: &AppState) -> sqlx::Result<Vec<Value>> {
     Ok(out)
 }
 
-async fn list_views(State(state): State<AppState>) -> ApiResult<Json<Vec<Value>>> {
-    Ok(Json(views_json(&state).await?))
+async fn list_views(State(state): State<AppState>, user: User) -> ApiResult<Json<Vec<Value>>> {
+    Ok(Json(views_json(&state, &user.id).await?))
 }
 
 #[derive(Deserialize)]
@@ -788,7 +945,7 @@ struct ViewBody {
     sort: Option<String>,
 }
 
-async fn apply_view(conn: &mut PgConnection, id: &str, body: ViewBody) -> ApiResult<()> {
+async fn apply_view(conn: &mut PgConnection, user: &UserId, id: &str, body: ViewBody) -> ApiResult<()> {
     let name = body.name.map(|n| db::clean(n).trim().to_string()).filter(|n| !n.is_empty());
     let query = body.query.map(|q| q.trim().to_string());
     if let Some(query) = &query {
@@ -799,11 +956,11 @@ async fn apply_view(conn: &mut PgConnection, id: &str, body: ViewBody) -> ApiRes
     }
     // An empty icon removes it.
     let icon = body.icon.map(|i| Some(db::clean(i).trim().to_string()).filter(|i| !i.is_empty()));
-    sqlx::query(
+    let done = sqlx::query(
         "UPDATE views SET name = coalesce($2, name), query = coalesce($3, query), icon = CASE WHEN $4 THEN $5 ELSE icon END,
             pinned = coalesce($6, pinned), on_home = coalesce($7, on_home), show_count = coalesce($8, show_count),
             split = coalesce($9, split), sort = coalesce($10, sort)
-         WHERE id = $1",
+         WHERE id = $1 AND user_id = $11",
     )
     .bind(id)
     .bind(name)
@@ -815,55 +972,59 @@ async fn apply_view(conn: &mut PgConnection, id: &str, body: ViewBody) -> ApiRes
     .bind(body.show_count)
     .bind(body.split)
     .bind(body.sort)
+    .bind(user)
     .execute(conn)
     .await?;
-    Ok(())
+    found(done)
 }
 
-async fn create_view(State(state): State<AppState>, Json(body): Json<ViewBody>) -> ApiResult<Json<Value>> {
+async fn create_view(State(state): State<AppState>, user: User, Json(body): Json<ViewBody>) -> ApiResult<Json<Value>> {
     let name = body.name.as_deref().map(str::trim).filter(|n| !n.is_empty()).ok_or_else(|| AppError::bad_request("the view needs a name"))?;
     let query = body.query.as_deref().map(str::trim).unwrap_or("");
     filter::check(query).map_err(AppError::bad_request)?;
     let id = uuid::Uuid::new_v4().to_string();
     let mut tx = state.db.begin().await?;
-    db::lock(&mut tx, db::Lock::AddView).await?;
+    db::lock(&mut tx, db::Lock::AddView, &user.id).await?;
     sqlx::query(
-        "INSERT INTO views (id, name, query, position, created_at)
-         SELECT $1, $2, $3, coalesce(max(position), 0) + 1, $4 FROM views",
+        "INSERT INTO views (id, name, query, position, created_at, user_id)
+         SELECT $1, $2, $3, coalesce(max(position), 0) + 1, $4, $5 FROM views WHERE user_id = $5",
     )
     .bind(&id)
     .bind(name)
     .bind(query)
     .bind(db::now())
+    .bind(&user.id)
     .execute(&mut *tx)
     .await?;
-    apply_view(&mut tx, &id, body).await?;
+    apply_view(&mut tx, &user.id, &id, body).await?;
     tx.commit().await?;
-    Ok(Json(json!({ "id": id, "views": views_json(&state).await? })))
+    Ok(Json(json!({ "id": id, "views": views_json(&state, &user.id).await? })))
 }
 
 async fn update_view(
     State(state): State<AppState>,
+    user: User,
     Path(id): Path<String>,
     Json(body): Json<ViewBody>,
 ) -> ApiResult<Json<Vec<Value>>> {
-    apply_view(&mut *state.db.acquire().await?, &id, body).await?;
-    Ok(Json(views_json(&state).await?))
+    apply_view(&mut *state.db.acquire().await?, &user.id, &id, body).await?;
+    Ok(Json(views_json(&state, &user.id).await?))
 }
 
-async fn delete_view(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<Json<Vec<Value>>> {
-    sqlx::query("DELETE FROM views WHERE id = $1").bind(id).execute(&state.db).await?;
-    Ok(Json(views_json(&state).await?))
+async fn delete_view(State(state): State<AppState>, user: User, Path(id): Path<String>) -> ApiResult<Json<Vec<Value>>> {
+    found(sqlx::query("DELETE FROM views WHERE id = $1 AND user_id = $2").bind(id).bind(&user.id).execute(&state.db).await?)?;
+    Ok(Json(views_json(&state, &user.id).await?))
 }
 
 // ---------------------------------------------------------------- feeds
 
-async fn feeds_json(state: &AppState) -> sqlx::Result<Vec<Value>> {
+async fn feeds_json(state: &AppState, user: &UserId) -> sqlx::Result<Vec<Value>> {
     let rows = sqlx::query(
         "SELECT f.id, f.url, f.title, f.site_url, f.folder, f.last_fetched_at, f.last_error,
             (SELECT count(*) FROM documents d WHERE d.feed_id = f.id AND d.location = 'feed' AND NOT d.seen AND d.deleted_at IS NULL) AS unseen
-         FROM feeds f ORDER BY lower(f.title) COLLATE \"C\", f.created_at, f.id",
+         FROM feeds f WHERE f.user_id = $1 ORDER BY lower(f.title) COLLATE \"C\", f.created_at, f.id",
     )
+    .bind(user)
     .fetch_all(&state.db)
     .await?;
     rows.iter()
@@ -882,8 +1043,8 @@ async fn feeds_json(state: &AppState) -> sqlx::Result<Vec<Value>> {
         .collect()
 }
 
-async fn list_feeds(State(state): State<AppState>) -> ApiResult<Json<Vec<Value>>> {
-    Ok(Json(feeds_json(&state).await?))
+async fn list_feeds(State(state): State<AppState>, user: User) -> ApiResult<Json<Vec<Value>>> {
+    Ok(Json(feeds_json(&state, &user.id).await?))
 }
 
 #[derive(Deserialize)]
@@ -892,29 +1053,30 @@ struct FeedBody {
     folder: Option<String>,
 }
 
-async fn add_feed(State(state): State<AppState>, Json(body): Json<FeedBody>) -> ApiResult<Json<Vec<Value>>> {
+async fn add_feed(State(state): State<AppState>, user: User, Json(body): Json<FeedBody>) -> ApiResult<Json<Vec<Value>>> {
     let mut url = body.url.trim().to_string();
     if !url.starts_with("http://") && !url.starts_with("https://") {
         url = format!("https://{url}");
     }
     let (final_url, feed) = feeds::fetch_feed(&state.http, &url)
         .await
-        .map_err(|e| AppError::bad_request(format!("{e:#}")))?;
+        .map_err(|e| AppError::bad_request(feeds::error_text(&e)))?;
     let title = db::clean(feeds::feed_title(&feed, &final_url));
-    // Nothing happens if there is a subscription to this address already.
-    sqlx::query("INSERT INTO feeds (id, url, title, site_url, folder, created_at) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING")
+    // Nothing happens if the user has a subscription to this address already.
+    sqlx::query("INSERT INTO feeds (id, url, title, site_url, folder, created_at, user_id) VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT DO NOTHING")
         .bind(uuid::Uuid::new_v4().to_string())
         .bind(&final_url)
         .bind(&title)
         .bind(feeds::feed_site_url(&feed).map(db::clean))
         .bind(body.folder.map(db::clean))
         .bind(db::now())
+        .bind(&user.id)
         .execute(&state.db)
         .await?;
-    let id: String = sqlx::query_scalar("SELECT id FROM feeds WHERE url = $1").bind(&final_url).fetch_one(&state.db).await?;
+    let id: String = sqlx::query_scalar("SELECT id FROM feeds WHERE url = $1 AND user_id = $2").bind(&final_url).bind(&user.id).fetch_one(&state.db).await?;
     // A new subscription starts with its 20 most recent items.
     feeds::store_entries(&state, &id, &title, &feed, 20).await?;
-    Ok(Json(feeds_json(&state).await?))
+    Ok(Json(feeds_json(&state, &user.id).await?))
 }
 
 #[derive(Deserialize)]
@@ -923,39 +1085,47 @@ struct FeedPatch {
     folder: Option<String>,
 }
 
+/// Locks a feed of this user until the transaction ends. A refresh that runs at this time locks the feed too.
+async fn lock_feed(tx: &mut PgConnection, user: &UserId, id: &str) -> sqlx::Result<()> {
+    sqlx::query("SELECT 1 FROM feeds WHERE id = $1 AND user_id = $2 FOR UPDATE").bind(id).bind(user).fetch_one(tx).await?;
+    Ok(())
+}
+
 async fn update_feed(
     State(state): State<AppState>,
+    user: User,
     Path(id): Path<String>,
     Json(body): Json<FeedPatch>,
 ) -> ApiResult<Json<Vec<Value>>> {
     let mut tx = state.db.begin().await?;
-    db::lock(&mut tx, db::Lock::ManyDocuments).await?;
+    db::lock(&mut tx, db::Lock::ManyDocuments, &user.id).await?;
+    lock_feed(&mut tx, &user.id, &id).await?;
     if let Some(t) = body.title.map(|t| db::clean(t).trim().to_string()).filter(|t| !t.is_empty()) {
-        sqlx::query("UPDATE feeds SET title = $1 WHERE id = $2").bind(&t).bind(&id).execute(&mut *tx).await?;
-        sqlx::query("UPDATE documents SET site_name = $1 WHERE feed_id = $2").bind(&t).bind(&id).execute(&mut *tx).await?;
+        sqlx::query("UPDATE feeds SET title = $1 WHERE id = $2 AND user_id = $3").bind(&t).bind(&id).bind(&user.id).execute(&mut *tx).await?;
+        sqlx::query("UPDATE documents SET site_name = $1 WHERE feed_id = $2 AND user_id = $3").bind(&t).bind(&id).bind(&user.id).execute(&mut *tx).await?;
     }
     if let Some(f) = body.folder {
         let f = Some(db::clean(f).trim().to_string()).filter(|f| !f.is_empty());
-        sqlx::query("UPDATE feeds SET folder = $1 WHERE id = $2").bind(f).bind(&id).execute(&mut *tx).await?;
+        sqlx::query("UPDATE feeds SET folder = $1 WHERE id = $2 AND user_id = $3").bind(f).bind(&id).bind(&user.id).execute(&mut *tx).await?;
     }
     tx.commit().await?;
-    Ok(Json(feeds_json(&state).await?))
+    Ok(Json(feeds_json(&state, &user.id).await?))
 }
 
-async fn delete_feed(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<Json<Vec<Value>>> {
+async fn delete_feed(State(state): State<AppState>, user: User, Path(id): Path<String>) -> ApiResult<Json<Vec<Value>>> {
     let mut tx = state.db.begin().await?;
-    db::lock(&mut tx, db::Lock::ManyDocuments).await?;
-    // A refresh that runs at this time locks the feed too. It must not add items between the two deletes.
-    sqlx::query("SELECT 1 FROM feeds WHERE id = $1 FOR UPDATE").bind(&id).execute(&mut *tx).await?;
+    db::lock(&mut tx, db::Lock::ManyDocuments, &user.id).await?;
+    // A refresh must not add items between the two deletes.
+    lock_feed(&mut tx, &user.id, &id).await?;
     // Items that are still in the Feed go away with the subscription. Items moved to the Library stay.
-    sqlx::query("DELETE FROM documents WHERE feed_id = $1 AND location = 'feed'").bind(&id).execute(&mut *tx).await?;
-    sqlx::query("DELETE FROM feeds WHERE id = $1").bind(&id).execute(&mut *tx).await?;
+    sqlx::query("DELETE FROM documents WHERE feed_id = $1 AND user_id = $2 AND location = 'feed'").bind(&id).bind(&user.id).execute(&mut *tx).await?;
+    sqlx::query("DELETE FROM feeds WHERE id = $1 AND user_id = $2").bind(&id).bind(&user.id).execute(&mut *tx).await?;
     tx.commit().await?;
-    Ok(Json(feeds_json(&state).await?))
+    Ok(Json(feeds_json(&state, &user.id).await?))
 }
 
-async fn refresh_feeds(State(state): State<AppState>) -> ApiResult<Json<Value>> {
-    let added = feeds::refresh_all(&state).await;
+async fn refresh_feeds(State(state): State<AppState>, user: User) -> ApiResult<Json<Value>> {
+    let added = feeds::refresh(&state, Some(&user.id)).await;
     Ok(Json(json!({ "added": added })))
 }
 
@@ -964,11 +1134,15 @@ struct MarkSeenBody {
     feed_id: Option<String>,
 }
 
-async fn mark_feed_seen(State(state): State<AppState>, Json(body): Json<MarkSeenBody>) -> ApiResult<Json<Value>> {
+async fn mark_feed_seen(State(state): State<AppState>, user: User, Json(body): Json<MarkSeenBody>) -> ApiResult<Json<Value>> {
     let mut tx = state.db.begin().await?;
-    db::lock(&mut tx, db::Lock::ManyDocuments).await?;
-    let done = sqlx::query("UPDATE documents SET seen = TRUE WHERE location = 'feed' AND ($1::text IS NULL OR feed_id = $1)")
+    db::lock(&mut tx, db::Lock::ManyDocuments, &user.id).await?;
+    if let Some(feed) = &body.feed_id {
+        lock_feed(&mut tx, &user.id, feed).await?;
+    }
+    let done = sqlx::query("UPDATE documents SET seen = TRUE WHERE user_id = $2 AND location = 'feed' AND ($1::text IS NULL OR feed_id = $1)")
         .bind(body.feed_id)
+        .bind(&user.id)
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
@@ -977,13 +1151,14 @@ async fn mark_feed_seen(State(state): State<AppState>, Json(body): Json<MarkSeen
 
 // ---------------------------------------------------------------- settings
 
-async fn get_settings(State(state): State<AppState>) -> ApiResult<Json<Value>> {
-    let value: Option<Value> = sqlx::query_scalar("SELECT value FROM settings WHERE key = 'client'").fetch_optional(&state.db).await?;
+async fn get_settings(State(state): State<AppState>, user: User) -> ApiResult<Json<Value>> {
+    let value: Option<Value> =
+        sqlx::query_scalar("SELECT value FROM user_settings WHERE user_id = $1 AND key = 'client'").bind(&user.id).fetch_optional(&state.db).await?;
     Ok(Json(value.unwrap_or_else(|| json!({}))))
 }
 
-async fn put_settings(State(state): State<AppState>, Json(body): Json<Value>) -> ApiResult<Json<Value>> {
-    db::set_setting(&mut *state.db.acquire().await?, "client", &body).await?;
+async fn put_settings(State(state): State<AppState>, user: User, Json(body): Json<Value>) -> ApiResult<Json<Value>> {
+    db::set_user_setting(&mut *state.db.acquire().await?, &user.id, "client", &body).await?;
     Ok(Json(body))
 }
 
@@ -999,20 +1174,21 @@ struct ImportPlan {
     existing_feeds: usize,
 }
 
-async fn plan_import(conn: &mut PgConnection, parsed: import::Parsed) -> sqlx::Result<ImportPlan> {
+async fn plan_import(conn: &mut PgConnection, user: &UserId, parsed: import::Parsed) -> sqlx::Result<ImportPlan> {
     let urls: Vec<&str> = parsed.items.iter().map(|i| i.url.as_str()).collect();
     let known: Vec<String> = sqlx::query_scalar(
         "SELECT u.url FROM unnest($1::text[]) AS u (url)
-         WHERE EXISTS (SELECT 1 FROM documents d WHERE d.url = u.url AND d.deleted_at IS NULL AND d.location != 'feed')",
+         WHERE EXISTS (SELECT 1 FROM documents d WHERE d.url = u.url AND d.user_id = $2 AND d.deleted_at IS NULL AND d.location != 'feed')",
     )
     .bind(&urls)
+    .bind(user)
     .fetch_all(&mut *conn)
     .await?;
     let known: HashSet<String> = known.into_iter().collect();
     let new_items: Vec<usize> = (0..parsed.items.len()).filter(|&i| !known.contains(&parsed.items[i].url)).collect();
 
     let urls: Vec<&str> = parsed.feeds.iter().map(|f| f.url.as_str()).collect();
-    let known: Vec<String> = sqlx::query_scalar("SELECT url FROM feeds WHERE url = ANY($1)").bind(&urls).fetch_all(conn).await?;
+    let known: Vec<String> = sqlx::query_scalar("SELECT url FROM feeds WHERE url = ANY($1) AND user_id = $2").bind(&urls).bind(user).fetch_all(conn).await?;
     let known: HashSet<String> = known.into_iter().collect();
     let new_feeds: Vec<usize> = (0..parsed.feeds.len()).filter(|&i| !known.contains(&parsed.feeds[i].url)).collect();
 
@@ -1071,7 +1247,7 @@ fn plan_summary(plan: &ImportPlan, filename: &str, unread: &str, allowed: &[Stri
 /// Reads an export of another app. With `dry_run=true` it only says what an import would add. Otherwise it
 /// adds the links as placeholders and the feeds as subscriptions, in one transaction, and the job queue
 /// fetches them afterwards with low priority.
-async fn import_file(State(state): State<AppState>, mut multipart: Multipart) -> ApiResult<Json<Value>> {
+async fn import_file(State(state): State<AppState>, user: User, mut multipart: Multipart) -> ApiResult<Json<Value>> {
     let mut file: Option<(String, Vec<u8>)> = None;
     let mut unread = "inbox".to_string();
     let mut allowed: Vec<String> = vec![];
@@ -1124,15 +1300,15 @@ async fn import_file(State(state): State<AppState>, mut multipart: Multipart) ->
     let mut tx = state.db.begin().await?;
     if !dry_run {
         // The check for links that are here already and the inserts belong together.
-        db::lock(&mut tx, db::Lock::AddLinks).await?;
+        db::lock(&mut tx, db::Lock::AddLinks, &user.id).await?;
     }
-    let plan = plan_import(&mut tx, parsed).await?;
+    let plan = plan_import(&mut tx, &user.id, parsed).await?;
     let mut summary = plan_summary(&plan, &filename, &unread, &allowed);
     // A file with nothing new leaves no import behind.
     if dry_run || (plan.new_items.is_empty() && plan.new_feeds.is_empty()) {
         return Ok(Json(summary));
     }
-    let import_id = store_import(&mut tx, &plan, &filename, &unread, &allowed).await?;
+    let import_id = store_import(&mut tx, &user.id, &plan, &filename, &unread, &allowed).await?;
     tx.commit().await?;
     state.jobs.notify_one();
     summary["import_id"] = json!(import_id);
@@ -1142,10 +1318,17 @@ async fn import_file(State(state): State<AppState>, mut multipart: Multipart) ->
 /// How many links of an import go to the database in one statement.
 const IMPORT_BATCH: usize = 500;
 
-async fn store_import(tx: &mut PgConnection, plan: &ImportPlan, filename: &str, unread: &str, allowed: &[String]) -> sqlx::Result<i64> {
+async fn store_import(
+    tx: &mut PgConnection,
+    user: &UserId,
+    plan: &ImportPlan,
+    filename: &str,
+    unread: &str,
+    allowed: &[String],
+) -> sqlx::Result<i64> {
     let import_id: i64 = sqlx::query_scalar(
-        "INSERT INTO imports (format, filename, created_at, links, feeds, existing, invalid, duplicates)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id",
+        "INSERT INTO imports (format, filename, created_at, links, feeds, existing, invalid, duplicates, user_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id",
     )
     .bind(plan.parsed.format.unwrap_or(import::Format::Csv).id())
     .bind(db::clean(filename))
@@ -1155,6 +1338,7 @@ async fn store_import(tx: &mut PgConnection, plan: &ImportPlan, filename: &str, 
     .bind((plan.existing_links + plan.existing_feeds) as i64)
     .bind(plan.parsed.invalid as i64)
     .bind(plan.parsed.duplicates as i64)
+    .bind(user)
     .fetch_one(&mut *tx)
     .await?;
     let now = db::now();
@@ -1182,8 +1366,8 @@ async fn store_import(tx: &mut PgConnection, plan: &ImportPlan, filename: &str, 
             ids.push(id);
         }
         sqlx::query(
-            "INSERT INTO documents (id, url, title, site_name, image_url, note, location, saved_at, category, seen, status, updated_at, import_id)
-             SELECT n.*, 'article', TRUE, 'processing', $1, $2
+            "INSERT INTO documents (id, url, title, site_name, image_url, note, location, saved_at, category, seen, status, updated_at, import_id, user_id)
+             SELECT n.*, 'article', TRUE, 'processing', $1, $2, $11
              FROM unnest($3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::text[], $9::text[], $10::timestamptz[]) AS n",
         )
         .bind(now)
@@ -1196,6 +1380,7 @@ async fn store_import(tx: &mut PgConnection, plan: &ImportPlan, filename: &str, 
         .bind(&notes)
         .bind(&locations)
         .bind(&saved)
+        .bind(user)
         .execute(&mut *tx)
         .await?;
         sqlx::query("INSERT INTO doc_tags (doc_id, name) SELECT * FROM unnest($1::text[], $2::text[]) ON CONFLICT DO NOTHING")
@@ -1204,31 +1389,33 @@ async fn store_import(tx: &mut PgConnection, plan: &ImportPlan, filename: &str, 
             .execute(&mut *tx)
             .await?;
         db::index_titles(tx, &ids, &titles).await?;
-        jobs::enqueue_articles(tx, &ids, &payloads, now).await?;
+        jobs::enqueue_articles(tx, user, &ids, &payloads, now).await?;
     }
     for &i in &plan.new_feeds {
         let f = &plan.parsed.feeds[i];
         let id = uuid::Uuid::new_v4().to_string();
         let title = f.title.clone().or_else(|| parser::host_of(&f.url)).unwrap_or_else(|| f.url.clone());
-        let done = sqlx::query("INSERT INTO feeds (id, url, title, folder, created_at) VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING")
+        let done = sqlx::query("INSERT INTO feeds (id, url, title, folder, created_at, user_id) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING")
             .bind(&id)
             .bind(&f.url)
             .bind(db::clean(title))
             .bind(f.folder.clone().map(db::clean))
             .bind(now)
+            .bind(user)
             .execute(&mut *tx)
             .await?;
         if done.rows_affected() == 1 {
-            jobs::enqueue_with(tx, jobs::REFRESH_FEED, jobs::Target::Feed(&id), None, jobs::PRIORITY_FEED, now).await?;
+            jobs::enqueue_with(tx, user, jobs::REFRESH_FEED, jobs::Target::Feed(&id), None, jobs::PRIORITY_FEED, now).await?;
         }
     }
     Ok(import_id)
 }
 
-async fn list_imports(State(state): State<AppState>) -> ApiResult<Json<Vec<Value>>> {
+async fn list_imports(State(state): State<AppState>, user: User) -> ApiResult<Json<Vec<Value>>> {
     let counts: Vec<(i64, String, i64)> = sqlx::query_as(
-        "SELECT import_id, status, count(*) FROM documents WHERE import_id IS NOT NULL AND deleted_at IS NULL GROUP BY import_id, status",
+        "SELECT import_id, status, count(*) FROM documents WHERE user_id = $1 AND import_id IS NOT NULL AND deleted_at IS NULL GROUP BY import_id, status",
     )
+    .bind(&user.id)
     .fetch_all(&state.db)
     .await?;
     let mut live: HashMap<i64, (i64, i64, i64)> = HashMap::new();
@@ -1241,8 +1428,9 @@ async fn list_imports(State(state): State<AppState>) -> ApiResult<Json<Vec<Value
         }
     }
     let rows = sqlx::query(
-        "SELECT id, format, filename, created_at, links, feeds, existing, invalid, duplicates FROM imports ORDER BY id DESC LIMIT 50",
+        "SELECT id, format, filename, created_at, links, feeds, existing, invalid, duplicates FROM imports WHERE user_id = $1 ORDER BY id DESC LIMIT 50",
     )
+    .bind(&user.id)
     .fetch_all(&state.db)
     .await?;
     let row = |r: &PgRow| {
@@ -1270,32 +1458,41 @@ async fn list_imports(State(state): State<AppState>) -> ApiResult<Json<Vec<Value
     Ok(Json(rows.iter().map(row).collect::<sqlx::Result<_>>()?))
 }
 
+async fn check_import(conn: &mut PgConnection, user: &UserId, id: i64) -> sqlx::Result<()> {
+    sqlx::query("SELECT 1 FROM imports WHERE id = $1 AND user_id = $2").bind(id).bind(user).fetch_one(conn).await?;
+    Ok(())
+}
+
 /// Queues the failed documents of an import again, with low priority.
-async fn retry_import_failed(State(state): State<AppState>, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
+async fn retry_import_failed(State(state): State<AppState>, user: User, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
     let mut tx = state.db.begin().await?;
-    db::lock(&mut tx, db::Lock::ManyDocuments).await?;
+    check_import(&mut tx, &user.id, id).await?;
+    db::lock(&mut tx, db::Lock::ManyDocuments, &user.id).await?;
     let docs: Vec<(String, String)> = sqlx::query_as(
         "UPDATE documents SET status = 'processing', error = NULL, updated_at = $1
-         WHERE import_id = $2 AND status = 'failed' AND deleted_at IS NULL AND category = 'article' RETURNING id, title",
+         WHERE import_id = $2 AND user_id = $3 AND status = 'failed' AND deleted_at IS NULL AND category = 'article' RETURNING id, title",
     )
     .bind(db::now())
     .bind(id)
+    .bind(&user.id)
     .fetch_all(&mut *tx)
     .await?;
     let (ids, payloads): (Vec<String>, Vec<Option<Value>>) =
         docs.into_iter().map(|(id, title)| (id, Some(jobs::article_payload(&title)))).unzip();
-    jobs::enqueue_articles(&mut tx, &ids, &payloads, Utc::now()).await?;
+    jobs::enqueue_articles(&mut tx, &user.id, &ids, &payloads, Utc::now()).await?;
     tx.commit().await?;
     state.jobs.notify_one();
     Ok(Json(json!({ "retried": ids.len() })))
 }
 
 /// Deletes the failed documents of an import for good. Dead links are common in an old library.
-async fn delete_import_failed(State(state): State<AppState>, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
+async fn delete_import_failed(State(state): State<AppState>, user: User, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
     let mut tx = state.db.begin().await?;
-    db::lock(&mut tx, db::Lock::ManyDocuments).await?;
-    let done = sqlx::query("DELETE FROM documents WHERE import_id = $1 AND status = 'failed' AND file_path IS NULL")
+    check_import(&mut tx, &user.id, id).await?;
+    db::lock(&mut tx, db::Lock::ManyDocuments, &user.id).await?;
+    let done = sqlx::query("DELETE FROM documents WHERE import_id = $1 AND user_id = $2 AND status = 'failed' AND file_path IS NULL")
         .bind(id)
+        .bind(&user.id)
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
@@ -1312,21 +1509,23 @@ mod tests {
     struct Api {
         db: TestDb,
         state: AppState,
+        token: String,
     }
 
     impl Api {
+        /// A server whose owner is signed in.
         async fn new() -> Api {
             let db = TestDb::new().await;
-            let data_dir = std::env::temp_dir().join(format!("margin-test-{}", uuid::Uuid::new_v4()));
-            std::fs::create_dir_all(data_dir.join("files")).unwrap();
-            let state = AppState { db: db.pool.clone(), http: reqwest::Client::new(), data_dir, token: None, jobs: Default::default() };
-            Api { db, state }
+            let state = crate::testdb::state(&db);
+            db.run("UPDATE users SET email = 'owner@example.com', password_hash = '', name = 'Owner'").await;
+            let token = auth::start_session(&mut *db.pool.acquire().await.unwrap(), &db.owner, "test").await.unwrap();
+            Api { db, state, token }
         }
 
         async fn call(&self, method: &str, path: &str, body: Value) -> (StatusCode, Value) {
             let req = Request::builder().method(method).uri(path).header("content-type", "application/json");
-            let req = req.body(Body::from(body.to_string())).unwrap();
-            let res = router().with_state(self.state.clone()).oneshot(req).await.unwrap();
+            let req = req.header("authorization", format!("Bearer {}", self.token)).body(Body::from(body.to_string())).unwrap();
+            let res = routes(&self.state).0.with_state(self.state.clone()).oneshot(req).await.unwrap();
             let status = res.status();
             let bytes = axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
             (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
@@ -1339,7 +1538,7 @@ mod tests {
         }
 
         async fn doc(&self, id: &str, title: &str, body: &str) {
-            sqlx::query("INSERT INTO documents (id, title, saved_at, updated_at) VALUES ($1, $2, now(), now())")
+            sqlx::query("INSERT INTO documents (user_id, id, title, saved_at, updated_at) VALUES (owner(), $1, $2, now(), now())")
                 .bind(id)
                 .bind(title)
                 .execute(&self.db.pool)
@@ -1420,8 +1619,8 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn bulk_changes_at_once_do_not_block_each_other() {
         let api = Api::new().await;
-        api.db.run("INSERT INTO documents (id, title, location, saved_at, updated_at)
-            SELECT i::text, 'T', CASE WHEN i % 2 = 0 THEN 'later' ELSE 'shortlist' END, now(), now() FROM generate_series(1, 400) i").await;
+        api.db.run("INSERT INTO documents (user_id, id, title, location, saved_at, updated_at)
+            SELECT owner(), i::text, 'T', CASE WHEN i % 2 = 0 THEN 'later' ELSE 'shortlist' END, now(), now() FROM generate_series(1, 400) i").await;
         for _ in 0..5 {
             futures_all((0..12).map(|i| {
                 let one = format!("/api/documents/{}", i + 1);
@@ -1510,8 +1709,8 @@ mod tests {
     #[tokio::test]
     async fn times_keep_their_form() {
         let api = Api::new().await;
-        api.db.run("INSERT INTO documents (id, title, published_at, published_time, saved_at, updated_at) VALUES
-            ('a', 'A', '2026-11-27T00:00:00+00:00', '2026-11-27T00:00:00Z', '2026-11-27T00:00:00Z', '2026-12-21T13:17:57.3Z')").await;
+        api.db.run("INSERT INTO documents (user_id, id, title, published_at, published_time, saved_at, updated_at) VALUES
+            (owner(), 'a', 'A', '2026-11-27T00:00:00+00:00', '2026-11-27T00:00:00Z', '2026-11-27T00:00:00Z', '2026-12-21T13:17:57.3Z')").await;
         let doc = &api.ok("GET", "/api/documents", json!(null)).await[0];
         assert_eq!(doc["saved_at"], "2026-11-27T00:00:00+00:00");
         assert_eq!(doc["published_at"], "2026-11-27T00:00:00+00:00");

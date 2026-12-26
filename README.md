@@ -17,11 +17,25 @@ Margin is a self-hosted read-later app. Save articles, PDFs and RSS feeds to a s
 You need Docker with Compose. Get the code, then:
 
 ```bash
-cp .env.example .env      # set MARGIN_TOKEN and POSTGRES_PASSWORD in it
+cp .env.example .env      # set MARGIN_SETUP_TOKEN and POSTGRES_PASSWORD in it
 docker compose up -d      # the first start builds the image, which takes some minutes
 ```
 
-Open `http://<your server>:3030`. The server address is filled in for you. Type the value of `MARGIN_TOKEN` as the token. `.env.example` explains the other settings, such as the port.
+Open `http://<your server>:3030`. The first visit shows the setup screen. Type the value of `MARGIN_SETUP_TOKEN`, then your name, email address and a password. This makes the first account, which is an administrator. The token does nothing after that. `.env.example` explains the other settings, such as the port.
+
+### Invite people
+
+Each person has an account and a library of their own. Nobody sees the library of someone else, and that includes administrators.
+
+1. Open Margin at an address that the other person can reach, not at `localhost`. The link starts with that address.
+2. Go to Settings, People, and make an invitation link.
+3. Send the link to one person. It works once, for 7 days.
+
+In the desktop app, the person pastes the link in the place of the server address.
+
+Margin sends no email. If someone forgets their password, an administrator makes a reset link for them in the same place. It works once, for 24 hours. An administrator can also turn an account off, delete it, or let anyone make an account (Open registration).
+
+If the only administrator forgets their password, there is no way back in through the app yet.
 
 Everything is in `./margin-data`: `app` has the uploaded files, `postgres` has the database. To back up while Margin runs:
 
@@ -32,11 +46,21 @@ cp -R margin-data/app margin-files
 
 To update: `git pull`, then `docker compose up -d --build`.
 
-Margin speaks plain HTTP. Put a reverse proxy with HTTPS in front of it before you use it over the internet.
+Margin speaks plain HTTP. Put a reverse proxy with HTTPS in front of it before you use it over the internet, and set `MARGIN_TRUST_PROXY=true`.
+
+### Update from a version without accounts
+
+Make a backup first. The database is changed at the next start, and an older version cannot use it after that.
+
+1. In `.env`, change the name `MARGIN_TOKEN` to `MARGIN_SETUP_TOKEN`. The old name still works.
+2. Update as above.
+3. Open Margin. It shows the setup screen. Use the token to make your account. Your library is in it.
+
+Until you do that, anyone with the token can take the library, so do it soon. With your own PostgreSQL, you need version 15 or newer.
 
 ### Bring in a library from the SQLite version
 
-Older versions kept the library in `margin.db`. Copy it into the new, empty database before you save anything:
+Older versions kept the library in `margin.db`. Copy it into a library that is still empty. That can be before the setup: the first account then gets it.
 
 ```bash
 docker compose run --rm -v /path/to/old/data:/old:ro app import-sqlite /old/margin.db
@@ -44,7 +68,7 @@ cp -R /path/to/old/data/files margin-data/app/
 docker compose restart app
 ```
 
-Without Docker: `cargo run -p margin-server import-sqlite path/to/margin.db`. The old file is only read.
+If the server has more than one user, add `--user <email>` after the file. Without Docker: `cargo run -p margin-server import-sqlite path/to/margin.db`. The old file is only read.
 
 ## Run it for development
 
@@ -62,7 +86,10 @@ Settings are environment variables:
 | `POSTGRES_HOST`, `_PORT`, `_USER`, `_PASSWORD`, `_DB` | not set | The same in parts. `DATABASE_URL` wins. |
 | `MARGIN_BIND` | `127.0.0.1:7878` | Address to listen on |
 | `MARGIN_DATA_DIR` | `data` | Folder for uploaded files |
-| `MARGIN_TOKEN` | not set | Access token. If set, the app must send it. Set it when the server is reachable from a network. |
+| `MARGIN_SETUP_TOKEN` | a new one at each start, in the log | The token that makes the first account. The old name `MARGIN_TOKEN` still works. |
+| `MARGIN_OPEN_REGISTRATION` | `false` | Let anyone make an account. Counts until an administrator changes it in Settings. |
+| `MARGIN_TRUST_PROXY` | `false` | Take the address of a visitor from the last entry of `X-Forwarded-For`. Only for a server behind exactly one proxy. |
+| `MARGIN_ALLOW_PRIVATE_FETCH` | `false` | Let users save pages and feeds from private network addresses |
 | `MARGIN_WEB_DIR` | `app/dist` | If this folder has a built UI, the server also serves it as a web app |
 | `MARGIN_SEARCH_CONFIG` | `simple` | PostgreSQL text search configuration. A language such as `english` also finds other forms of a word. |
 | `MARGIN_PDF_TIMEOUT_SECS` | `60` | Time limit to read the text of one uploaded PDF. After it, the reader stops and the PDF stays readable without search text. |
@@ -76,12 +103,13 @@ pnpm tauri dev        # development
 pnpm tauri build      # builds target/release/bundle/macos/Margin.app
 ```
 
-On first start, type the server address and the token.
+On first start, type the server address or paste an invitation link. Then sign in.
 
 To work on the UI in a browser, run `pnpm dev` and open http://localhost:5173.
 
 ## What works
 
+- Many users on one server: invitations, administrators and members, password reset links, open registration, a list of signed-in devices
 - Save links (clean article text), upload PDFs, subscribe to RSS and Atom feeds
 - Library locations with three configurations: Triage, Shortlist, Classic
 - Feed with seen and unseen states

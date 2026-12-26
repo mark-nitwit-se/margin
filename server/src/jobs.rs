@@ -2,7 +2,12 @@
 //!
 //! Slow work (fetching a page, reading the text of a PDF) does not run in the request. A handler inserts a
 //! row in `jobs` and wakes the worker. One worker runs one job at a time, so the server stays light on a small
-//! machine. Jobs run by priority, then oldest first: a link saved by hand runs before the backlog of an import.
+//! machine. Jobs run by priority: a link saved by hand runs before the backlog of an import. Users take turns within
+//! a priority, so the import of one user does not hold up the import of another. The jobs of one user run oldest first.
+//!
+//! A job works for the user of its document or feed. The database makes sure that `user_id` is that user, so the
+//! queries of a job can use the id of its document or feed alone.
+//!
 //! A job that fails for a reason that can pass (a network error, HTTP 5xx or 429) goes back to the queue with a
 //! growing delay in `run_after`, up to `MAX_ATTEMPTS` attempts.
 //!
@@ -10,7 +15,8 @@
 //! a connection, so that a handler can add a job in the same transaction as its document. Wake the worker
 //! (`state.jobs.notify_one()`) after the commit, not before: it cannot see the job until then.
 
-use crate::{db, feeds, import, parser, pdf, AppState};
+use crate::auth::UserId;
+use crate::{db, feeds, import, net, parser, pdf, AppState};
 use chrono::{DateTime, Duration, Utc};
 use serde_json::{json, Value};
 use sqlx::PgConnection;
@@ -54,13 +60,14 @@ pub enum Target<'a> {
 }
 
 /// Adds a job for a document, with normal priority. It can run at once.
-pub async fn enqueue(conn: &mut PgConnection, kind: &str, doc_id: &str, payload: Option<&Value>, now: DateTime<Utc>) -> sqlx::Result<i64> {
-    enqueue_with(conn, kind, Target::Doc(doc_id), payload, PRIORITY_NORMAL, now).await
+pub async fn enqueue(conn: &mut PgConnection, user: &UserId, kind: &str, doc_id: &str, payload: Option<&Value>, now: DateTime<Utc>) -> sqlx::Result<i64> {
+    enqueue_with(conn, user, kind, Target::Doc(doc_id), payload, PRIORITY_NORMAL, now).await
 }
 
 /// Adds a job to the queue. It can run at once.
 pub async fn enqueue_with(
     conn: &mut PgConnection,
+    user: &UserId,
     kind: &str,
     target: Target<'_>,
     payload: Option<&Value>,
@@ -72,8 +79,8 @@ pub async fn enqueue_with(
         Target::Feed(f) => (None, Some(f)),
     };
     sqlx::query_scalar(
-        "INSERT INTO jobs (kind, doc_id, feed_id, priority, status, attempts, payload, run_after, created_at)
-         VALUES ($1, $2, $3, $4, 'queued', 0, $5, $6, $6) RETURNING id",
+        "INSERT INTO jobs (kind, doc_id, feed_id, priority, status, attempts, payload, run_after, created_at, user_id)
+         VALUES ($1, $2, $3, $4, 'queued', 0, $5, $6, $6, $7) RETURNING id",
     )
     .bind(kind)
     .bind(doc_id)
@@ -81,33 +88,38 @@ pub async fn enqueue_with(
     .bind(priority)
     .bind(payload)
     .bind(now)
+    .bind(user)
     .fetch_one(conn)
     .await
 }
 
 /// Adds a `fetch_article` job with low priority for each document, in this order.
-pub async fn enqueue_articles(conn: &mut PgConnection, ids: &[String], payloads: &[Option<Value>], now: DateTime<Utc>) -> sqlx::Result<()> {
+pub async fn enqueue_articles(conn: &mut PgConnection, user: &UserId, ids: &[String], payloads: &[Option<Value>], now: DateTime<Utc>) -> sqlx::Result<()> {
     sqlx::query(
-        "INSERT INTO jobs (kind, doc_id, priority, payload, run_after, created_at)
-         SELECT $1, id, $2, payload, $3, $3 FROM unnest($4::text[], $5::jsonb[]) WITH ORDINALITY AS n (id, payload, place) ORDER BY place",
+        "INSERT INTO jobs (kind, doc_id, priority, payload, run_after, created_at, user_id)
+         SELECT $1, id, $2, payload, $3, $3, $6 FROM unnest($4::text[], $5::jsonb[]) WITH ORDINALITY AS n (id, payload, place) ORDER BY place",
     )
     .bind(FETCH_ARTICLE)
     .bind(PRIORITY_LOW)
     .bind(now)
     .bind(ids)
     .bind(payloads)
+    .bind(user)
     .execute(conn)
     .await?;
     Ok(())
 }
 
-/// Takes the job that can run now with the best priority, oldest first, and marks it `running`.
+/// Takes the job that can run now with the best priority, and marks it `running`. Among jobs with the same priority,
+/// it is the turn of the user whose last job started longest ago. Then the oldest job of that user runs.
 /// One statement, and a job that another worker is taking is skipped, so a job is never taken twice.
 pub async fn claim_next(conn: &mut PgConnection, now: DateTime<Utc>) -> sqlx::Result<Option<Job>> {
     sqlx::query_as(
         "UPDATE jobs SET status = 'running', attempts = attempts + 1, started_at = $1, finished_at = NULL
-         WHERE id = (SELECT id FROM jobs WHERE status = 'queued' AND run_after <= $1
-                     ORDER BY priority, id LIMIT 1 FOR UPDATE SKIP LOCKED)
+         WHERE id = (SELECT j.id FROM users u
+                     CROSS JOIN LATERAL (SELECT id, priority FROM jobs WHERE user_id = u.id AND status = 'queued' AND run_after <= $1
+                                         ORDER BY priority, id LIMIT 1 FOR UPDATE SKIP LOCKED) j
+                     ORDER BY j.priority, (SELECT max(started_at) FROM jobs r WHERE r.user_id = u.id) NULLS FIRST, j.id LIMIT 1)
          RETURNING id, kind, doc_id, feed_id, attempts, payload",
     )
     .bind(now)
@@ -396,6 +408,9 @@ async fn lock_title(conn: &mut PgConnection, id: &str) -> sqlx::Result<Option<St
 
 /// Turns a fetch error into a sentence for the user, and says whether a new attempt can help.
 fn classify_fetch_error(e: &anyhow::Error) -> (String, bool) {
+    if let Some(refused) = net::refused(e) {
+        return (refused.to_string(), false);
+    }
     if let Some(re) = e.downcast_ref::<reqwest::Error>() {
         if let Some(status) = re.status() {
             let code = status.as_u16();
@@ -516,8 +531,8 @@ async fn refresh_feed(state: &AppState, job: &Job) -> Outcome {
     };
     match feeds::fetch_feed(&state.http, &url).await {
         Ok((final_url, feed)) => {
-            // The address that answered is kept, unless another subscription has it already.
-            let _ = sqlx::query("UPDATE feeds SET url = $1 WHERE id = $2 AND NOT EXISTS (SELECT 1 FROM feeds WHERE url = $1)")
+            // The address that answered is kept, unless the user has another subscription to it.
+            let _ = sqlx::query("UPDATE feeds f SET url = $1 WHERE id = $2 AND NOT EXISTS (SELECT 1 FROM feeds o WHERE o.user_id = f.user_id AND o.url = $1)")
                 .bind(&final_url)
                 .bind(feed_id)
                 .execute(&state.db)
@@ -537,7 +552,7 @@ async fn refresh_feed(state: &AppState, job: &Job) -> Outcome {
             tracing::debug!("feed {url}: {e:#}");
             feeds::set_error(state, feed_id, &e).await;
             let (msg, retry) = classify_fetch_error(&e);
-            if retry { Outcome::Retry(msg) } else { Outcome::Fail(format!("{e:#}")) }
+            if retry { Outcome::Retry(msg) } else { Outcome::Fail(feeds::error_text(&e)) }
         }
     }
 }
@@ -689,7 +704,7 @@ mod tests {
 
     async fn db() -> TestDb {
         let db = TestDb::new().await;
-        db.run("INSERT INTO documents (id, title, status, saved_at, updated_at) SELECT i, i, 'processing', '2026-01-01', '2026-01-01' FROM unnest(ARRAY['a', 'b', 'c']) i").await;
+        db.run("INSERT INTO documents (user_id, id, title, status, saved_at, updated_at) SELECT owner(), i, i, 'processing', '2026-01-01', '2026-01-01' FROM unnest(ARRAY['a', 'b', 'c']) i").await;
         db
     }
 
@@ -709,9 +724,9 @@ mod tests {
     async fn claims_the_oldest_job_first_and_each_job_once() {
         let db = db().await;
         let conn = &mut *db.pool.acquire().await.unwrap();
-        let a = enqueue(conn, FETCH_ARTICLE, "a", None, t0()).await.unwrap();
-        let b = enqueue(conn, EXTRACT_PDF, "b", Some(&pdf_payload("B")), t0()).await.unwrap();
-        let c = enqueue(conn, FETCH_ARTICLE, "c", None, t0()).await.unwrap();
+        let a = enqueue(conn, &db.owner, FETCH_ARTICLE, "a", None, t0()).await.unwrap();
+        let b = enqueue(conn, &db.owner, EXTRACT_PDF, "b", Some(&pdf_payload("B")), t0()).await.unwrap();
+        let c = enqueue(conn, &db.owner, FETCH_ARTICLE, "c", None, t0()).await.unwrap();
         let now = t0() + Duration::seconds(1);
         let first = claim_next(conn, now).await.unwrap().unwrap();
         assert_eq!((first.id, first.doc_id.as_deref(), first.attempts), (a, Some("a"), 1));
@@ -731,7 +746,7 @@ mod tests {
     async fn a_job_waits_for_run_after() {
         let db = db().await;
         let conn = &mut *db.pool.acquire().await.unwrap();
-        let id = enqueue(conn, FETCH_ARTICLE, "a", None, t0()).await.unwrap();
+        let id = enqueue(conn, &db.owner, FETCH_ARTICLE, "a", None, t0()).await.unwrap();
         run_at(conn, id, t0() + Duration::seconds(30)).await;
         assert_eq!(claim_next(conn, t0()).await.unwrap(), None);
         assert_eq!(next_run_after(conn).await.unwrap(), Some(t0() + Duration::seconds(30)));
@@ -743,7 +758,7 @@ mod tests {
     async fn retries_with_a_growing_delay_then_fails() {
         let db = db().await;
         let conn = &mut *db.pool.acquire().await.unwrap();
-        let id = enqueue(conn, FETCH_ARTICLE, "a", None, t0()).await.unwrap();
+        let id = enqueue(conn, &db.owner, FETCH_ARTICLE, "a", None, t0()).await.unwrap();
         let mut now = t0();
         let mut delays = vec![];
         for attempt in 1..=MAX_ATTEMPTS {
@@ -770,7 +785,7 @@ mod tests {
     async fn a_failure_that_cannot_pass_is_final_at_once() {
         let db = db().await;
         let conn = &mut *db.pool.acquire().await.unwrap();
-        let id = enqueue(conn, FETCH_ARTICLE, "a", None, t0()).await.unwrap();
+        let id = enqueue(conn, &db.owner, FETCH_ARTICLE, "a", None, t0()).await.unwrap();
         claim_next(conn, t0()).await.unwrap().unwrap();
         assert_eq!(fail(conn, id, "not found", false, t0()).await.unwrap(), FailOutcome::Failed);
         assert_eq!(status(conn, id).await, "failed");
@@ -780,8 +795,8 @@ mod tests {
     async fn running_jobs_go_back_to_the_queue_after_a_restart() {
         let db = db().await;
         let conn = &mut *db.pool.acquire().await.unwrap();
-        let a = enqueue(conn, FETCH_ARTICLE, "a", None, t0()).await.unwrap();
-        let b = enqueue(conn, FETCH_ARTICLE, "b", None, t0()).await.unwrap();
+        let a = enqueue(conn, &db.owner, FETCH_ARTICLE, "a", None, t0()).await.unwrap();
+        let b = enqueue(conn, &db.owner, FETCH_ARTICLE, "b", None, t0()).await.unwrap();
         claim_next(conn, t0()).await.unwrap().unwrap();
         assert_eq!(reset_running(conn).await.unwrap(), 1);
         assert_eq!(status(conn, a).await, "queued");
@@ -796,8 +811,8 @@ mod tests {
     async fn jobs_go_away_with_their_document() {
         let db = db().await;
         let conn = &mut *db.pool.acquire().await.unwrap();
-        enqueue(conn, FETCH_ARTICLE, "a", None, t0()).await.unwrap();
-        enqueue(conn, FETCH_ARTICLE, "b", None, t0()).await.unwrap();
+        enqueue(conn, &db.owner, FETCH_ARTICLE, "a", None, t0()).await.unwrap();
+        enqueue(conn, &db.owner, FETCH_ARTICLE, "b", None, t0()).await.unwrap();
         db.run("DELETE FROM documents WHERE id = 'a'").await;
         let n = db.count("SELECT count(*) FROM jobs").await;
         assert_eq!(n, 1);
@@ -809,8 +824,8 @@ mod tests {
     async fn old_finished_jobs_are_pruned() {
         let db = db().await;
         let conn = &mut *db.pool.acquire().await.unwrap();
-        let a = enqueue(conn, FETCH_ARTICLE, "a", None, t0()).await.unwrap();
-        enqueue(conn, FETCH_ARTICLE, "b", None, t0()).await.unwrap();
+        let a = enqueue(conn, &db.owner, FETCH_ARTICLE, "a", None, t0()).await.unwrap();
+        enqueue(conn, &db.owner, FETCH_ARTICLE, "b", None, t0()).await.unwrap();
         claim_next(conn, t0()).await.unwrap();
         complete(conn, a, None, t0()).await.unwrap();
         assert_eq!(prune(conn, 30, t0() + Duration::days(31)).await.unwrap(), 1);
@@ -822,14 +837,14 @@ mod tests {
     async fn a_normal_job_runs_before_older_low_priority_jobs() {
         let db = db().await;
         let conn = &mut *db.pool.acquire().await.unwrap();
-        let low1 = enqueue_with(conn, FETCH_ARTICLE, Target::Doc("a"), None, PRIORITY_LOW, t0()).await.unwrap();
-        let low2 = enqueue_with(conn, FETCH_ARTICLE, Target::Doc("b"), None, PRIORITY_LOW, t0()).await.unwrap();
-        let normal = enqueue(conn, FETCH_ARTICLE, "c", None, t0() + Duration::seconds(5)).await.unwrap();
+        let low1 = enqueue_with(conn, &db.owner, FETCH_ARTICLE, Target::Doc("a"), None, PRIORITY_LOW, t0()).await.unwrap();
+        let low2 = enqueue_with(conn, &db.owner, FETCH_ARTICLE, Target::Doc("b"), None, PRIORITY_LOW, t0()).await.unwrap();
+        let normal = enqueue(conn, &db.owner, FETCH_ARTICLE, "c", None, t0() + Duration::seconds(5)).await.unwrap();
         let now = t0() + Duration::seconds(10);
         assert_eq!(claim_next(conn, now).await.unwrap().unwrap().id, normal);
         assert_eq!(claim_next(conn, now).await.unwrap().unwrap().id, low1);
         // A normal job that waits for a retry does not block the low ones.
-        let id = enqueue(conn, FETCH_ARTICLE, "c", None, now).await.unwrap();
+        let id = enqueue(conn, &db.owner, FETCH_ARTICLE, "c", None, now).await.unwrap();
         run_at(conn, id, now + Duration::seconds(60)).await;
         assert_eq!(claim_next(conn, now).await.unwrap().unwrap().id, low2);
         assert_eq!(claim_next(conn, now + Duration::seconds(60)).await.unwrap().unwrap().id, id);
@@ -839,9 +854,9 @@ mod tests {
     async fn feed_jobs_belong_to_a_feed_and_go_away_with_it() {
         let db = db().await;
         let conn = &mut *db.pool.acquire().await.unwrap();
-        db.run("INSERT INTO feeds (id, url, title, created_at) VALUES ('f', 'https://f.example.com/rss', 'F', '2026-01-01')").await;
-        let link = enqueue_with(conn, FETCH_ARTICLE, Target::Doc("a"), None, PRIORITY_LOW, t0()).await.unwrap();
-        let id = enqueue_with(conn, REFRESH_FEED, Target::Feed("f"), None, PRIORITY_FEED, t0()).await.unwrap();
+        db.run("INSERT INTO feeds (user_id, id, url, title, created_at) VALUES (owner(), 'f', 'https://f.example.com/rss', 'F', '2026-01-01')").await;
+        let link = enqueue_with(conn, &db.owner, FETCH_ARTICLE, Target::Doc("a"), None, PRIORITY_LOW, t0()).await.unwrap();
+        let id = enqueue_with(conn, &db.owner, REFRESH_FEED, Target::Feed("f"), None, PRIORITY_FEED, t0()).await.unwrap();
         // An imported feed goes before the older links of an import.
         let job = claim_next(conn, t0()).await.unwrap().unwrap();
         assert_eq!((job.id, job.doc_id, job.feed_id.as_deref()), (id, None, Some("f")));
@@ -878,7 +893,7 @@ mod tests {
         {
             let conn = &mut *db.pool.acquire().await.unwrap();
             for _ in 0..40 {
-                enqueue(conn, FETCH_ARTICLE, "a", None, t0()).await.unwrap();
+                enqueue(conn, &db.owner, FETCH_ARTICLE, "a", None, t0()).await.unwrap();
             }
         }
         let workers: Vec<_> = (0..4)
@@ -907,8 +922,8 @@ mod tests {
     async fn a_claim_does_not_wait_for_a_job_that_is_locked() {
         let db = db().await;
         let mut one = db.pool.begin().await.unwrap();
-        let a = enqueue(&mut *db.pool.acquire().await.unwrap(), FETCH_ARTICLE, "a", None, t0()).await.unwrap();
-        let b = enqueue(&mut *db.pool.acquire().await.unwrap(), FETCH_ARTICLE, "b", None, t0()).await.unwrap();
+        let a = enqueue(&mut *db.pool.acquire().await.unwrap(), &db.owner, FETCH_ARTICLE, "a", None, t0()).await.unwrap();
+        let b = enqueue(&mut *db.pool.acquire().await.unwrap(), &db.owner, FETCH_ARTICLE, "b", None, t0()).await.unwrap();
         assert_eq!(claim_next(&mut one, t0()).await.unwrap().unwrap().id, a);
         // The first claim is not committed yet.
         let mut two = db.pool.acquire().await.unwrap();
@@ -922,7 +937,7 @@ mod tests {
     async fn a_job_that_is_put_back_does_not_lose_an_attempt() {
         let db = db().await;
         let conn = &mut *db.pool.acquire().await.unwrap();
-        let id = enqueue(conn, FETCH_ARTICLE, "a", None, t0()).await.unwrap();
+        let id = enqueue(conn, &db.owner, FETCH_ARTICLE, "a", None, t0()).await.unwrap();
         claim_next(conn, t0()).await.unwrap().unwrap();
         put_back(conn, id).await.unwrap();
         let job = claim_next(conn, t0()).await.unwrap().unwrap();
@@ -938,11 +953,48 @@ mod tests {
         let db = db().await;
         let conn = &mut *db.pool.acquire().await.unwrap();
         let ids = ["c", "a", "b"].map(String::from);
-        enqueue_articles(conn, &ids, &[Some(article_payload("C")), None, None], t0()).await.unwrap();
+        enqueue_articles(conn, &db.owner, &ids, &[Some(article_payload("C")), None, None], t0()).await.unwrap();
         let first = claim_next(conn, t0()).await.unwrap().unwrap();
         assert_eq!((first.doc_id.as_deref(), first.first_title().as_deref()), (Some("c"), Some("C")));
         assert_eq!(claim_next(conn, t0()).await.unwrap().unwrap().doc_id.as_deref(), Some("a"));
         // The payload of a job without one is empty, not a JSON null.
         assert_eq!(db.count("SELECT count(*) FROM jobs WHERE payload IS NULL").await, 2);
+    }
+
+    #[tokio::test]
+    async fn users_take_turns() {
+        let db = db().await;
+        let conn = &mut *db.pool.acquire().await.unwrap();
+        let (big, small) = (db.owner.clone(), db.user("small").await);
+        db.run("INSERT INTO documents (user_id, id, title, saved_at, updated_at) SELECT owner(), 'big' || i, '', now(), now() FROM generate_series(1, 50) i").await;
+        db.run("INSERT INTO documents (user_id, id, title, saved_at, updated_at) SELECT 'small', 'small' || i, '', now(), now() FROM generate_series(1, 3) i").await;
+        let ids = |name: &str, n: usize| (1..=n).map(|i| format!("{name}{i}")).collect::<Vec<_>>();
+        enqueue_articles(conn, &big, &ids("big", 50), &vec![None; 50], t0()).await.unwrap();
+        let mut now = t0();
+        let mut order = vec![];
+        for step in 0..9 {
+            // The second import starts when the first is on its way.
+            if step == 2 {
+                enqueue_articles(conn, &small, &ids("small", 3), &vec![None; 3], t0()).await.unwrap();
+            }
+            // What is saved by hand still runs before both, also for the user with the long import.
+            if step == 5 {
+                enqueue(conn, &big, FETCH_ARTICLE, "a", None, t0()).await.unwrap();
+            }
+            now += Duration::seconds(1);
+            let job = claim_next(conn, now).await.unwrap().unwrap();
+            complete(conn, job.id, None, now).await.unwrap();
+            order.push(job.doc_id.unwrap());
+        }
+        assert_eq!(order, ["big1", "big2", "small1", "big3", "small2", "a", "small3", "big4", "big5"]);
+    }
+
+    #[tokio::test]
+    async fn a_job_cannot_have_the_document_of_another_user() {
+        let db = db().await;
+        let other = db.user("other").await;
+        let conn = &mut *db.pool.acquire().await.unwrap();
+        let e = enqueue(conn, &other, FETCH_ARTICLE, "a", None, t0()).await.unwrap_err();
+        assert!(e.as_database_error().unwrap().is_foreign_key_violation());
     }
 }

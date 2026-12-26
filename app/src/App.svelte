@@ -3,6 +3,7 @@
   import { app } from './lib/state.svelte';
   import { isTyping } from './lib/util';
   import Connect from './components/Connect.svelte';
+  import SignIn from './components/SignIn.svelte';
   import Sidebar from './components/Sidebar.svelte';
   import Home from './components/Home.svelte';
   import DocList from './components/DocList.svelte';
@@ -26,7 +27,7 @@
     ready = true;
   });
 
-  const modalOpen = () => app.addOpen || app.paletteOpen || app.helpOpen;
+  const modalOpen = () => app.addOpen || app.paletteOpen || app.helpOpen || !!document.querySelector('.overlay');
 
   function onKey(e: KeyboardEvent) {
     if (!app.connected) return;
@@ -86,6 +87,7 @@
 
 <svelte:window
   onkeydown={onKey}
+  onhashchange={() => app.openLinkInAddress()}
   onclick={() => {
     // Buttons do not keep the focus, so that single-key shortcuts always go to the list or the document.
     const el = document.activeElement as HTMLElement | null;
@@ -95,8 +97,10 @@
 
 {#if !ready}
   <div class="boot"></div>
-{:else if !app.connected}
+{:else if app.screen === 'server'}
   <Connect />
+{:else if app.screen !== 'app'}
+  {#key app.screen}<SignIn />{/key}
 {:else}
   <div
     class="shell"

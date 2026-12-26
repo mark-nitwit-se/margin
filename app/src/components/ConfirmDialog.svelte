@@ -1,0 +1,113 @@
+<script lang="ts">
+  import { onMount, type Snippet } from 'svelte';
+
+  let {
+    title,
+    action,
+    typed,
+    danger = false,
+    onconfirm,
+    onclose,
+    children,
+  }: {
+    title: string;
+    /** The text of the button. */
+    action: string;
+    /** The user must type this text before the button works. */
+    typed?: string;
+    danger?: boolean;
+    /** An error keeps the dialog open and shows its message. */
+    onconfirm: () => Promise<unknown>;
+    onclose: () => void;
+    children: Snippet;
+  } = $props();
+
+  let text = $state('');
+  let busy = $state(false);
+  let error = $state('');
+  let form: HTMLFormElement;
+  const ready = $derived(!typed || text.trim().toLowerCase() === typed.toLowerCase());
+
+  onMount(() => (form.querySelector('input') ?? form.querySelector<HTMLElement>('.cancel'))?.focus());
+
+  async function submit(e: Event) {
+    e.preventDefault();
+    if (!ready || busy) return;
+    busy = true;
+    error = '';
+    try {
+      await onconfirm();
+      onclose();
+    } catch (err) {
+      error = (err as Error).message;
+    } finally {
+      busy = false;
+    }
+  }
+</script>
+
+<svelte:window onkeydown={(e) => e.key === 'Escape' && onclose()} />
+
+<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+<div class="overlay" onclick={(e) => e.target === e.currentTarget && onclose()}>
+  <form class="dialog" bind:this={form} onsubmit={submit} role="dialog" aria-modal="true" aria-label={title}>
+    <h2>{title}</h2>
+    {@render children()}
+    {#if typed}
+      <label>
+        <span>Type <b>{typed}</b> to continue.</span>
+        <input class="input" bind:value={text} autocomplete="off" spellcheck="false" autocapitalize="off" />
+      </label>
+    {/if}
+    {#if error}<div class="err" role="alert">{error}</div>{/if}
+    <div class="row">
+      <button type="button" class="btn cancel" onclick={onclose}>Cancel</button>
+      <button class={['btn', danger ? 'destroy' : 'primary']} disabled={!ready || busy}>{busy ? 'One moment…' : action}</button>
+    </div>
+  </form>
+</div>
+
+<style>
+  .dialog {
+    width: min(460px, calc(100vw - 40px));
+    padding: 20px;
+    display: grid;
+    gap: 14px;
+  }
+  h2 {
+    margin: 0;
+    font-size: 16px;
+  }
+  .dialog :global(p) {
+    margin: 0;
+    color: var(--muted);
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+  }
+  label {
+    display: grid;
+    gap: 7px;
+    color: var(--muted);
+  }
+  b {
+    color: var(--text);
+    user-select: text;
+    -webkit-user-select: text;
+  }
+  .err {
+    color: var(--danger);
+  }
+  .row {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+  }
+  .destroy {
+    background: var(--danger);
+    border-color: var(--danger);
+    color: #230606;
+  }
+  .destroy:hover:enabled {
+    background: #ff8585;
+  }
+</style>

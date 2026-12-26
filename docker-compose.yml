@@ -15,7 +15,8 @@ services:
     ports:
       - "${APP_PORT:-3030}:7878"
     environment:
-      MARGIN_TOKEN: ${MARGIN_TOKEN:?required, set it in .env}
+      # MARGIN_TOKEN is the old name. An .env file from before there were users still works.
+      MARGIN_SETUP_TOKEN: ${MARGIN_SETUP_TOKEN:-${MARGIN_TOKEN:?MARGIN_SETUP_TOKEN is required, set it in .env}}
       DATABASE_URL: ${DATABASE_URL:-}
       POSTGRES_HOST: ${POSTGRES_HOST:-postgres}
       POSTGRES_PORT: ${POSTGRES_PORT:-5432}

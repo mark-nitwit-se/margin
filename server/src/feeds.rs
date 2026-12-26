@@ -1,13 +1,15 @@
 //! RSS and Atom subscriptions. New entries become documents in the Feed.
 
-use crate::{db, import, parser, AppState};
+use crate::auth::UserId;
+use crate::net::Fetcher;
+use crate::{db, import, net, parser, AppState};
 use anyhow::{anyhow, Context, Result};
 use feed_rs::model::Feed;
 use std::collections::HashSet;
 
 /// Fetches a feed. If the URL is an HTML page, tries the feed link that the page declares.
-pub async fn fetch_feed(http: &reqwest::Client, url: &str) -> Result<(String, Feed)> {
-    let resp = http.get(url).send().await.context("request failed")?.error_for_status()?;
+pub async fn fetch_feed(http: &Fetcher, url: &str) -> Result<(String, Feed)> {
+    let resp = http.get(url)?.send().await.context("request failed")?.error_for_status()?;
     let final_url = resp.url().to_string();
     let bytes = resp.bytes().await?;
     if let Ok(feed) = feed_rs::parser::parse(&bytes[..]) {
@@ -15,7 +17,7 @@ pub async fn fetch_feed(http: &reqwest::Client, url: &str) -> Result<(String, Fe
     }
     let html = String::from_utf8_lossy(&bytes).to_string();
     let discovered = parser::discover_feed(&html, &final_url).ok_or_else(|| anyhow!("no feed found at this address"))?;
-    let resp = http.get(&discovered).send().await?.error_for_status()?;
+    let resp = http.get(&discovered)?.send().await?.error_for_status()?;
     let final_url = resp.url().to_string();
     let bytes = resp.bytes().await?;
     let feed = feed_rs::parser::parse(&bytes[..]).map_err(|e| anyhow!("could not parse the feed: {e}"))?;
@@ -94,7 +96,7 @@ fn read_entry(key: String, entry: &feed_rs::model::Entry) -> Entry {
     }
 }
 
-/// Stores the entries of a feed that are not in the database yet. Returns the number added.
+/// Stores the entries of a feed that are not in the database yet, for the user who has the feed. Returns the number added.
 pub async fn store_entries(state: &AppState, feed_id: &str, feed_name: &str, feed: &Feed, limit: usize) -> Result<usize> {
     const KNOWN: &str = "SELECT url FROM documents WHERE feed_id = $1 AND url = ANY($2)";
     let keys: Vec<String> = feed.entries.iter().take(limit).map(entry_key).collect();
@@ -111,10 +113,8 @@ pub async fn store_entries(state: &AppState, feed_id: &str, feed_name: &str, fee
 
     let mut tx = state.db.begin().await?;
     // The lock on the feed keeps a second refresh of the same feed from adding the same entries.
-    let feed_row = sqlx::query("SELECT 1 FROM feeds WHERE id = $1 FOR NO KEY UPDATE").bind(feed_id).fetch_optional(&mut *tx).await?;
-    if feed_row.is_none() {
-        return Ok(0);
-    }
+    let owner: Option<UserId> = sqlx::query_scalar("SELECT user_id FROM feeds WHERE id = $1 FOR NO KEY UPDATE").bind(feed_id).fetch_optional(&mut *tx).await?;
+    let Some(owner) = owner else { return Ok(0) };
     let keys: Vec<&str> = new.iter().map(|e| e.key.as_str()).collect();
     let known: Vec<String> = sqlx::query_scalar(KNOWN).bind(feed_id).bind(&keys).fetch_all(&mut *tx).await?;
     let mut added = 0;
@@ -124,8 +124,8 @@ pub async fn store_entries(state: &AppState, feed_id: &str, feed_name: &str, fee
         let published_time = e.published.as_deref().and_then(import::parse_date);
         sqlx::query(
             "INSERT INTO documents (id, url, title, author, site_name, excerpt, image_url, content_html, word_count,
-                category, location, feed_id, published_at, published_time, saved_at, updated_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'rss', 'feed', $10, $11, $12, $13, $14)",
+                category, location, feed_id, published_at, published_time, saved_at, updated_at, user_id)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'rss', 'feed', $10, $11, $12, $13, $14, $15)",
         )
         .bind(&id)
         .bind(&e.key)
@@ -141,6 +141,7 @@ pub async fn store_entries(state: &AppState, feed_id: &str, feed_name: &str, fee
         .bind(published_time)
         .bind(published_time.unwrap_or(now))
         .bind(now)
+        .bind(&owner)
         .execute(&mut *tx)
         .await?;
         db::index_doc(&mut tx, &id, &e.title, e.author.as_deref(), &e.text).await?;
@@ -151,20 +152,31 @@ pub async fn store_entries(state: &AppState, feed_id: &str, feed_name: &str, fee
     Ok(added)
 }
 
+/// The reason why a feed could not be read, in words for the user.
+pub fn error_text(e: &anyhow::Error) -> String {
+    match net::refused(e) {
+        Some(refused) => refused.to_string(),
+        None => format!("{e:#}"),
+    }
+}
+
 /// Keeps the reason why a feed could not be fetched, for the user.
 pub async fn set_error(state: &AppState, feed_id: &str, e: &anyhow::Error) {
-    let res = sqlx::query("UPDATE feeds SET last_error = $1 WHERE id = $2").bind(db::clean(format!("{e:#}"))).bind(feed_id).execute(&state.db).await;
+    let res = sqlx::query("UPDATE feeds SET last_error = $1 WHERE id = $2").bind(db::clean(error_text(e))).bind(feed_id).execute(&state.db).await;
     if let Err(e) = res {
         tracing::error!("could not store the error of feed {feed_id}: {e}");
     }
 }
 
-pub async fn refresh_all(state: &AppState) -> usize {
+/// Fetches the feeds of one user, or of all users who can sign in. Each user has their own subscriptions.
+pub async fn refresh(state: &AppState, user: Option<&UserId>) -> usize {
     // A feed that waits for its first fetch in the job queue is left to that job.
     let feeds: sqlx::Result<Vec<(String, String, String)>> = sqlx::query_as(
-        "SELECT id, url, title FROM feeds f
-         WHERE NOT EXISTS (SELECT 1 FROM jobs j WHERE j.feed_id = f.id AND j.status IN ('queued', 'running')) ORDER BY created_at, id",
+        "SELECT f.id, f.url, f.title FROM feeds f JOIN users u ON u.id = f.user_id
+         WHERE ($1::text IS NULL OR f.user_id = $1) AND u.disabled_at IS NULL
+            AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.feed_id = f.id AND j.status IN ('queued', 'running')) ORDER BY f.created_at, f.id",
     )
+    .bind(user)
     .fetch_all(&state.db)
     .await;
     let feeds = feeds.unwrap_or_else(|e| {

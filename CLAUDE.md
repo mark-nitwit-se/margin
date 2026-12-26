@@ -34,6 +34,10 @@ These are decided. The first three are built. `TODO.md` (Architecture) has the r
 | `server/src/import.rs` | Import parsers (OPML, Pocket, Instapaper, Raindrop, CSV, text). Pure functions with tests. |
 | `server/src/jobs.rs` | Background job queue and its one worker (page fetch, PDF text extraction) |
 | `server/src/pdf.rs` | PDF text and title extraction. Runs in a child process (`margin-server extract-pdf`). |
+| `server/src/auth.rs` | Who asks: sessions, tokens, password hashes, limits on attempts, and the gates in front of the routes |
+| `server/src/accounts.rs` | Handlers for setup, sign-in, invitations, reset links, the own account, and the admin section |
+| `server/src/net.rs` | The only HTTP client for addresses from users. It refuses private network addresses. |
+| `server/src/isolation_tests.rs` | Tries every route as another user |
 | `server/src/filter.rs` | Query language of filtered views, compiled to SQL |
 | `app/` | UI: Svelte 5 (runes) + TypeScript + Vite |
 | `app/src/lib/state.svelte.ts` | The one app state object (`app`): navigation, lists, actions, undo |
@@ -59,18 +63,23 @@ On this machine a hook blocks type checks, tests and builds unless the Bash time
 
 ## How things work
 
-- **One user, one server.** Auth is an optional bearer token (`MARGIN_TOKEN`). There are no accounts.
+- **Many users, one server.** A user signs in with an email address and a password and gets a session token, which the client sends as `Authorization: Bearer`. There are no cookies. The database has only the hashes of tokens. `MARGIN_SETUP_TOKEN` is only for the first account. Until then the server has one unclaimed owner (a user without an email address), and the setup claims it with its library.
+- **Every query takes the user.** A query on something that belongs to a user has `user_id` in it, also when an earlier query checked the id. Something of another user is "not found" (404), exactly like an id that does not exist. Administrators have no exception: they manage accounts, never libraries.
+- **Routes** are added in `api::routes` with `Access::Public`, `User` or `Admin`. The gate comes from there. A new route also needs a case in `isolation_tests.rs`, and the tests fail until it has one.
+- **Fetching an address from a user** goes through `state.http` (`net::Fetcher`), never through a client of its own. It checks each redirect and the address that it connects to.
+- **Never log** a password, a token or a link with a token in it.
 - **Database.** `state.db` is a connection pool, and requests run at the same time. Put changes that belong together in one transaction. When you read a row and then change it, lock it first (`FOR NO KEY UPDATE`, see `lock_doc`). A statement that changes many documents takes `db::lock(.., ManyDocuments)`, and adding links takes `AddLinks`. Lock a document before its job.
 - **SQL** uses `sqlx::query` with `$1` parameters, never the `query!` macros: a build must not need a database.
 - **Schema changes** are a new numbered file in `server/migrations/`. Never edit a file that is committed.
 - **Text from outside** goes through `db::clean` before it is stored: PostgreSQL cannot store the NUL character.
 - **Search.** `db::index_doc` keeps `document_search` current. Call it (or `reindex_doc`) in the same transaction when a title, author or text changes.
-- **Slow work goes through the job queue.** A request handler inserts a placeholder document with status `processing`, calls `jobs::enqueue` in the same transaction, wakes the worker after the commit (`state.jobs.notify_one()`), and returns. One worker runs one job at a time. Do not fetch pages or parse files in a handler. Jobs have a priority: a hand save is 0, imported feeds are 5, imported links are 10, and a lower number runs first.
+- **Slow work goes through the job queue.** A request handler inserts a placeholder document with status `processing`, calls `jobs::enqueue` for the user in the same transaction, wakes the worker after the commit (`state.jobs.notify_one()`), and returns. One worker runs one job at a time. Do not fetch pages or parse files in a handler. Jobs have a priority: a hand save is 0, imported feeds are 5, imported links are 10, and a lower number runs first. Users take turns inside the same priority.
 - **Documents** have one `location` (`inbox`, `later`, `shortlist`, `archive`, `feed`) and a `category` (`article`, `pdf`, `rss`). Delete is soft (`deleted_at`) until the Trash is emptied.
 - **A saved document is never parsed again.** Highlights depend on this: an article highlight is a pair of character offsets into the text content of the stored HTML.
 - **Stored HTML is always sanitised** with `parser::sanitize` before it goes in the database. The UI inserts it as raw HTML.
 - **Filtered views** are saved queries (`tag:favorite AND words__lt:1500`). New fields and operators go in `filter.rs` with a test, and in the reference table in `ViewsScreen.svelte`.
 - **In the Tauri app**, requests go through `tauri-plugin-http` and external links through `tauri-plugin-opener`. `api.ts` and `util.ts` pick the right path; components must not call `fetch` or `window.open` themselves.
+- **Sign-in in the UI.** `app.screen` says what the window shows. A 401 for a session goes to the sign-in screen by itself. `reset()` in `state.svelte.ts` forgets everything of the user, so new state about a user must be cleared there too.
 - **Keyboard first.** Each action has a single-key shortcut. A new one goes in the handler (`App.svelte`, `DocList.svelte` or `Reader.svelte`), in `Help.svelte`, and in the command palette when it fits.
 
 ## Conventions

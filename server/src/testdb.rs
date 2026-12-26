@@ -1,6 +1,7 @@
 //! A database for one test. Each test gets its own schema in the database `margin_test` on the development
 //! server, so tests can run at the same time and never touch the library in `margin`.
 
+use crate::auth::UserId;
 use crate::db;
 use sqlx::postgres::{PgConnectOptions, PgPool, PgPoolOptions};
 use sqlx::{AssertSqlSafe, ConnectOptions, Connection, PgConnection};
@@ -12,6 +13,8 @@ const HELP: &str = "The server tests need PostgreSQL. Run: docker compose -f doc
 
 pub struct TestDb {
     pub pool: PgPool,
+    /// The owner that the migration makes. In SQL: `owner()`.
+    pub owner: UserId,
     schema: String,
 }
 
@@ -40,16 +43,36 @@ async fn admin() -> PgConnection {
 }
 
 impl TestDb {
-    /// A database with the current schema and no rows.
+    /// A database with the current schema, and nothing in it but the owner.
     pub async fn new() -> TestDb {
+        let mut db = TestDb::empty().await;
+        db::migrate(&db.pool).await.unwrap();
+        db.owner = sqlx::query_scalar("SELECT id FROM users").fetch_one(&db.pool).await.unwrap();
+        sqlx::query(AssertSqlSafe(format!("CREATE FUNCTION owner() RETURNS text LANGUAGE sql IMMUTABLE AS $$ SELECT '{}' $$", db.owner.as_str())))
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        db
+    }
+
+    /// Adds a user with this id, and the email address `<id>@example.com`.
+    pub async fn user(&self, id: &str) -> UserId {
+        sqlx::query("INSERT INTO users (id, email, password_hash, name, role, created_at) VALUES ($1, $1 || '@example.com', '', $1, 'member', now())")
+            .bind(id)
+            .execute(&self.pool)
+            .await
+            .unwrap();
+        UserId::from(id)
+    }
+
+    /// A database with no tables.
+    pub async fn empty() -> TestDb {
         let mut conn = admin().await;
         let schema = format!("t_{}", uuid::Uuid::new_v4().simple());
         sqlx::query(AssertSqlSafe(format!("CREATE SCHEMA {schema}"))).execute(&mut conn).await.unwrap();
         conn.close().await.unwrap();
         let pool = PgPoolOptions::new().max_connections(5).connect_with(options().application_name(&schema).options([("search_path", &schema)])).await.unwrap();
-        let db = TestDb { pool, schema };
-        db::migrate(&db.pool).await.unwrap();
-        db
+        TestDb { pool, owner: UserId::from(""), schema }
     }
 
     pub async fn run(&self, sql: &'static str) {
@@ -81,5 +104,86 @@ impl Drop for TestDb {
             });
         })
         .join();
+    }
+}
+
+/// The state of a server on this database, with a data folder of its own. It can fetch from this machine, and its setup
+/// token is `setup-token`. Remove the folder at the end with `remove_dir_all`.
+pub fn state(db: &TestDb) -> crate::AppState {
+    let data_dir = std::env::temp_dir().join(format!("margin-test-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(data_dir.join("files")).unwrap();
+    crate::AppState {
+        db: db.pool.clone(),
+        http: crate::net::Fetcher::new(true).unwrap(),
+        data_dir,
+        auth: std::sync::Arc::new(crate::auth::Auth::new(Some("setup-token".into()), false)),
+        open_registration: false,
+        jobs: Default::default(),
+    }
+}
+
+/// A server for a test, without a network port and without the job worker.
+pub struct TestServer {
+    pub db: TestDb,
+    pub state: crate::AppState,
+}
+
+/// The body of a request in a test.
+#[derive(Clone)]
+pub enum Send {
+    Nothing,
+    Json(serde_json::Value),
+    /// A form with these fields. A field with a file name is a file.
+    Form(Vec<(&'static str, Option<&'static str>, String)>),
+}
+
+impl TestServer {
+    pub fn new(db: TestDb) -> TestServer {
+        let state = state(&db);
+        TestServer { db, state }
+    }
+
+    /// Sends a request and returns the status and the body as text.
+    pub async fn send(&self, token: Option<&str>, method: &str, path: &str, body: Send) -> (u16, String) {
+        use tower::ServiceExt;
+        let mut req = axum::http::Request::builder().method(method).uri(path);
+        if let Some(token) = token {
+            req = req.header("authorization", format!("Bearer {token}"));
+        }
+        let (kind, body) = match body {
+            Send::Nothing => ("text/plain", String::new()),
+            Send::Json(v) => ("application/json", v.to_string()),
+            Send::Form(fields) => {
+                let mut text = String::new();
+                for (name, file, value) in fields {
+                    let file = file.map(|f| format!("; filename=\"{f}\"")).unwrap_or_default();
+                    text.push_str(&format!("--XX\r\nContent-Disposition: form-data; name=\"{name}\"{file}\r\n\r\n{value}\r\n"));
+                }
+                ("multipart/form-data; boundary=XX", text + "--XX--\r\n")
+            }
+        };
+        let req = req.header("content-type", kind).body(axum::body::Body::from(body)).unwrap();
+        let app = crate::api::routes(&self.state).0.with_state(self.state.clone());
+        let res = app.oneshot(req).await.unwrap();
+        let status = res.status().as_u16();
+        let bytes = axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
+        (status, String::from_utf8_lossy(&bytes).to_string())
+    }
+
+    /// The same with JSON in both directions.
+    pub async fn json(&self, token: Option<&str>, method: &str, path: &str, body: serde_json::Value) -> (u16, serde_json::Value) {
+        let (status, text) = self.send(token, method, path, Send::Json(body)).await;
+        (status, serde_json::from_str(&text).unwrap_or(serde_json::Value::String(text)))
+    }
+
+    /// A session of a user, without a sign-in.
+    pub async fn session(&self, user: &UserId) -> String {
+        crate::auth::start_session(&mut self.db.pool.acquire().await.unwrap(), user, "test").await.unwrap()
+    }
+}
+
+impl Drop for TestServer {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.state.data_dir);
     }
 }

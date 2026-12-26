@@ -93,10 +93,13 @@
     <button class="icon-btn" class:active={is({ kind: 'trash' })} title="Trash" onclick={() => app.navigate({ kind: 'trash' })}>
       <Trash2 size={15} />
     </button>
-    <button class="icon-btn" class:active={is({ kind: 'settings' })} title="Settings" onclick={() => app.navigate({ kind: 'settings' })}>
+    <button class="icon-btn" class:active={app.view.kind === 'settings' && !app.openDocId} title="Settings" onclick={() => app.navigate({ kind: 'settings' })}>
       <Settings size={15} />
     </button>
     <span class="spacer"></span>
+    <button class="who" title={`Signed in as ${app.user?.name} (${app.user?.email})`} aria-label="Your account" onclick={() => app.navigate({ kind: 'settings', tab: 'account' })}>
+      {Array.from(app.user?.name ?? '')[0]?.toUpperCase()}
+    </button>
     <button class="icon-btn" title="Keyboard shortcuts (?)" onclick={() => (app.helpOpen = true)}>?</button>
   </div>
 </aside>
@@ -242,5 +245,19 @@
   }
   .spacer {
     flex: 1;
+  }
+  .who {
+    align-self: center;
+    width: 22px;
+    height: 22px;
+    margin: 0 4px;
+    border-radius: 50%;
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-size: 11px;
+    font-weight: 700;
+  }
+  .who:hover {
+    box-shadow: 0 0 0 1px var(--accent);
   }
 </style>

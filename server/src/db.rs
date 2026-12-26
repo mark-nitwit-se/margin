@@ -1,10 +1,12 @@
 //! The database: connection, migrations, first data and the search index.
 
+use crate::auth::UserId;
 use anyhow::{anyhow, bail, Result};
 use chrono::{DateTime, SecondsFormat, SubsecRound, Utc};
 use sqlx::postgres::{PgConnectOptions, PgPool, PgPoolOptions};
 use sqlx::{ConnectOptions, Connection, PgConnection};
 use std::collections::HashSet;
+use std::path::Path;
 use std::str::FromStr;
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -103,7 +105,8 @@ pub fn clean_tag(tag: &str) -> Option<String> {
     (!tag.is_empty()).then_some(tag)
 }
 
-/// Things that must not happen twice at the same time. The lock is held until the transaction ends.
+/// Things that must not happen twice at the same time in the library of one user. The lock is held until the
+/// transaction ends. It does not hold up other users.
 #[derive(Clone, Copy)]
 pub enum Lock {
     /// Adding saved links: "is this address here already?" and the insert belong together.
@@ -113,11 +116,23 @@ pub enum Lock {
     ManyDocuments = 7_004,
     /// Adding a view: the new view takes the last position.
     AddView = 7_002,
-    /// First data and the search configuration, when the server starts.
-    Startup = 7_003,
 }
 
-pub async fn lock(tx: &mut PgConnection, lock: Lock) -> sqlx::Result<()> {
+pub async fn lock(tx: &mut PgConnection, lock: Lock, user: &UserId) -> sqlx::Result<()> {
+    sqlx::query("SELECT pg_advisory_xact_lock($1, hashtext($2))").bind(lock as i32).bind(user).execute(tx).await?;
+    Ok(())
+}
+
+/// The same for things of the whole server.
+#[derive(Clone, Copy)]
+pub enum ServerLock {
+    /// First data and the search configuration, when the server starts.
+    Startup = 7_003,
+    /// Setup, and changes to who is an admin: "is there another admin?" and the change belong together.
+    Accounts = 7_005,
+}
+
+pub async fn lock_server(tx: &mut PgConnection, lock: ServerLock) -> sqlx::Result<()> {
     sqlx::query("SELECT pg_advisory_xact_lock($1)").bind(lock as i64).execute(tx).await?;
     Ok(())
 }
@@ -262,8 +277,16 @@ pub async fn prepare(pool: &PgPool) -> Result<()> {
         bail!("MARGIN_SEARCH_CONFIG is \"{config}\", which the database does not know. Use simple, or a language such as english.");
     }
     let mut tx = pool.begin().await?;
-    lock(&mut tx, Lock::Startup).await?;
-    seed_views(&mut tx).await?;
+    lock_server(&mut tx, ServerLock::Startup).await?;
+    // The owner of a new server gets the built-in views here. Other users get them with their account.
+    let new_users: Vec<UserId> = sqlx::query_scalar(
+        "SELECT id FROM users u WHERE NOT EXISTS (SELECT 1 FROM user_settings s WHERE s.user_id = u.id AND s.key = 'views_seeded')",
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    for user in new_users {
+        seed_views(&mut tx, &user).await?;
+    }
     let current: Option<serde_json::Value> =
         sqlx::query_scalar("SELECT value FROM settings WHERE key = 'search_config'").fetch_optional(&mut *tx).await?;
     if current.as_ref().and_then(|c| c.as_str()) != Some(config) {
@@ -280,12 +303,37 @@ pub async fn prepare(pool: &PgPool) -> Result<()> {
     Ok(())
 }
 
+/// Stores a setting of the whole server.
 pub async fn set_setting(conn: &mut PgConnection, key: &str, value: &serde_json::Value) -> sqlx::Result<()> {
     sqlx::query("INSERT INTO settings (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = excluded.value")
         .bind(key)
         .bind(value)
         .execute(conn)
         .await?;
+    Ok(())
+}
+
+/// Stores a setting of one user.
+pub async fn set_user_setting(conn: &mut PgConnection, user: &UserId, key: &str, value: &serde_json::Value) -> sqlx::Result<()> {
+    sqlx::query("INSERT INTO user_settings (user_id, key, value) VALUES ($1, $2, $3) ON CONFLICT (user_id, key) DO UPDATE SET value = excluded.value")
+        .bind(user)
+        .bind(key)
+        .bind(value)
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
+/// Stores the size of uploaded files that have none yet: those from before the server kept it, or from a conversion.
+/// A file that is missing now is looked for again at the next start.
+pub async fn measure_files(pool: &PgPool, data_dir: &Path) -> Result<()> {
+    let files: Vec<(String, String)> =
+        sqlx::query_as("SELECT id, file_path FROM documents WHERE file_path IS NOT NULL AND file_size IS NULL").fetch_all(pool).await?;
+    for (id, rel) in files {
+        if let Ok(meta) = tokio::fs::metadata(data_dir.join(rel)).await {
+            sqlx::query("UPDATE documents SET file_size = $1 WHERE id = $2").bind(meta.len() as i64).bind(id).execute(pool).await?;
+        }
+    }
     Ok(())
 }
 
@@ -297,9 +345,10 @@ pub const BUILT_IN_VIEWS: [(&str, &str, &str, &str, bool); 4] = [
     ("Recently highlighted", "🖍️", "highlights__gt:0", "updated", false),
 ];
 
-/// The built-in views are ordinary filtered views. A new database starts with them.
-async fn seed_views(conn: &mut PgConnection) -> sqlx::Result<()> {
-    let new = sqlx::query("INSERT INTO settings (key, value) VALUES ('views_seeded', 'true') ON CONFLICT (key) DO NOTHING")
+/// The built-in views are ordinary filtered views. A new user starts with them.
+pub async fn seed_views(conn: &mut PgConnection, user: &UserId) -> sqlx::Result<()> {
+    let new = sqlx::query("INSERT INTO user_settings (user_id, key, value) VALUES ($1, 'views_seeded', 'true') ON CONFLICT DO NOTHING")
+        .bind(user)
         .execute(&mut *conn)
         .await?
         .rows_affected();
@@ -307,7 +356,7 @@ async fn seed_views(conn: &mut PgConnection) -> sqlx::Result<()> {
         return Ok(());
     }
     for (i, (name, icon, query, sort, pinned)) in BUILT_IN_VIEWS.iter().enumerate() {
-        sqlx::query("INSERT INTO views (id, name, query, icon, pinned, sort, position, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)")
+        sqlx::query("INSERT INTO views (id, name, query, icon, pinned, sort, position, created_at, user_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)")
             .bind(uuid::Uuid::new_v4().to_string())
             .bind(name)
             .bind(query)
@@ -316,6 +365,7 @@ async fn seed_views(conn: &mut PgConnection) -> sqlx::Result<()> {
             .bind(sort)
             .bind(i as i64)
             .bind(now())
+            .bind(user)
             .execute(&mut *conn)
             .await?;
     }
@@ -351,7 +401,7 @@ mod tests {
     async fn a_new_search_configuration_makes_the_index_again() {
         let db = TestDb::new().await;
         prepare(&db.pool).await.unwrap();
-        db.run("INSERT INTO documents (id, title, author, saved_at, updated_at) VALUES ('a', 'Title', 'Name', now(), now())").await;
+        db.run("INSERT INTO documents (user_id, id, title, author, saved_at, updated_at) VALUES (owner(), 'a', 'Title', 'Name', now(), now())").await;
         index_doc(&mut *db.pool.acquire().await.unwrap(), "a", "Title", Some("Name"), "body").await.unwrap();
         db.run("UPDATE document_search SET tsv = ''").await;
         prepare(&db.pool).await.unwrap();
@@ -379,5 +429,81 @@ mod tests {
         assert_eq!(clean_tag(" \0 "), None);
         assert_eq!(clean_tag(&"é".repeat(600)).unwrap().chars().count(), 500);
         assert_eq!(clean("a\0b"), "ab");
+    }
+
+    /// A database of the version with one user, with a library in it, gets users.
+    #[tokio::test]
+    async fn the_library_of_the_version_without_users_goes_to_the_owner() {
+        let db = TestDb::empty().await;
+        for m in MIGRATOR.iter().filter(|m| m.version < 2) {
+            sqlx::raw_sql(m.sql.clone()).execute(&db.pool).await.unwrap();
+        }
+        // The migrations table says that the first one is there, as in a real database.
+        let mut conn = db.pool.acquire().await.unwrap();
+        db.run("CREATE TABLE _sqlx_migrations (version BIGINT PRIMARY KEY, description TEXT NOT NULL, installed_on TIMESTAMPTZ NOT NULL DEFAULT now(), success BOOLEAN NOT NULL, checksum BYTEA NOT NULL, execution_time BIGINT NOT NULL)").await;
+        for m in MIGRATOR.iter().filter(|m| m.version < 2) {
+            sqlx::query("INSERT INTO _sqlx_migrations (version, description, success, checksum, execution_time) VALUES ($1, 'x', TRUE, $2, 0)")
+                .bind(m.version)
+                .bind(m.checksum.as_ref())
+                .execute(&mut *conn)
+                .await
+                .unwrap();
+        }
+        for sql in [
+            "INSERT INTO imports (format, created_at, links) VALUES ('csv', now(), 1)",
+            "INSERT INTO feeds (id, url, title, created_at) VALUES ('f', 'https://f.example.com', 'F', now())",
+            "INSERT INTO documents (id, url, title, saved_at, updated_at, feed_id, import_id, status) VALUES
+                ('a', 'https://a.example.com', 'A', now(), now(), NULL, 1, 'processing'), ('b', NULL, 'B', now(), now(), 'f', NULL, 'ready')",
+            "INSERT INTO doc_tags VALUES ('a', 'x')",
+            "INSERT INTO highlights (id, doc_id, text, start_offset, end_offset, created_at, updated_at) VALUES ('h', 'a', 't', 0, 1, now(), now())",
+            "INSERT INTO document_search (doc_id, tsv) VALUES ('a', 'word')",
+            "INSERT INTO views (id, name, query, created_at) VALUES ('v', 'Mine', 'tag:x', now())",
+            "INSERT INTO jobs (kind, doc_id, run_after, created_at) VALUES ('fetch_article', 'a', now(), now())",
+            "INSERT INTO jobs (kind, feed_id, run_after, created_at) VALUES ('refresh_feed', 'f', now(), now())",
+            "INSERT INTO settings VALUES ('client', '{\"font\": \"mono\"}'), ('views_seeded', 'true'), ('search_config', '\"simple\"')",
+        ] {
+            db.run(sql).await;
+        }
+        migrate(&db.pool).await.unwrap();
+        prepare(&db.pool).await.unwrap();
+        // One owner, who has everything, and cannot sign in yet.
+        assert_eq!(db.count("SELECT count(*) FROM users WHERE email IS NULL AND password_hash IS NULL AND role = 'admin'").await, 1);
+        assert_eq!(db.count("SELECT count(*) FROM users").await, 1);
+        for (sql, n) in [
+            ("SELECT count(*) FROM imports JOIN users u ON u.id = user_id", 1),
+            ("SELECT count(*) FROM feeds JOIN users u ON u.id = user_id", 1),
+            ("SELECT count(*) FROM documents JOIN users u ON u.id = user_id", 2),
+            ("SELECT count(*) FROM documents WHERE feed_id = 'f' OR import_id = 1", 2),
+            // The built-in views do not come back for a user who removed them.
+            ("SELECT count(*) FROM views JOIN users u ON u.id = user_id", 1),
+            ("SELECT count(*) FROM jobs JOIN users u ON u.id = user_id", 2),
+            ("SELECT count(*) FROM highlights", 1),
+            ("SELECT count(*) FROM user_settings JOIN users u ON u.id = user_id WHERE key = 'client' AND value->>'font' = 'mono'", 1),
+            ("SELECT count(*) FROM settings", 1),
+        ] {
+            assert_eq!(db.count(sql).await, n, "{sql}");
+        }
+        crate::accounts::tests::setup_claims_the_library(db).await;
+    }
+
+    /// The database refuses what the code must never do.
+    #[tokio::test]
+    async fn a_document_cannot_point_to_the_feed_or_import_of_another_user() {
+        let db = TestDb::new().await;
+        db.user("other").await;
+        db.run("INSERT INTO feeds (user_id, id, url, title, created_at) VALUES (owner(), 'f', 'https://f.example.com', 'F', now())").await;
+        db.run("INSERT INTO imports (user_id, id, format, created_at) VALUES (owner(), 1, 'csv', now())").await;
+        for sql in [
+            "INSERT INTO documents (user_id, id, title, saved_at, updated_at, feed_id) VALUES ('other', 'a', 'A', now(), now(), 'f')",
+            "INSERT INTO documents (user_id, id, title, saved_at, updated_at, import_id) VALUES ('other', 'a', 'A', now(), now(), 1)",
+        ] {
+            assert!(sqlx::query(sql).execute(&db.pool).await.is_err(), "{sql}");
+        }
+        // The same feed address for two users is two subscriptions. A document stays when its feed or import goes.
+        db.run("INSERT INTO feeds (user_id, id, url, title, created_at) VALUES ('other', 'g', 'https://f.example.com', 'F', now())").await;
+        db.run("INSERT INTO documents (user_id, id, title, saved_at, updated_at, feed_id, import_id) VALUES (owner(), 'a', 'A', now(), now(), 'f', 1)").await;
+        db.run("DELETE FROM feeds WHERE id = 'f'").await;
+        db.run("DELETE FROM imports").await;
+        assert_eq!(db.count("SELECT count(*) FROM documents WHERE user_id = owner() AND feed_id IS NULL AND import_id IS NULL").await, 1);
     }
 }

@@ -1,5 +1,6 @@
 //! Fetches a web page and extracts a clean, sanitized article from it.
 
+use crate::net::Fetcher;
 use anyhow::{Context, Result};
 use dom_smoothie::dom_query::Document;
 use dom_smoothie::Readability;
@@ -16,12 +17,12 @@ pub struct Parsed {
     pub word_count: i64,
 }
 
-pub async fn fetch_html(http: &reqwest::Client, url: &str) -> Result<(String, String)> {
+pub async fn fetch_html(http: &Fetcher, url: &str) -> Result<(String, String)> {
     let mut url = url.to_string();
     // Follows HTML "meta refresh" redirects, which the HTTP client does not see.
     for _ in 0..3 {
         let resp = http
-            .get(&url)
+            .get(&url)?
             .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
             .header("Accept-Language", "en-US,en;q=0.9")
             .send()

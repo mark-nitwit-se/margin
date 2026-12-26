@@ -1,13 +1,28 @@
 <script lang="ts">
   import { app, MODES } from '../lib/state.svelte';
-  import type { LibraryMode } from '../lib/types';
+  import type { LibraryMode, SettingsTab } from '../lib/types';
+  import AccountSettings from './AccountSettings.svelte';
+  import PeopleSettings from './PeopleSettings.svelte';
+
+  const tabs = $derived<[SettingsTab, string][]>([['general', 'General'], ['account', 'Account'], ...(app.isAdmin ? ([['people', 'People']] as [SettingsTab, string][]) : [])]);
+  const tab = $derived((app.view.kind === 'settings' && tabs.find(([id]) => app.view.kind === 'settings' && id === app.view.tab)?.[0]) || 'general');
 </script>
 
 <div class="view card">
   <header>
     <h1>Settings</h1>
+    <nav>
+      {#each tabs as [id, label] (id)}
+        <button class={{ on: tab === id }} aria-current={tab === id ? 'page' : undefined} onclick={() => (app.view = { kind: 'settings', tab: id })}>{label}</button>
+      {/each}
+    </nav>
   </header>
   <div class="body">
+    {#if tab === 'account'}
+      <AccountSettings />
+    {:else if tab === 'people'}
+      <PeopleSettings />
+    {:else}
     <section>
       <div class="eyebrow">Library configuration</div>
       <p>Each document is in one location. Choose the flow that fits how you read. Margin moves your documents when you change this.</p>
@@ -51,9 +66,12 @@
       <div class="eyebrow">Server</div>
       <div class="server">
         <code>{app.server}</code>
-        <button class="btn" onclick={() => app.disconnect()}>Disconnect</button>
+        <button class="btn" onclick={() => app.signOut()}>Sign out</button>
+        <button class="btn" onclick={() => app.changeServer()}>Use a different server</button>
       </div>
+      <p>You are signed in as {app.user?.name} ({app.user?.email}).</p>
     </section>
+    {/if}
   </div>
 </div>
 
@@ -65,7 +83,10 @@
     flex-direction: column;
   }
   header {
-    padding: 16px 22px 12px;
+    display: flex;
+    align-items: center;
+    gap: 22px;
+    padding: 12px 22px;
     border-bottom: 1px solid var(--border);
   }
   h1 {
@@ -78,15 +99,34 @@
     flex: 1;
     overflow-y: auto;
     padding: 6px 22px 30px;
-    max-width: 760px;
+    max-width: 800px;
   }
-  section {
+  nav {
+    display: flex;
+    gap: 4px;
+  }
+  nav button {
+    height: 28px;
+    padding: 0 12px;
+    border-radius: 7px;
+    color: var(--muted);
+    font-weight: 550;
+  }
+  nav button:hover {
+    background: var(--panel-hover);
+  }
+  nav button.on {
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+  /* Also for the sections of the other tabs, which are components of their own. */
+  .body :global(section) {
     padding: 18px 0;
     border-bottom: 1px solid var(--border);
     display: grid;
     gap: 10px;
   }
-  p {
+  .body :global(section > p) {
     margin: 0;
     color: var(--muted);
     line-height: 1.5;

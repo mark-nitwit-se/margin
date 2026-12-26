@@ -1,4 +1,6 @@
-import type { Counts, Doc, Feed, Highlight, ImportRecord, ImportSummary, SavedView, Settings, Tag } from './types';
+import type {
+  AccountLink, Counts, Device, Doc, Feed, Highlight, ImportRecord, ImportSummary, Invite, NewLink, Person, Role, SavedView, ServerStatus, Settings, SignedIn, Tag, User,
+} from './types';
 
 export const isTauri = '__TAURI_INTERNALS__' in window;
 
@@ -17,11 +19,18 @@ const fetcher: Promise<typeof fetch> = isTauri
   : Promise.resolve((input: RequestInfo | URL, init?: RequestInit) => fetch(input, init));
 
 let base = '';
+/** The token of the session. Empty when nobody is signed in. */
 let token = '';
+let onSessionEnd = () => {};
 
-export function configure(server: string, authToken: string) {
-  base = server.replace(/\/+$/, '');
-  token = authToken;
+export function configure(server: string, sessionToken: string) {
+  base = server;
+  token = sessionToken;
+}
+
+/** Sets what happens when the server does not know the session any more: it ended, or an admin turned the account off. */
+export function whenSessionEnds(run: () => void) {
+  onSessionEnd = run;
 }
 
 export class ApiError extends Error {
@@ -30,9 +39,24 @@ export class ApiError extends Error {
   }
 }
 
+/** The session changed while the request was on its way. The answer is for a different user, so nobody gets it. */
+const OTHER_SESSION = -1;
+
+/** True for an error that the user does not have to see: the sign-in screen is there already. */
+export const isSessionError = (e: unknown) => e instanceof ApiError && (e.status === 401 || e.status === OTHER_SESSION);
+
+function headersFor(sent: string): Record<string, string> {
+  return sent ? { Authorization: `Bearer ${sent}` } : {};
+}
+
+function checkSession(res: Response, sent: string) {
+  if (sent !== token) throw new ApiError(OTHER_SESSION, 'You signed out.');
+  if (res.status === 401 && sent) onSessionEnd();
+}
+
 async function req<T>(method: string, path: string, body?: unknown): Promise<T> {
-  const headers: Record<string, string> = {};
-  if (token) headers['Authorization'] = `Bearer ${token}`;
+  const sent = token;
+  const headers = headersFor(sent);
   let payload: BodyInit | undefined;
   if (body instanceof FormData) payload = body;
   else if (body !== undefined) {
@@ -45,8 +69,9 @@ async function req<T>(method: string, path: string, body?: unknown): Promise<T> 
   } catch {
     throw new ApiError(0, 'The server did not answer.');
   }
+  checkSession(res, sent);
   if (!res.ok) {
-    let message = res.status === 401 ? 'The token is not correct.' : `Request failed (${res.status}).`;
+    let message = `Request failed (${res.status}).`;
     try {
       message = (await res.json()).error ?? message;
     } catch {}
@@ -75,7 +100,33 @@ export interface ListParams {
 }
 
 export const api = {
-  health: () => req<{ name: string; version: string; auth_required: boolean }>('GET', '/api/health'),
+  status: () => req<ServerStatus>('GET', '/api/status'),
+  setup: (b: { setup_token: string; email: string; name: string; password: string; device: string }) => req<SignedIn>('POST', '/api/setup', b),
+  signIn: (b: { email: string; password: string; device: string }) => req<SignedIn>('POST', '/api/auth/sign-in', b),
+  register: (b: { email: string; name: string; password: string; device: string }) => req<SignedIn>('POST', '/api/auth/register', b),
+  readLink: (linkToken: string) => req<AccountLink>('POST', '/api/auth/link', { token: linkToken }),
+  acceptInvite: (b: { token: string; email: string; name: string; password: string; device: string }) => req<SignedIn>('POST', '/api/auth/accept-invite', b),
+  resetPassword: (b: { token: string; password: string; device: string }) => req<SignedIn>('POST', '/api/auth/reset-password', b),
+  signOut: () => req<unknown>('POST', '/api/auth/sign-out'),
+
+  me: () => req<User>('GET', '/api/me'),
+  rename: (name: string) => req<User>('PATCH', '/api/me', { name }),
+  changePassword: (current_password: string, new_password: string) => req<unknown>('POST', '/api/me/password', { current_password, new_password }),
+  deleteMe: (password: string) => req<unknown>('POST', '/api/me/delete', { password }),
+  devices: () => req<Device[]>('GET', '/api/me/sessions'),
+  endDevice: (id: string) => req<unknown>('DELETE', `/api/me/sessions/${id}`),
+  endOtherDevices: () => req<{ ended: number }>('POST', '/api/me/sessions/end-others'),
+
+  people: () => req<Person[]>('GET', '/api/admin/users'),
+  updatePerson: (id: string, patch: { role?: Role; disabled?: boolean }) => req<unknown>('PATCH', `/api/admin/users/${id}`, patch),
+  removePerson: (id: string) => req<unknown>('DELETE', `/api/admin/users/${id}`),
+  resetLink: (id: string) => req<NewLink>('POST', `/api/admin/users/${id}/reset-link`),
+  invites: () => req<Invite[]>('GET', '/api/admin/invites'),
+  invite: (email: string, role: Role) => req<NewLink>('POST', '/api/admin/invites', { email, role }),
+  removeInvite: (id: string) => req<unknown>('DELETE', `/api/admin/invites/${id}`),
+  serverSettings: () => req<{ registration_open: boolean }>('GET', '/api/admin/settings'),
+  saveServerSettings: (patch: { registration_open: boolean }) => req<{ registration_open: boolean }>('PATCH', '/api/admin/settings', patch),
+
   counts: () => req<Counts>('GET', '/api/counts'),
   docs: (p: ListParams = {}) => req<Doc[]>('GET', '/api/documents' + qs({ ...p })),
   doc: (id: string) => req<Doc>('GET', `/api/documents/${id}`),
@@ -92,7 +143,9 @@ export const api = {
   emptyTrash: () => req<unknown>('POST', '/api/trash/empty'),
   bulkMove: (from: string, to: string) => req<unknown>('POST', '/api/documents/bulk-move', { from, to }),
   async fileData(id: string) {
-    const res = await (await fetcher)(`${base}/api/documents/${id}/file`, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+    const sent = token;
+    const res = await (await fetcher)(`${base}/api/documents/${id}/file`, { headers: headersFor(sent) });
+    checkSession(res, sent);
     if (!res.ok) throw new ApiError(res.status, 'The file is not available.');
     return res.arrayBuffer();
   },

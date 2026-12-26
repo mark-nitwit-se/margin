@@ -16,14 +16,14 @@ BookOrbit is the model for how the project is packaged and run, as well as for t
 
 - [ ] **The rest of the Docker setup.** Secrets from files (`*_FILE`) and `APP_URL`, as BookOrbit has them, when something needs them. A published image for amd64 and arm64, so that nobody has to build it. A guide for a reverse proxy, and restoring a backup.
 - [ ] **Where the public server runs.** Open. A container host with managed Postgres (Fly.io, Railway, a VM). Vercel can host the static web UI and a sign-up site, not the server.
-- [ ] **Users and accounts.** Each server has many users, self-hosted too: the owner invites friends and family. Needs a user on each row and in each query, a bootstrap token for the first admin account, invites, sign-in, sessions or tokens per device, password reset, roles (admin and member), open registration as a setting (off at home, on for the public server), per-user limits and quotas, and account delete and export. Later: magic links and OIDC.
+- [ ] **More for accounts.** Email (invitations, password reset, confirming an address), magic links, OIDC, two-factor sign-in, a change of email address, limits and quotas per user, and an export of all data of a user. Needed before a public server: email and quotas.
 - [ ] **Offline sync.** Each client keeps a local copy and does not ask the server for each read. Needs a local store on the device, change tracking on the server, a rule for conflicts, and a queue of local changes for when the connection returns.
 - [ ] **Push channel.** Replace polling with server-sent events (or a websocket). Sync needs it too.
 - [ ] **API version.** Put the API under `/api/v1` and state what is stable, before the extension, the command line tool and mobile apps depend on it.
 
 ### Next
 
-- [ ] **Browser extension (save).** Chrome first. Click the icon or press a shortcut to send the page, as the browser shows it, to the server. This is how paywalled and script-built pages get saved. Needs a new server endpoint that accepts HTML, and the server address and token in the extension settings.
+- [ ] **Browser extension (save).** Chrome first. Click the icon or press a shortcut to send the page, as the browser shows it, to the server. This is how paywalled and script-built pages get saved. Needs a new server endpoint that accepts HTML, and a sign-in in the extension.
 - [ ] **Bulk actions on a list.** Apply a move, a tag or a delete to each document in the current list or view (`Shift+B` in Reader). The pattern is filter first, then act.
 
 ### Getting content in
@@ -86,7 +86,7 @@ Small things: bugs, gaps and polish. Most are a few lines to a few hours.
 
 No agent can see the app window, so a person must check these.
 
-- [ ] The app connects to a server and loads the library (requests go through the Tauri HTTP plugin).
+- [ ] The app connects to a server, signs in and loads the library (requests go through the Tauri HTTP plugin). An invitation link works in the server address field.
 - [ ] PDF text selection and highlights in the macOS WebKit engine. All tests so far were in Chromium.
 - [ ] PDF upload and import file choice through the app (multipart upload through the HTTP plugin).
 - [ ] A file dropped on the app window reaches the page (PDF and import files).
@@ -105,7 +105,11 @@ No agent can see the app window, so a person must check these.
 - [ ] Only one server can use a database. A second one could take jobs safely, but at its start it also queues the running jobs of the first again (`jobs::reset_running`).
 - [ ] Search results are in the order of the list, not by relevance.
 - [ ] In documents of more than 16,000 words, a search for joined words such as `read-later` finds the words anywhere in the text.
-- [ ] The server warns when `MARGIN_TOKEN` is not set, but it still accepts all requests on a public bind address. Consider refusing to start.
+- [ ] The only administrator cannot get back in after they forget the password. Add a command such as `margin-server reset-link <email>`.
+- [ ] Registration and invitations say when an email address has an account already. That cannot change without email.
+- [ ] Ten wrong passwords block new sign-ins to that account for 15 minutes, so a stranger can keep someone from signing in. Sessions that exist still work.
+- [ ] The limits on wrong passwords are in memory. A restart clears them, and they do not work across several servers.
+- [ ] No limit on the size of a fetched page or feed.
 - [ ] `/api/highlights` returns at most 500 highlights and has no paging.
 - [ ] Document lists return at most 1,000 rows and the UI asks for 200, with no paging or infinite scroll.
 

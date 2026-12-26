@@ -1,6 +1,7 @@
-//! `margin-server import-sqlite <path>`: copies the library of an older Margin (a SQLite file) into an empty
-//! PostgreSQL database. The file is only read, never changed.
+//! `margin-server import-sqlite <path> [--user <email>]`: copies the library of an older Margin (a SQLite file) into the
+//! empty library of one user. The file is only read, never changed.
 
+use crate::auth::UserId;
 use crate::{db, import, jobs};
 use anyhow::{bail, Context, Result};
 use chrono::{DateTime, Utc};
@@ -10,12 +11,45 @@ use sqlx::PgConnection;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-pub async fn run(path: &Path, data_dir: &Path) -> Result<()> {
+const USAGE: &str = "usage: margin-server import-sqlite <path-to-margin.db> [--user <email>]";
+
+/// Reads the path and the user from the command line.
+pub fn arguments(args: &[String]) -> Result<(PathBuf, Option<String>)> {
+    let (mut path, mut user) = (None, None);
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        if arg == "--user" {
+            user = Some(args.next().context(USAGE)?.clone());
+        } else if arg.starts_with("--") || path.is_some() {
+            bail!(USAGE);
+        } else {
+            path = Some(PathBuf::from(arg));
+        }
+    }
+    Ok((path.context(USAGE)?, user))
+}
+
+/// The user who gets the library: the one with this email address, or the only one. Before the setup of the server,
+/// that is the owner without an email address, whom the first account takes over.
+async fn find_user(tx: &mut PgConnection, email: Option<&str>) -> Result<UserId> {
+    if let Some(email) = email {
+        let id = sqlx::query_scalar("SELECT id FROM users WHERE email = lower($1)").bind(email.trim()).fetch_optional(tx).await?;
+        return id.with_context(|| format!("There is no user with the email address {email}. Nothing was changed."));
+    }
+    let mut ids: Vec<UserId> = sqlx::query_scalar("SELECT id FROM users LIMIT 2").fetch_all(tx).await?;
+    if ids.len() != 1 {
+        bail!("This server has more than one user. Say whose library this is: --user <email>. Nothing was changed.");
+    }
+    Ok(ids.remove(0))
+}
+
+pub async fn run(path: &Path, email: Option<&str>, data_dir: &Path) -> Result<()> {
     let pool = crate::open_database().await?;
     db::prepare(&pool).await?;
     let old = open(path)?;
     let mut tx = pool.begin().await?;
-    let done = convert(&old.conn, &mut tx).await?;
+    let user = find_user(&mut tx, email).await?;
+    let done = convert(&old.conn, &mut tx, &user).await?;
     tx.commit().await?;
     tracing::info!(
         "copied {} documents, {} tags, {} highlights, {} feeds, {} views, {} imports and {} waiting jobs from {}",
@@ -143,32 +177,44 @@ fn rows<T>(old: &Connection, table: &str, rest: &str, f: impl Fn(Old) -> T) -> R
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-/// Stops if the database has anything in it that the user made. The built-in views and the settings of the UI
-/// are there as soon as the server and the app have run once, so they do not count.
-async fn check_empty(tx: &mut PgConnection) -> Result<()> {
+/// Stops if the library of the user has anything in it that the user made. The built-in views and the settings of the
+/// UI are there as soon as the user has an account and has run the app once, so they do not count.
+async fn check_empty(tx: &mut PgConnection, user: &UserId) -> Result<()> {
     let used: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM documents) OR EXISTS (SELECT 1 FROM feeds) OR EXISTS (SELECT 1 FROM highlights)
-            OR EXISTS (SELECT 1 FROM imports) OR EXISTS (SELECT 1 FROM jobs)",
+        "SELECT EXISTS (SELECT 1 FROM documents WHERE user_id = $1) OR EXISTS (SELECT 1 FROM feeds WHERE user_id = $1)
+            OR EXISTS (SELECT 1 FROM imports WHERE user_id = $1)",
     )
+    .bind(user)
     .fetch_one(&mut *tx)
     .await?;
-    let views: Vec<(String, String)> = sqlx::query_as("SELECT name, query FROM views").fetch_all(tx).await?;
+    let views: Vec<(String, String)> = sqlx::query_as("SELECT name, query FROM views WHERE user_id = $1").bind(user).fetch_all(tx).await?;
     let own_view = views.iter().any(|(name, query)| !db::BUILT_IN_VIEWS.iter().any(|v| v.0 == name && v.2 == query));
     if used || own_view {
-        bail!("The PostgreSQL database already has a library in it. An import from SQLite needs an empty database. Nothing was changed.");
+        bail!("This user already has a library. An import from SQLite needs an empty one. Nothing was changed.");
     }
     Ok(())
 }
 
-async fn convert(old: &Connection, tx: &mut PgConnection) -> Result<Copied> {
+/// Copies everything for one user. The ids of documents, feeds, highlights and views stay as they are, so the same
+/// library cannot go to two users. The numbers of imports and jobs move up if other users have some already.
+async fn convert(old: &Connection, tx: &mut PgConnection, user: &UserId) -> Result<Copied> {
+    copy(old, tx, user).await.map_err(|e| {
+        let taken = e.chain().filter_map(|c| c.downcast_ref::<sqlx::Error>()).any(|c| c.as_database_error().is_some_and(|d| d.is_unique_violation()));
+        if taken { e.context("This library is in Margin already, for a different user. Nothing was changed.") } else { e }
+    })
+}
+
+async fn copy(old: &Connection, tx: &mut PgConnection, user: &UserId) -> Result<Copied> {
     // Nothing else must write while the library is copied.
-    sqlx::query("LOCK TABLE documents, feeds, views, highlights, imports, jobs, settings IN SHARE ROW EXCLUSIVE MODE").execute(&mut *tx).await?;
-    check_empty(tx).await?;
+    sqlx::query("LOCK TABLE documents, feeds, views, highlights, imports, jobs, user_settings IN SHARE ROW EXCLUSIVE MODE").execute(&mut *tx).await?;
+    check_empty(tx, user).await?;
+    let (first_import, first_job): (i64, i64) =
+        sqlx::query_as("SELECT (SELECT coalesce(max(id), 0) FROM imports), (SELECT coalesce(max(id), 0) FROM jobs)").fetch_one(&mut *tx).await?;
     let mut done = Copied::default();
 
     for q in rows(old, "imports", "ORDER BY id", |o| {
-        sqlx::query("INSERT INTO imports (id, format, filename, created_at, links, feeds, existing, invalid, duplicates) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)")
-            .bind(o.int("id"))
+        sqlx::query("INSERT INTO imports (id, format, filename, created_at, links, feeds, existing, invalid, duplicates, user_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)")
+            .bind(o.int("id").map(|id| id + first_import))
             .bind(o.need("format"))
             .bind(o.text("filename"))
             .bind(o.time_or_now("created_at"))
@@ -177,13 +223,14 @@ async fn convert(old: &Connection, tx: &mut PgConnection) -> Result<Copied> {
             .bind(o.int("existing").unwrap_or(0))
             .bind(o.int("invalid").unwrap_or(0))
             .bind(o.int("duplicates").unwrap_or(0))
+            .bind(user)
     })? {
         q.execute(&mut *tx).await.context("imports")?;
         done.imports += 1;
     }
 
     for q in rows(old, "feeds", "ORDER BY rowid", |o| {
-        sqlx::query("INSERT INTO feeds (id, url, title, site_url, folder, last_fetched_at, last_error, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)")
+        sqlx::query("INSERT INTO feeds (id, url, title, site_url, folder, last_fetched_at, last_error, created_at, user_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)")
             .bind(o.need("id"))
             .bind(o.need("url"))
             .bind(o.need("title"))
@@ -192,6 +239,7 @@ async fn convert(old: &Connection, tx: &mut PgConnection) -> Result<Copied> {
             .bind(o.time("last_fetched_at"))
             .bind(o.text("last_error"))
             .bind(o.time_or_now("created_at"))
+            .bind(user)
     })? {
         q.execute(&mut *tx).await.context("feeds")?;
         done.feeds += 1;
@@ -216,9 +264,9 @@ async fn convert(old: &Connection, tx: &mut PgConnection) -> Result<Copied> {
             let q = sqlx::query(
                 "INSERT INTO documents (id, url, title, author, site_name, excerpt, image_url, content_html, word_count, category, location,
                     seen, reading_progress, note, feed_id, file_path, published_at, published_time, saved_at, updated_at, last_opened_at,
-                    deleted_at, status, error, import_id)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, (SELECT id FROM feeds WHERE id = $15), $16, $17, $18,
-                    $19, $20, $21, $22, $23, $24, (SELECT id FROM imports WHERE id = $25))",
+                    deleted_at, status, error, import_id, user_id)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, (SELECT id FROM feeds WHERE id = $15 AND user_id = $26), $16, $17, $18,
+                    $19, $20, $21, $22, $23, $24, (SELECT id FROM imports WHERE id = $25 AND user_id = $26), $26)",
             )
             .bind(o.need("id"))
             .bind(o.text("url"))
@@ -244,7 +292,8 @@ async fn convert(old: &Connection, tx: &mut PgConnection) -> Result<Copied> {
             .bind(o.time("deleted_at"))
             .bind(o.text("status").unwrap_or_else(|| "ready".into()))
             .bind(o.text("error"))
-            .bind(o.int("import_id"));
+            .bind(o.int("import_id").map(|id| id + first_import))
+            .bind(user);
             Ok((title, author, file, q))
         })?;
         q.execute(&mut *tx).await.with_context(|| format!("document {id}"))?;
@@ -258,9 +307,10 @@ async fn convert(old: &Connection, tx: &mut PgConnection) -> Result<Copied> {
     }
 
     for q in rows(old, "doc_tags", "", |o| {
-        sqlx::query("INSERT INTO doc_tags (doc_id, name) SELECT id, $2 FROM documents WHERE id = $1 ON CONFLICT DO NOTHING")
+        sqlx::query("INSERT INTO doc_tags (doc_id, name) SELECT id, $2 FROM documents WHERE id = $1 AND user_id = $3 ON CONFLICT DO NOTHING")
             .bind(o.need("doc_id"))
             .bind(db::clean_tag(&o.need("name")))
+            .bind(user)
     })? {
         done.tags += q.execute(&mut *tx).await.context("tags")?.rows_affected() as usize;
     }
@@ -269,7 +319,7 @@ async fn convert(old: &Connection, tx: &mut PgConnection) -> Result<Copied> {
         let tags: Vec<String> = o.text("tags").and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
         sqlx::query(
             "INSERT INTO highlights (id, doc_id, text, note, color, tags, start_offset, end_offset, page, created_at, updated_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
+             SELECT $1, id, $3, $4, $5, $6, $7, $8, $9, $10, $11 FROM documents WHERE id = $2 AND user_id = $12",
         )
         .bind(o.need("id"))
         .bind(o.need("doc_id"))
@@ -282,20 +332,20 @@ async fn convert(old: &Connection, tx: &mut PgConnection) -> Result<Copied> {
         .bind(o.int("page"))
         .bind(o.time_or_now("created_at"))
         .bind(o.time_or_now("updated_at"))
+        .bind(user)
     })? {
-        q.execute(&mut *tx).await.context("highlights")?;
-        done.highlights += 1;
+        done.highlights += q.execute(&mut *tx).await.context("highlights")?.rows_affected() as usize;
     }
 
     // The views of the old library take the place of the built-in ones. An old library with no views keeps none,
     // unless it is from before there were views.
     let settings = rows(old, "settings", "", |o| (o.need("key"), o.need("value")))?;
     if settings.iter().any(|(key, _)| key == "views_seeded") {
-        sqlx::query("DELETE FROM views").execute(&mut *tx).await?;
+        sqlx::query("DELETE FROM views WHERE user_id = $1").bind(user).execute(&mut *tx).await?;
         for q in rows(old, "views", "ORDER BY position, created_at", |o| {
             sqlx::query(
-                "INSERT INTO views (id, name, query, icon, pinned, on_home, show_count, split, sort, position, created_at)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
+                "INSERT INTO views (id, name, query, icon, pinned, on_home, show_count, split, sort, position, created_at, user_id)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
             )
             .bind(o.need("id"))
             .bind(o.need("name"))
@@ -308,23 +358,24 @@ async fn convert(old: &Connection, tx: &mut PgConnection) -> Result<Copied> {
             .bind(o.text("sort").unwrap_or_else(|| "saved".into()))
             .bind(o.int("position").unwrap_or(0))
             .bind(o.time_or_now("created_at"))
+            .bind(user)
         })? {
             q.execute(&mut *tx).await.context("views")?;
             done.views += 1;
         }
     }
     if let Some(client) = settings.iter().find(|(key, _)| key == "client").and_then(|(_, v)| serde_json::from_str::<Value>(v).ok()) {
-        db::set_setting(tx, "client", &client).await.context("settings")?;
+        db::set_user_setting(tx, user, "client", &client).await.context("settings")?;
     }
 
     // Jobs that still have to run. The history of finished jobs stays behind.
     for (doc_id, q) in rows(old, "jobs", "WHERE status IN ('queued', 'running') ORDER BY id", |o| {
         let payload: Option<Value> = o.text("payload").and_then(|p| serde_json::from_str(&p).ok());
         let q = sqlx::query(
-            "INSERT INTO jobs (id, kind, doc_id, feed_id, priority, status, attempts, error, payload, run_after, created_at)
-             VALUES ($1, $2, $3, $4, $5, 'queued', $6, $7, $8, $9, $10)",
+            "INSERT INTO jobs (id, kind, doc_id, feed_id, priority, status, attempts, error, payload, run_after, created_at, user_id)
+             VALUES ($1, $2, $3, $4, $5, 'queued', $6, $7, $8, $9, $10, $11)",
         )
-        .bind(o.int("id"))
+        .bind(o.int("id").map(|id| id + first_job))
         .bind(o.need("kind"))
         .bind(o.text("doc_id"))
         .bind(o.text("feed_id"))
@@ -333,7 +384,8 @@ async fn convert(old: &Connection, tx: &mut PgConnection) -> Result<Copied> {
         .bind(o.text("error"))
         .bind(payload)
         .bind(o.time_or_now("run_after"))
-        .bind(o.time_or_now("created_at"));
+        .bind(o.time_or_now("created_at"))
+        .bind(user);
         (o.text("doc_id"), q)
     })? {
         q.execute(&mut *tx).await.with_context(|| format!("job for {doc_id:?}"))?;
@@ -348,14 +400,15 @@ async fn convert(old: &Connection, tx: &mut PgConnection) -> Result<Copied> {
     }
     // A document that waits but has no job would wait forever.
     let waiting: Vec<(String, String, String)> = sqlx::query_as(
-        "SELECT id, category, title FROM documents d WHERE status = 'processing' AND deleted_at IS NULL
+        "SELECT id, category, title FROM documents d WHERE user_id = $1 AND status = 'processing' AND deleted_at IS NULL
             AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.doc_id = d.id) ORDER BY saved_at, id",
     )
+    .bind(user)
     .fetch_all(&mut *tx)
     .await?;
     for (id, category, title) in waiting {
         let payload = jobs::article_payload(&title);
-        jobs::enqueue(tx, jobs::kind_for(&category), &id, Some(&payload), Utc::now()).await?;
+        jobs::enqueue(tx, user, jobs::kind_for(&category), &id, Some(&payload), Utc::now()).await?;
         done.jobs += 1;
     }
     Ok(done)
@@ -432,7 +485,9 @@ mod tests {
 
         let old = open(&path).unwrap();
         let mut tx = db.pool.begin().await.unwrap();
-        let done = convert(&old.conn, &mut tx).await.unwrap();
+        let owner = find_user(&mut tx, None).await.unwrap();
+        assert_eq!(owner, db.owner);
+        let done = convert(&old.conn, &mut tx, &owner).await.unwrap();
         tx.commit().await.unwrap();
         drop(old);
         assert_eq!((done.documents, done.tags, done.highlights, done.feeds, done.views, done.imports, done.jobs), (4, 1, 1, 1, 1, 1, 2));
@@ -444,7 +499,7 @@ mod tests {
             "SELECT count(*) FROM documents WHERE id = 'pdf' AND file_path = 'files/pdf.pdf' AND reading_progress = 0.25 AND deleted_at = '2026-12-22T00:00:00.001Z' AND NOT seen",
             "SELECT count(*) FROM highlights WHERE id = 'h' AND start_offset = 12 AND end_offset = 34 AND page = 2 AND tags = ARRAY['x', 'y'] AND color = 'blue'",
             "SELECT count(*) FROM views WHERE id = 'v' AND NOT pinned AND on_home AND show_count AND split = 'seen' AND sort = 'oldest' AND position = 4",
-            "SELECT count(*) FROM settings WHERE key = 'client' AND value = '{\"fontSize\": 19}'",
+            "SELECT count(*) FROM user_settings WHERE user_id = owner() AND key = 'client' AND value = '{\"fontSize\": 19}'",
             // The search text of a PDF comes from the old search index.
             "SELECT count(*) FROM document_search WHERE doc_id = 'pdf' AND tsv @@ to_tsquery('simple', 'paper & only & pdf')",
             "SELECT count(*) FROM jobs WHERE id = 9 AND doc_id = 'w1' AND status = 'queued' AND priority = 10 AND attempts = 1",
@@ -454,14 +509,40 @@ mod tests {
             let n: i64 = sqlx::query_scalar(check).fetch_one(&db.pool).await.unwrap();
             assert_eq!(n, 1, "{check}");
         }
-        db.run("INSERT INTO imports (format, created_at) VALUES ('csv', now())").await;
+        db.run("INSERT INTO imports (user_id, format, created_at) VALUES (owner(), 'csv', now())").await;
         assert_eq!(db.count("SELECT max(id) FROM imports").await, 4);
 
-        // A second time the database is not empty.
+        // A second time the library is not empty.
         let old = open(&path).unwrap();
         let mut tx = db.pool.begin().await.unwrap();
-        let err = convert(&old.conn, &mut tx).await.unwrap_err().to_string();
+        let err = convert(&old.conn, &mut tx, &db.owner).await.unwrap_err().to_string();
         assert!(err.contains("already has a library"), "{err}");
+        drop(tx);
+        // Another user has an empty library, but these documents belong to the owner.
+        let other = db.user("other").await;
+        let mut tx = db.pool.begin().await.unwrap();
+        assert!(find_user(&mut tx, None).await.unwrap_err().to_string().contains("--user"));
+        assert!(find_user(&mut tx, Some("nobody@example.com")).await.is_err());
+        assert_eq!(find_user(&mut tx, Some(" Other@example.com")).await.unwrap(), other);
+        let err = convert(&old.conn, &mut tx, &other).await.unwrap_err().to_string();
+        assert!(err.contains("different user"), "{err}");
+        drop((tx, old));
+        // A different library goes beside the one of the owner. Its numbers of imports and jobs are new.
+        for table in ["documents", "feeds", "highlights", "views"] {
+            writer.execute_batch(&format!("UPDATE {table} SET id = 'o-' || id")).unwrap();
+        }
+        writer.execute_batch("UPDATE documents SET feed_id = 'o-' || feed_id; UPDATE highlights SET doc_id = 'o-' || doc_id; UPDATE doc_tags SET doc_id = 'o-' || doc_id;
+            UPDATE jobs SET doc_id = 'o-' || doc_id; DELETE FROM docs_fts;").unwrap();
+        let old = open(&path).unwrap();
+        let mut tx = db.pool.begin().await.unwrap();
+        let done = convert(&old.conn, &mut tx, &other).await.unwrap();
+        tx.commit().await.unwrap();
+        assert_eq!((done.documents, done.tags, done.highlights, done.feeds, done.views, done.imports, done.jobs), (4, 1, 1, 1, 1, 1, 2));
+        assert_eq!(db.count("SELECT count(*) FROM documents d JOIN imports i ON i.id = d.import_id WHERE d.user_id = 'other' AND i.user_id = 'other' AND i.id = 7").await, 2);
+        for table in ["documents", "feeds", "views", "jobs"] {
+            let n: Vec<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*) FROM {table} GROUP BY user_id"))).fetch_all(&db.pool).await.unwrap();
+            assert!(n.len() == 2 && n[0] == n[1], "{table}");
+        }
         drop((old, writer));
 
         // Without a write-ahead log no file is made beside the original.
@@ -498,5 +579,16 @@ mod tests {
         }
         std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o755)).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_command_line() {
+        let args = |a: &[&str]| arguments(&a.iter().map(|s| s.to_string()).collect::<Vec<_>>()).ok();
+        assert_eq!(args(&["a.db"]), Some(("a.db".into(), None)));
+        assert_eq!(args(&["a.db", "--user", "me@x"]), Some(("a.db".into(), Some("me@x".into()))));
+        assert_eq!(args(&["--user", "me@x", "a.db"]), Some(("a.db".into(), Some("me@x".into()))));
+        for bad in [&[][..], &["--user", "me@x"], &["a.db", "--user"], &["a.db", "b.db"], &["a.db", "--force"]] {
+            assert_eq!(args(bad), None, "{bad:?}");
+        }
     }
 }

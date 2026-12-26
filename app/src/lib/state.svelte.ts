@@ -1,5 +1,6 @@
-import { api, ApiError, configure, defaultServer, servedByServer, type ListParams } from './api';
-import type { Counts, Doc, Feed, ImportRecord, LibraryMode, Location, SavedView, Settings, Tag, View } from './types';
+import { api, ApiError, configure, defaultServer, isSessionError, servedByServer, whenSessionEnds, type ListParams } from './api';
+import type { AccountLink, Counts, Doc, Feed, ImportRecord, LibraryMode, Location, SavedView, Settings, SignedIn, Tag, User, View } from './types';
+import { parseAccountLink } from './util';
 
 const CONN_KEY = 'margin.connection';
 
@@ -55,12 +56,23 @@ interface Toast {
   undo?: () => void;
 }
 
+/** What the window shows: the steps before a user is signed in, and then the app. */
+export type Screen = 'server' | 'setup' | 'signIn' | 'register' | 'link' | 'app';
+
 class AppState {
   server = $state('');
-  token = $state('');
-  connected = $state(false);
+  screen = $state<Screen>('server');
+  /** Who is signed in. */
+  user = $state<User | null>(null);
   connecting = $state(false);
   connectError = $state('');
+  /** A short message on the sign-in screen, such as why the user is there. */
+  notice = $state('');
+  registrationOpen = $state(false);
+  /** The invitation or reset link that was opened, and what it is for. */
+  link = $state<(AccountLink & { token: string }) | null>(null);
+  /** The token of the session on `server`. */
+  private token = '';
 
   view = $state<View>({ kind: 'home' });
   category = $state<string>('');
@@ -100,6 +112,18 @@ class AppState {
   private processing = 0;
   private feedsPending = 0;
 
+  constructor() {
+    whenSessionEnds(() => this.sessionEnded());
+  }
+
+  get connected(): boolean {
+    return this.screen === 'app';
+  }
+
+  get isAdmin(): boolean {
+    return this.user?.role === 'admin';
+  }
+
   get locations(): Location[] {
     return MODES[this.settings.libraryMode].locations;
   }
@@ -115,43 +139,170 @@ class AppState {
   // ------------------------------------------------------------ connection
 
   async init() {
-    const saved = localStorage.getItem(CONN_KEY);
-    if (saved) {
-      const { server, token } = JSON.parse(saved);
-      await this.connect(server, token);
-    } else if (servedByServer) {
-      // The server that served this page is the server to use. If it needs a token, the connect screen asks for it.
-      await this.connect(defaultServer, '');
-      if (!this.connected) this.connectError = '';
-    } else {
+    try {
+      const saved = JSON.parse(localStorage.getItem(CONN_KEY) ?? '{}');
+      this.server = saved.server || defaultServer;
+      this.token = saved.token || '';
+    } catch {
       this.server = defaultServer;
     }
+    // The server that served this page is the server to use. Otherwise a server that is not known yet is a question.
+    if (await this.openLinkInAddress()) return;
+    if (servedByServer || localStorage.getItem(CONN_KEY)) await this.connect(this.server);
   }
 
-  async connect(server: string, token: string) {
+  /** Opens the invitation or reset link that is in the address of the page. */
+  async openLinkInAddress(): Promise<boolean> {
+    const link = parseAccountLink(location.href);
+    if (!link) return false;
+    // The token must not stay in the address and the history of the browser.
+    history.replaceState(null, '', location.pathname);
+    await this.connect(servedByServer ? defaultServer : this.server, link.token);
+    return true;
+  }
+
+  private remember() {
+    localStorage.setItem(CONN_KEY, JSON.stringify({ server: this.server, token: this.token }));
+  }
+
+  /** Asks a server what it needs, and shows the screen for that. */
+  async connect(address: string, linkToken?: string) {
+    // An invitation can be pasted in the place of the address. That is the only way to use one in the desktop app.
+    const pasted = parseAccountLink(address);
+    if (pasted) [address, linkToken] = [pasted.server, pasted.token];
+    address = address.trim().replace(/\/+$/, '');
+    if (address && !/^https?:\/\//i.test(address)) address = `https://${address}`;
     this.connecting = true;
     this.connectError = '';
-    this.server = server;
-    this.token = token;
-    configure(server, token);
+    this.notice = '';
+    // A session belongs to one server. Its token must not go to a different one.
+    if (address !== this.server) this.token = '';
+    this.server = address;
+    configure(address, '');
     try {
-      await api.health();
-      const remote = await api.settings();
-      this.settings = { ...DEFAULT_SETTINGS, ...remote };
-      localStorage.setItem(CONN_KEY, JSON.stringify({ server, token }));
-      this.connected = true;
-      await this.refreshMeta();
+      const status = await api.status().catch((e) => {
+        // The page of a web app, or an error, is not the answer of a Margin server.
+        throw e instanceof ApiError && (e.status === 0 || e.status >= 500) ? e : new Error('This is not a Margin server, or its version is too old for this app.');
+      });
+      if (status.name !== 'margin-server') throw new Error('This is not a Margin server.');
+      this.registrationOpen = status.registration_open;
+      if (status.setup_required) {
+        this.token = '';
+        this.remember();
+        this.screen = 'setup';
+        return;
+      }
+      this.remember();
+      if (linkToken) await this.openLink(linkToken);
+      else if (this.token) await this.enter();
+      else this.screen = 'signIn';
     } catch (e) {
-      this.connected = false;
+      if (isSessionError(e)) return;
+      this.screen = 'server';
       this.connectError = (e as Error).message;
     } finally {
       this.connecting = false;
     }
   }
 
-  disconnect() {
-    localStorage.removeItem(CONN_KEY);
-    this.connected = false;
+  private async openLink(token: string) {
+    this.reset();
+    try {
+      this.link = { ...(await api.readLink(token)), token };
+      this.screen = 'link';
+    } catch (e) {
+      // A user who is signed in stays signed in, and only hears about the link.
+      if (this.token) await this.enter();
+      else this.screen = 'signIn';
+      if (this.connected) this.error(e);
+      else this.notice = (e as Error).message;
+    }
+  }
+
+  /** Goes back from the invitation to where the user was. */
+  async leaveLink() {
+    this.link = null;
+    await this.connect(this.server);
+  }
+
+  /** Loads the app for the user of the session. */
+  private async enter() {
+    configure(this.server, this.token);
+    const [user, settings] = await Promise.all([api.me(), api.settings()]);
+    this.user = user;
+    this.settings = { ...DEFAULT_SETTINGS, ...settings };
+    this.screen = 'app';
+    await this.refreshMeta();
+  }
+
+  /** Starts the app after a sign-in, a setup or a link. Errors of `request` go to the form. */
+  async signIn(request: Promise<SignedIn>) {
+    const { token } = await request;
+    if (this.token) {
+      // Someone else was signed in here, and used a link. Their session on this device ends.
+      configure(this.server, this.token);
+      await api.signOut().catch(() => {});
+    }
+    this.reset();
+    this.token = token;
+    this.link = null;
+    this.notice = '';
+    this.remember();
+    await this.enter();
+  }
+
+  /** Ends the session on the server and here. */
+  async signOut() {
+    await api.signOut().catch(() => {});
+    // The server can say that the session was over already. The result is the same.
+    this.sessionEnded('');
+  }
+
+  async changeServer() {
+    if (this.connected) await this.signOut();
+    this.notice = '';
+    this.connectError = '';
+    this.screen = 'server';
+  }
+
+  private sessionEnded(notice = 'Your session has ended. Sign in again.') {
+    this.reset();
+    this.token = '';
+    configure(this.server, '');
+    this.remember();
+    this.notice = notice;
+    this.screen = 'signIn';
+    // Registration can have changed since the last look.
+    api.status().then((s) => {
+      this.registrationOpen = s.registration_open;
+      if (s.setup_required) this.screen = 'setup';
+    }, () => {});
+  }
+
+  /** Forgets everything of the user, so that the next one does not see it, or save it as their own. */
+  private reset() {
+    clearTimeout(this.settingsTimer);
+    clearTimeout(this.pollTimer);
+    this.pollTimer = undefined;
+    this.processing = this.feedsPending = 0;
+    this.loadSeq++;
+    this.undoStack = [];
+    this.user = null;
+    this.view = { kind: 'home' };
+    this.category = this.splitTab = this.listError = '';
+    this.docs = [];
+    this.loading = false;
+    this.focusIndex = 0;
+    this.openDocId = null;
+    this.counts = {};
+    this.tags = [];
+    this.feeds = [];
+    this.views = [];
+    this.imports = [];
+    this.importFile = null;
+    this.settings = { ...DEFAULT_SETTINGS };
+    this.addOpen = this.paletteOpen = this.helpOpen = false;
+    this.toasts = [];
   }
 
   // ------------------------------------------------------------ data
@@ -505,6 +656,7 @@ class AppState {
   }
 
   error(e: unknown) {
+    if (isSessionError(e)) return;
     this.toast((e as Error).message || 'Something went wrong.', 'error');
   }
 }
