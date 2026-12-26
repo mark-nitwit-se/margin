@@ -290,19 +290,23 @@ async fn save_document(State(state): State<AppState>, Json(body): Json<SaveBody>
         return Err(AppError::bad_request("unknown location"));
     }
 
-    // A document that is saved again moves to the top of its list.
+    // A document that is saved again moves to the top of its list. If it failed before, Margin tries it again.
     {
         let conn = state.db.lock().unwrap();
-        let existing: Option<String> = conn
+        let existing: Option<(String, String, String)> = conn
             .query_row(
-                "SELECT id FROM documents WHERE url = ?1 AND deleted_at IS NULL AND location != 'feed'",
+                "SELECT id, status, category FROM documents WHERE url = ?1 AND deleted_at IS NULL AND location != 'feed'",
                 [&url],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .ok();
-        if let Some(id) = existing {
+        if let Some((id, status, category)) = existing {
             let now = db::now();
             conn.execute("UPDATE documents SET saved_at = ?1, updated_at = ?1 WHERE id = ?2", params![now, id])?;
+            if status == "failed" {
+                conn.execute("UPDATE documents SET status = 'processing', error = NULL WHERE id = ?1", [&id])?;
+                enqueue_for(&state, &conn, &id, &category)?;
+            }
             return Ok(Json(load_doc(&conn, &id, false)?));
         }
     }
