@@ -386,3 +386,158 @@ async fn a_deleted_user_leaves_the_files_of_others() {
     assert_eq!((t.sweep_old().await, t.files("blobs").len()), (1, 1));
     assert_eq!(t.file(&t.a, &kept).await, (200, ONE.to_vec()));
 }
+
+/// Highlights of the pages and of the text are in one order: by page, and on each page those of the page first.
+#[tokio::test]
+async fn highlights_of_the_pages_and_of_the_text() {
+    let t = setup().await;
+    let doc = t.upload(&t.a, ONE).await["id"].as_str().unwrap().to_string();
+    let mut text = "é".repeat(1000);
+    for (at, word) in [(900, "t3"), (10, "t2"), (5, "t?")] {
+        text = text.chars().take(at).chain(word.chars()).chain(text.chars().skip(at + 2)).collect();
+    }
+    let html = format!("<p>{text}</p>");
+    sqlx::query("UPDATE documents SET status = 'ready', content_html = $1, pdf_text = 'done', url = NULL, title = 'P'").bind(&html).execute(&t.s.db.pool).await.unwrap();
+    let list = format!("/api/documents/{doc}/highlights");
+    for (text, start, page, text_page) in [("t3", 900, None, Some(3)), ("p2", 50, Some(2), None), ("t2", 10, None, Some(2)), ("t?", 5, None, None), ("p1", 70, Some(1), None), ("p2b", 60, Some(2), None)] {
+        let body = json!({ "text": text, "start_offset": start, "end_offset": start + 2, "page": page, "text_page": text_page });
+        let (status, made) = t.s.json(Some(&t.a), "POST", &list, body).await;
+        assert_eq!((status, &made["page"], &made["text_page"]), (200, &json!(page), &json!(text_page)));
+    }
+    let order = ["t?", "p1", "p2", "p2b", "t2", "t3"];
+    let answer = t.s.json(Some(&t.a), "GET", &list, json!(null)).await.1;
+    assert_eq!(answer.as_array().unwrap().iter().map(|h| h["text"].as_str().unwrap()).collect::<Vec<_>>(), order);
+    let all = t.s.json(Some(&t.a), "GET", "/api/highlights", json!(null)).await.1;
+    assert!(all.as_array().unwrap().iter().any(|h| h["text"] == "t2" && h["text_page"] == 2 && h["page"].is_null()));
+    let synced = t.s.json(Some(&t.a), "GET", "/api/sync", json!(null)).await.1;
+    assert!(synced["highlights"].as_array().unwrap().iter().any(|h| h["text"] == "t2" && h["text_page"] == 2));
+
+    let row = synced["documents"].as_array().unwrap().iter().find(|d| d["id"] == doc.as_str()).unwrap().clone();
+    assert_eq!((&row["pdf_text"], &row["text_size"], row.get("content_html")), (&json!("done"), &json!(html.len()), None));
+
+    // A device gets the text, and nobody else does.
+    let one = t.s.json(Some(&t.a), "GET", &format!("/api/documents/{doc}"), json!(null)).await.1;
+    assert_eq!((&one["content_html"], &one["pdf_text"]), (&json!(html), &json!("done")));
+    let content = t.s.json(Some(&t.a), "POST", "/api/sync/content", json!({ "ids": [doc] })).await.1;
+    let content = &content["documents"][0];
+    assert_eq!((&content["content_html"], &content["pdf_text"], &content["file"]["size"]), (&json!(html), &json!("done"), &json!(ONE.len())));
+    // A device that has no room for the text still hears of the file.
+    let less = t.s.json(Some(&t.a), "POST", "/api/sync/content", json!({ "ids": [doc], "without_text": [doc, "other"] })).await.1;
+    let less = &less["documents"][0];
+    assert_eq!((&less["content_html"], &less["content_rev"], &less["file"]), (&json!(""), &content["content_rev"], &content["file"]));
+    assert_eq!(t.s.json(Some(&t.b), "GET", &format!("/api/documents/{doc}"), json!(null)).await.0, 404);
+    assert_eq!(t.s.json(Some(&t.b), "POST", "/api/sync/content", json!({ "ids": [doc] })).await.1["documents"], json!([]));
+
+    for bad in [json!({ "text": "x", "start_offset": 0, "end_offset": 1, "page": 1, "text_page": 1 }), json!({ "text": "x", "start_offset": 0, "end_offset": 1, "text_page": 0 })] {
+        assert_eq!(t.s.json(Some(&t.a), "POST", &list, bad).await.0, 400);
+    }
+}
+
+#[tokio::test]
+async fn a_highlight_of_the_text_must_fit_it() {
+    let t = setup().await;
+    let doc = t.upload(&t.a, ONE).await["id"].as_str().unwrap().to_string();
+    let list = format!("/api/documents/{doc}/highlights");
+    let send = |list: String, body: Value| {
+        let t = &t;
+        async move {
+            let (status, answer) = t.s.json(Some(&t.a), "POST", &list, body).await;
+            (status, answer["error"].as_str().unwrap_or("").to_string())
+        }
+    };
+    let at = |text: &str, start: i64, end: i64| json!({ "text": text, "start_offset": start, "end_offset": end });
+    // The pages take one at any time.
+    assert_eq!(send(list.clone(), json!({ "text": "x", "start_offset": 0, "end_offset": 1, "page": 1 })).await.0, 200);
+    for state in [None, Some("none"), Some("failed")] {
+        sqlx::query("UPDATE documents SET status = 'ready', pdf_text = $1").bind(state).execute(&t.s.db.pool).await.unwrap();
+        assert_eq!(send(list.clone(), at("One", 0, 3)).await, (400, "This PDF has no text view yet.".into()), "{state:?}");
+    }
+    t.s.db.run("UPDATE documents SET pdf_text = 'truncated', content_html = '<span data-page=\"1\"></span><h2>One &amp; 😀</h2>\n<p>two</p>'").await;
+    // "One & 😀" has 8 UTF-16 units, then comes the line break.
+    assert_eq!(send(list.clone(), at("One & 😀 two", 0, 12)).await.0, 200);
+    assert_eq!(send(list.clone(), at("two", 9, 12)).await.0, 200);
+    // From a text that was made again: other words, or a place behind the end of the new one.
+    for (start, end) in [(8, 11), (9, 13), (1_000_000, 1_000_001), (-3, 2)] {
+        let (status, error) = send(list.clone(), at("two", start, end)).await;
+        assert!(status == 409 && error.contains("Select the text again"), "{status} {error}");
+    }
+    // An article is as it was, but it has no pages.
+    t.s.db.run("INSERT INTO documents (user_id, id, title, content_html, saved_at, updated_at) VALUES ('a', 'art', '', '<p>x</p>', now(), now())").await;
+    let article = "/api/documents/art/highlights".to_string();
+    assert_eq!(send(article.clone(), at("other", 50, 60)).await.0, 200);
+    assert_eq!(send(article, json!({ "text": "x", "start_offset": 0, "end_offset": 1, "text_page": 1 })).await.0, 400);
+}
+
+/// The two cannot cross: the highlight is in the text that stays, or it is refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_highlight_while_a_newer_version_makes_the_text_again() {
+    let t = setup().await;
+    let doc = t.upload(&t.a, ONE).await["id"].as_str().unwrap().to_string();
+    let list = format!("/api/documents/{doc}/highlights");
+    let mut won = [0, 0];
+    for round in 0..20 {
+        t.s.db.run("DELETE FROM highlights").await;
+        t.s.db.run("UPDATE documents SET status = 'ready', pdf_text = 'done', pdf_text_version = 0, content_html = '<p>old text</p>'").await;
+        let highlight = async {
+            tokio::time::sleep(Duration::from_micros(if round % 2 == 0 { 0 } else { 3000 })).await;
+            t.s.json(Some(&t.a), "POST", &list, json!({ "text": "old", "start_offset": 0, "end_offset": 3 })).await.0
+        };
+        let store = async {
+            tokio::time::sleep(Duration::from_micros(if round % 2 == 0 { 3000 } else { 0 })).await;
+            jobs::store_view_for_test(&t.s.state, "a", &doc, "<p>new text</p>").await;
+        };
+        let (status, ()) = tokio::join!(highlight, store);
+        let html: String = sqlx::query_scalar("SELECT content_html FROM documents WHERE id = $1").bind(&doc).fetch_one(&t.s.db.pool).await.unwrap();
+        let count = t.s.db.count("SELECT count(*) FROM highlights").await;
+        match status {
+            200 => assert_eq!((html.as_str(), count), ("<p>old text</p>", 1)),
+            409 => assert_eq!((html.as_str(), count), ("<p>new text</p>", 0)),
+            other => panic!("{other}"),
+        }
+        won[(status == 409) as usize] += 1;
+    }
+    assert!(won[0] > 0 && won[1] > 0, "{won:?}");
+}
+
+#[tokio::test]
+async fn somebody_waits_for_the_text_of_a_pdf() {
+    let t = setup().await;
+    let doc = t.upload(&t.a, ONE).await["id"].as_str().unwrap().to_string();
+    let ask = format!("/api/documents/{doc}/pdf-text");
+    // Its first job is there already.
+    assert_eq!(t.s.json(Some(&t.a), "POST", &ask, json!(null)).await, (200, json!({ "pdf_text": null, "job": "waits" })));
+    t.s.db.run("DELETE FROM jobs").await;
+    t.s.db.run("UPDATE documents SET status = 'ready'").await;
+    let sync = t.s.json(Some(&t.a), "GET", "/api/sync", json!(null)).await.1["upto"].clone();
+    let state = || async { sqlx::query_as::<_, (String, i64)>("SELECT kind, priority FROM jobs").fetch_all(&t.s.db.pool).await.unwrap() };
+    for _ in 0..2 {
+        assert_eq!(t.s.json(Some(&t.a), "POST", &ask, json!(null)).await.0, 200);
+        assert_eq!(state().await, [(jobs::REFLOW_PDF.to_string(), jobs::PRIORITY_NORMAL)]);
+    }
+    t.s.db.run("UPDATE jobs SET priority = 20").await;
+    assert_eq!(t.s.json(Some(&t.b), "POST", &ask, json!(null)).await.0, 404);
+    assert_eq!(state().await[0].1, 20);
+    assert_eq!(t.s.json(Some(&t.a), "POST", &ask, json!(null)).await.0, 200);
+    assert_eq!(state().await[0].1, jobs::PRIORITY_NORMAL);
+    // No device hears of it.
+    assert_eq!(t.s.json(Some(&t.a), "GET", "/api/sync", json!(null)).await.1["upto"], sync);
+    // A text that is there is not made again.
+    t.s.db.run("DELETE FROM jobs").await;
+    t.s.db.run("UPDATE documents SET pdf_text = 'none'").await;
+    assert_eq!(t.s.json(Some(&t.a), "POST", &ask, json!(null)).await, (200, json!({ "pdf_text": "none", "job": "nothing" })));
+    assert!(state().await.is_empty());
+    // The file is not there, and then it is back.
+    t.s.db.run("UPDATE documents SET pdf_text = 'failed'").await;
+    let hash: String = sqlx::query_scalar("SELECT file_hash FROM documents").fetch_one(&t.s.db.pool).await.unwrap();
+    let file = crate::blobs::path(&t.s.state.data_dir, &hash);
+    std::fs::rename(&file, file.with_extension("away")).unwrap();
+    assert_eq!(t.s.json(Some(&t.a), "POST", &ask, json!(null)).await, (200, json!({ "pdf_text": "failed", "job": "no_file" })));
+    assert!(state().await.is_empty());
+    std::fs::rename(file.with_extension("away"), &file).unwrap();
+    assert_eq!(t.s.json(Some(&t.a), "POST", &ask, json!(null)).await, (200, json!({ "pdf_text": "failed", "job": "waits" })));
+    assert_eq!(state().await.len(), 1);
+    // This version tried, and could not.
+    t.s.db.run("DELETE FROM jobs").await;
+    t.s.db.run("UPDATE documents SET pdf_text_version = 1").await;
+    assert_eq!(t.s.json(Some(&t.a), "POST", &ask, json!(null)).await, (200, json!({ "pdf_text": "failed", "job": "nothing" })));
+}

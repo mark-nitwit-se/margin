@@ -48,6 +48,7 @@
     ...(app.openDocId && app.reader?.jumpLabel ? [{ label: app.reader.jumpLabel, keys: app.keyOf('reading.furthest'), run: () => app.reader?.jump() }] : []),
     ...(app.openDocId && app.reader?.canSetFurthest ? [{ label: 'Set furthest place here', keys: app.keyOf('reading.setFurthest'), run: () => app.reader?.setFurthest() }] : []),
     ...(app.openDocId && app.reader?.canPage ? (Object.keys(LAYOUTS) as Layout[]).filter((l) => l !== app.settings.layout).map((l) => ({ label: `Layout: ${LAYOUTS[l]}`, keys: l === nextLayout(app.settings.layout) ? app.keyOf('reading.layout') : '', run: () => app.reader?.setLayout(l) })) : []),
+    ...(app.openDocId && app.reader?.otherPdfView ? [{ label: { pages: 'Show the pages of the PDF', text: 'Show the text of the PDF' }[app.reader.otherPdfView], keys: app.keyOf('reading.pdfText'), run: () => app.reader?.otherPdfView && app.reader.showPdf(app.reader.otherPdfView) }] : []),
     ...(app.openDocId && app.reader?.canPrint ? [{ label: 'Print', keys: app.keyOf('reading.print') || PRINT_KEY, run: () => app.reader?.print() }] : []),
     ...(app.openDocId && app.reader?.canPrint === 'article' ? [{ label: 'Print without annotations', run: () => app.reader?.print(true) }] : []),
     ...(app.hasNeighbour(1) ? [{ label: 'Next document', keys: app.keyOf('reading.nextDocument'), run: () => app.openNeighbour(1) }] : []),

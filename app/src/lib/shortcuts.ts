@@ -47,6 +47,7 @@ const REGISTRY = [
   { id: 'reading.firstPage', label: 'First page', keys: [], fixed: ['Home'] },
   { id: 'reading.lastPage', label: 'Last page', keys: [], fixed: ['End'] },
   { id: 'reading.layout', label: 'Change the layout: scroll, pages, columns', keys: ['v'], fixed: [] },
+  { id: 'reading.pdfText', label: 'Pages or text of a PDF', keys: ['x'], fixed: [] },
   { id: 'reading.nextDocument', label: 'Next document of the list', keys: ['shift+j'], fixed: [] },
   { id: 'reading.previousDocument', label: 'Previous document of the list', keys: ['shift+k'], fixed: [] },
   { id: 'reading.highlight', label: 'Highlight the paragraph or selection', keys: ['h'], fixed: [] },

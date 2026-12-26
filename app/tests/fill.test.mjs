@@ -9,7 +9,7 @@ function setup(count, options = {}) {
   const now = { time: 1000, choice: { keep: 'lists', files: 'all', limit: 0 }, away: false, hidden: false, locked: new Set(), full: false, open: true };
   const documents = new Map(Array.from({ length: count }, (_, i) => [`d${i}`, { id: `d${i}`, deleted_at: null, category: 'article', location: 'inbox', status: 'ready', content_rev: 1, saved_at: new Date(i).toISOString() }]));
   const [kept, marks, holds] = [new Map(), new Map(), new Set()];
-  const asked = { texts: [], files: [], plans: 0, together: 0 };
+  const asked = { texts: [], without: [], files: [], plans: 0, together: 0 };
   /** Called before each answer of the server. */
   const hooks = { content: async () => {}, file: async () => {}, put: async () => {} };
   const content = (id) => ({ id, content_rev: documents.get(id).content_rev, content_html: 'text', images: [{ url: 'u', hash: `h-${id}`, size: options.size ?? 10 }], file: null });
@@ -27,8 +27,9 @@ function setup(count, options = {}) {
     },
     plan: async (ids) => ({ documents: [...documents.values()].filter((d) => !ids || ids.includes(d.id)), kept: [...kept.values()].filter((k) => !ids || ids.includes(k.id)) }),
     dropContent: async (ids) => ids.forEach((id) => kept.delete(id)),
+    shorten: async (ids) => ids.forEach((id) => kept.set(id, { ...kept.get(id), size: 0, left: true })),
     async putContent(contents) {
-      for (const { content: c, file } of contents) kept.set(c.id, { id: c.id, content_rev: c.content_rev, size: 1, opened: false, files: filesOf(c.images, file) });
+      for (const { content: c, file, left } of contents) kept.set(c.id, { id: c.id, content_rev: c.content_rev, size: c.content_html.length, left, opened: false, files: filesOf(c.images, file) });
       return true;
     },
     async filePlan() {
@@ -49,8 +50,9 @@ function setup(count, options = {}) {
     isAway: async () => now.away,
     hidden: () => now.hidden,
     reading: () => null,
-    async content(ids) {
+    async content(ids, without) {
       asked.texts.push(ids);
+      asked.without.push(...without);
       await hooks.content(ids);
       return { documents: ids.filter((id) => documents.has(id)).map(content), rest: [] };
     },
@@ -327,4 +329,25 @@ test('a plan whose rows a sync has just emptied deletes no file', async () => {
   await s.filler.run();
   complete(s, 3);
   assert.equal(s.asked.files.length, 3);
+});
+
+test('a PDF whose text has no room here still has its file', async () => {
+  const s = setup(3);
+  const long = (id, day) => s.documents.set(id, { ...s.documents.get('d0'), id, category: 'pdf', text_size: 60 * 1024 * 1024, saved_at: `2026-01-0${day}T00:00:00Z` });
+  long('p1', 1);
+  long('p2', 2);
+  await s.filler.run();
+  assert.deepEqual(s.asked.without, ['p1']);
+  assert.deepEqual([s.kept.get('p1').left, s.kept.get('p1').size, s.kept.get('p2').size], [true, 0, 4]);
+  assert.ok(s.marks.size === 5);
+  // A new one comes with a plan of some documents, and the oldest makes room.
+  long('p3', 3);
+  s.filler.changed(['p3'], false);
+  await s.filler.run();
+  assert.deepEqual(['p1', 'p2', 'p3'].map((id) => s.kept.get(id).size), [0, 0, 4]);
+  // A change without a new text asks for nothing.
+  const asked = s.asked.texts.length;
+  s.filler.changed(['p1', 'p2', 'p3'], false);
+  await s.filler.run();
+  assert.equal(s.asked.texts.length, asked);
 });

@@ -50,7 +50,8 @@
     const texts = { lists: 'the text of all documents in Inbox, Later and Shortlist', library: 'the text of your whole library', nothing: '' }[sync.keep];
     const limit = sync.limit ? ` up to ${LIMITS.find(([bytes]) => bytes === sync.limit)?.[1]}` : '';
     const files = { all: `, with their PDFs and images${limit}`, images: `, with their images${limit}`, none: '' }[sync.files];
-    return `Margin keeps ${texts ? `${texts}, and ` : ''}the text of each document that you open here${files}.`;
+    const pdfs = sync.files === 'all' ? '' : ' Of a PDF it keeps the text view, but not the pages.';
+    return `Margin keeps ${texts ? `${texts}, and ` : ''}the text of each document that you open here${files}.${pdfs} The texts of PDFs take at most 100 MB together, and the newest ones stay.`;
   });
 
   const status = $derived(

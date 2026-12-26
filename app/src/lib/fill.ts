@@ -1,6 +1,6 @@
 import { afterFailure, hasRoom, jobKey, nextGroup, nextTry, NEVER, planFiles, type FileChoice, type FileJob, type FileMark, type FilePlan, type FileRow, type Tried } from './files.ts';
 import { ApiError, isSessionError } from './requests.ts';
-import { planContent, type Keep, type Kept, type PlanRow } from './syncrules.ts';
+import { needsAll, planContent, type Keep, type Kept, type PlanRow } from './syncrules.ts';
 import type { SyncContent } from './types';
 
 /**
@@ -29,7 +29,9 @@ export interface FillStore {
   exclusive(what: string, run: () => Promise<void>): Promise<boolean>;
   plan(ids: string[] | null): Promise<{ documents: PlanRow[]; kept: Kept[] }>;
   dropContent(ids: string[]): Promise<void>;
-  putContent(contents: { content: Omit<SyncContent['documents'][number], 'full_text' | 'file'>; file?: SyncContent['documents'][number]['file'] }[], opened: boolean): Promise<boolean>;
+  /** Deletes the texts, and keeps what is known of the files. */
+  shorten(ids: string[]): Promise<void>;
+  putContent(contents: { content: Omit<SyncContent['documents'][number], 'full_text' | 'file'>; file?: SyncContent['documents'][number]['file']; left?: boolean }[], opened: boolean): Promise<boolean>;
   filePlan(): Promise<{ rows: FileRow[]; marks: FileMark[] }>;
   dropFiles(keys: string[]): Promise<void>;
   putFiles(files: { mark: FileMark; blob: Blob }[]): Promise<void>;
@@ -46,7 +48,8 @@ export interface FillNeeds {
   hidden(): boolean;
   /** The document on the screen. */
   reading(): string | null;
-  content(ids: string[]): Promise<SyncContent>;
+  /** `without`: those of `ids` that come without their text. */
+  content(ids: string[], without: string[]): Promise<SyncContent>;
   file(doc: string, name: string, signal: AbortSignal): Promise<Blob>;
   estimate(): Promise<{ quota?: number; usage?: number } | null | undefined>;
   isFull(e: unknown): boolean;
@@ -169,11 +172,20 @@ export class Filler {
         const plan = this.toPlan;
         this.toPlan = new Set();
         const { keep } = needs.choice();
-        const { documents, kept } = await store.plan(plan === 'all' ? null : [...plan]);
-        const { fetch, remove } = planContent(documents, kept, keep);
+        let whole = plan === 'all';
+        let rows = await store.plan(plan === 'all' ? null : [...plan]);
+        if (!whole && needsAll(rows.documents, rows.kept)) {
+          whole = true;
+          rows = await store.plan(null);
+        }
+        const { fetch, without, shorten, remove } = planContent(rows.documents, rows.kept, keep, whole);
+        const left = new Set(without);
         if (turn !== this.turn) return;
         if (fetch.length + remove.length) this.filesDue = true;
         for (let i = 0; i < remove.length; i += 100) await store.dropContent(remove.slice(i, i + 100));
+        // The one on the screen can stay until the next plan.
+        const long = shorten.filter((id) => id !== needs.reading());
+        if (long.length) await store.shorten(long);
         let ids = fetch;
         while (ids.length && turn === this.turn) {
           // Only what the user chose for the texts counts here. Another plan starts, with what is left.
@@ -182,8 +194,8 @@ export class Filler {
             return;
           }
           const batch = ids.slice(0, BATCH);
-          const { documents, rest } = await needs.content(batch);
-          await store.putContent(documents.map(({ id, content_rev, content_html, images, file }) => ({ content: { id, content_rev, content_html, images }, file })), false);
+          const { documents, rest } = await needs.content(batch, batch.filter((id) => left.has(id)));
+          await store.putContent(documents.map(({ id, content_rev, content_html, images, file }) => ({ content: { id, content_rev, content_html: left.has(id) ? '' : content_html, images }, file, left: left.has(id) })), false);
           if (turn !== this.turn) return;
           needs.stored();
           if (rest.length === batch.length) throw new Error('The server sent no text.');

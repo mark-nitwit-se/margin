@@ -14,7 +14,7 @@ const doc = (id, more) => ({
   id, title: id, author: null, site_name: null, excerpt: null, image_url: null, published_at: null, location: 'inbox', seen: false, note: null, tags: [], edited_fields: [], highlight_count: 0,
   deleted_at: null, feed_id: null, updated_at: '2026-01-01T00:00:00.000Z', saved_at: '2026-01-01T00:00:00.000Z', reading_progress: 0, word_count: 5, ...more,
 });
-const mark = (id, doc_id, more) => ({ id, doc_id, text: `text ${id}`, note: null, color: 'yellow', tags: [], start_offset: 0, end_offset: 5, page: null, created_at: '2026-01-01T00:00:00.000Z', updated_at: '2026-01-01T00:00:00.000Z', ...more });
+const mark = (id, doc_id, more) => ({ id, doc_id, text: `text ${id}`, note: null, color: 'yellow', tags: [], start_offset: 0, end_offset: 5, page: null, text_page: null, created_at: '2026-01-01T00:00:00.000Z', updated_at: '2026-01-01T00:00:00.000Z', ...more });
 const library = (documents, highlights = []) => ({ documents, highlights, feeds: [], views: [] });
 
 const move = (target, from, to) => ({ kind: 'move', target, from, to });
@@ -160,7 +160,7 @@ class Server {
     else if (more === 'highlights') {
       if (body.feed_text && row.replaced) throw new Refused(409);
       if (this.highlights.has(body.id)) return;
-      this.highlights.set(body.id, mark(body.id, id, { text: body.text, note: body.note ?? null, color: body.color ?? 'yellow', tags: cleanTags(body.tags ?? []), start_offset: body.start_offset, end_offset: body.end_offset, page: body.page ?? null }));
+      this.highlights.set(body.id, mark(body.id, id, { text: body.text, note: body.note ?? null, color: body.color ?? 'yellow', tags: cleanTags(body.tags ?? []), start_offset: body.start_offset, end_offset: body.end_offset, page: body.page ?? null, text_page: body.text_page ?? null }));
       row.highlight_count++;
     } else {
       if (body.location) Object.assign(row, { location: body.location, seen: true });
@@ -212,6 +212,7 @@ test('what each answer means', async () => {
   assert.deepEqual([m, t, back, h, k, u].map((e) => outcome(e, 404)), ['refused', 'done', 'refused', 'refused', 'refused', 'done']);
   assert.deepEqual([undefined, 0, -1, 401, 429, 503, 500, 409, 400, 413].map((s) => outcome(h, s)), ['unclear', 'unclear', 'stop', 'stop', 'stop', 'stop', 'failed', 'refused', 'refused', 'refused']);
   assert.equal(problemOf(h, 409, '').text, 'A highlight could not be saved: the text of "Title" changed.');
+  assert.equal(problemOf(h, 400, 'This PDF has no text view yet.').text, 'A highlight could not be saved: This PDF has no text view yet.');
   assert.equal(problemOf(h, 404, '').text, 'A highlight could not be saved: "Title" was deleted on another device.');
   assert.deepEqual([problemOf(h, 404, '').quote, problemOf(h, 404, '', 'my note').note], ['words', 'my note']);
   assert.equal(problemOf(m, 404, '').text, '"Title" was deleted on another device, so your change was not saved.');
@@ -455,7 +456,7 @@ test('what the lists showed offline is what the server has after the send, in 20
         // The server marks nothing in the Trash. One case is left out: out of the Trash, seen, and into it again, all offline.
         () => d.deleted_at === null && s.documents.get(d.id).deleted_at === null && seen([d.id], !d.seen),
         () => edit(d.id, { title: pick(['T', 'U', d.id]) }, { title: d.title }, d.edited_fields, n(2) ? ['title'] : []),
-        () => make(`${seed}-${made++}`, d.id, { tags: n(2) ? ['x'] : [] }),
+        () => make(`${seed}-${made++}`, d.id, { tags: n(2) ? ['x'] : [], ...(n(2) ? { text_page: 2 } : {}) }),
         () => h && change(h.id, h.doc_id, { color: pick(['blue', 'yellow']), from: h.color }),
         () => h && { ...change(h.id, h.doc_id), ...tagChange(h.tags, tags(h.tags)) },
         () => h && unmark(h.id, h.doc_id),

@@ -390,6 +390,9 @@ async fn highlights_as_markdown() {
     t.highlight("one", 90, Some(2), "Later on the page", None, &["#"]).await;
     t.highlight("one", 10, Some(2), "*Not* _changed_ [x](y) # > `z`", Some("Line one\n- line two"), &["idea", "two words", "two, words", "a/b_c-d", "#c++", "日本 \u{1f600}", "& &", "#"]).await;
     t.highlight("one", 500, Some(1), "First paragraph\nwith a line break\r\n\r\nSecond paragraph", Some(""), &[]).await;
+    // Of the text of a PDF. It names its page too, and comes after those of the page.
+    t.highlight("one", 3, None, "From the text", None, &[]).await;
+    t.s.db.run("UPDATE highlights SET text_page = 2 WHERE text = 'From the text'").await;
     // A note alone, a highlight alone, nothing, and one in the Trash. An item of the Feed counts too.
     for (id, day) in [("note", 1), ("mark", 2), ("nothing", 3), ("trash", 4)] {
         t.doc(id, day, None, id).await;
@@ -433,6 +436,8 @@ Line one
 #idea #two-words #a/b_c-d #c #日本-😀
 
 > Later on the page (p. 2)
+
+> From the text (p. 2)
 
 "##;
     assert_eq!(files[2], ("A title with signs.md".to_string(), expected.to_string()));

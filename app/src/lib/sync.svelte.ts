@@ -684,8 +684,8 @@ class Sync {
   /** `files`: false leaves out what takes long. Then the plan is null. */
   async numbers(files = true): Promise<Numbers> {
     const { store } = copy;
-    // A PDF has no text here.
-    const texts = ((await store?.kept()) ?? []).filter((k) => k.content_rev >= 0 && !k.files?.some((f) => f.name === PDF));
+    // A PDF counts only if its text is here.
+    const texts = ((await store?.kept()) ?? []).filter((k) => k.content_rev >= 0 && (k.size > 0 || !k.files?.some((f) => f.name === PDF)));
     const plan = store && files ? await this.filePlan(store) : null;
     const estimate = await navigator.storage?.estimate?.().catch(() => null);
     const persisted = (await navigator.storage?.persisted?.().catch(() => null)) ?? null;

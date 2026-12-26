@@ -118,7 +118,7 @@ export const pageAtMiddle = (left: number, pages: number, sheet: Sheet) => Math.
 // ---------------------------------------------------------------- the end of the text
 
 /** From here on a document is finished: "Continue reading" does not show it any more. */
-const FINISHED = 0.98;
+export const FINISHED = 0.98;
 
 /**
  * The place of a page while the end of the text is not read. The last pages can begin behind the last position of the scroll layout,

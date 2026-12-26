@@ -6,7 +6,7 @@ import { hideSection, homeSections, moveSection, putViewLast, readLayout, type H
 import { readLayoutSetting } from './pages';
 import { player } from './player.svelte';
 import { findAction, mainKeySign, readShortcuts, resolveKeys, type ActionId, type Scope } from './shortcuts';
-import type { AccountLink, Counts, Digest, Doc, Feed, FeedFolder, HomeLayout, ImportRecord, Layout, LibraryMode, Location, Metadata, SavedView, Settings, Shortcuts, SignedIn, Tag, User, View } from './types';
+import type { AccountLink, Counts, Digest, Doc, Feed, FeedFolder, HomeLayout, ImportRecord, Layout, LibraryMode, Location, Metadata, SavedView, Settings, Shortcuts, SignedIn, Tag, User, View, PdfMode } from './types';
 import { count } from './drafts';
 import { localName } from './local';
 import { StuckError } from './order';
@@ -61,6 +61,8 @@ const DEFAULT_SETTINGS: Settings = {
   speechRate: 1,
   onlineVoices: false,
   afterMove: 'next',
+  openPdfs: 'pages',
+  pdfHintSeen: false,
   openFolders: [],
   home: { order: [], hidden: [] },
   shortcuts: {},
@@ -160,7 +162,10 @@ export interface OpenReader {
   /** The document is an article, so it can have pages. */
   readonly canPage: boolean;
   setLayout(layout: Layout): void;
-  /** `file`: a PDF, which prints as it is. */
+  /** What the switch between the views of a PDF goes to now, or null if this is no PDF. */
+  readonly otherPdfView: PdfMode | null;
+  showPdf(view: PdfMode): void;
+  /** `file`: the pages of a PDF, which print as they are. */
   readonly canPrint: 'article' | 'file' | null;
   /** `plain`: without highlights and notes. */
   print(plain?: boolean): void;
@@ -551,7 +556,7 @@ class AppState {
   }
 
   private takeSettings(settings: Partial<Settings>) {
-    this.settings = { ...DEFAULT_SETTINGS, ...settings, theme: readTheme(settings.theme), home: readLayout(settings.home), layout: readLayoutSetting(settings.layout), speechRate: readRate(settings.speechRate), onlineVoices: settings.onlineVoices === true, shortcuts: readShortcuts(settings.shortcuts) };
+    this.settings = { ...DEFAULT_SETTINGS, ...settings, theme: readTheme(settings.theme), home: readLayout(settings.home), layout: readLayoutSetting(settings.layout), speechRate: readRate(settings.speechRate), onlineVoices: settings.onlineVoices === true, openPdfs: settings.openPdfs === 'text' ? 'text' : 'pages', pdfHintSeen: settings.pdfHintSeen === true, shortcuts: readShortcuts(settings.shortcuts) };
     this.savedHome = this.settings.home;
     applyTheme(this.settings.theme);
     if (this.rateHere === null) player.setRate(this.settings.speechRate);

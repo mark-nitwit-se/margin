@@ -23,6 +23,7 @@ export interface NewHighlight {
   start_offset: number;
   end_offset: number;
   page?: number;
+  text_page?: number;
   note?: string;
   color?: string;
   tags?: string[];
@@ -417,8 +418,8 @@ export function apply(library: Library, queue: Queued[], drafts: Iterable<[strin
       case 'highlight': {
         // The row of the server can be here already.
         if (h) break;
-        const { text, note, color, tags, start_offset, end_offset, page } = e.body;
-        highlights.set(e.target, { id: e.target, doc_id: e.doc, text, note: note ?? null, color: color ?? 'yellow', tags: cleanTags(tags ?? []), start_offset, end_offset, page: page ?? null, created_at: e.at, updated_at: e.at });
+        const { text, note, color, tags, start_offset, end_offset, page, text_page } = e.body;
+        highlights.set(e.target, { id: e.target, doc_id: e.doc, text, note: note ?? null, color: color ?? 'yellow', tags: cleanTags(tags ?? []), start_offset, end_offset, page: page ?? null, text_page: text_page ?? null, created_at: e.at, updated_at: e.at });
         if (d) d.highlight_count++;
         touch(d, e.at);
         break;

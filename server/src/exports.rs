@@ -11,7 +11,7 @@
 
 use crate::auth::{self, User, UserId};
 use crate::error::{ApiResult, AppError};
-use crate::{blobs, db, AppState};
+use crate::{api::HL_ORDER, blobs, db, AppState};
 use anyhow::anyhow;
 use axum::body::Body;
 use axum::extract::rejection::QueryRejection;
@@ -363,6 +363,7 @@ struct HighlightRow {
     doc_id: String,
     text: String,
     note: Option<String>,
+    /// Of a highlight in the text of a PDF too.
     page: Option<i64>,
     tags: Vec<String>,
 }
@@ -451,15 +452,12 @@ impl Export {
             let docs: Vec<NotebookRow> = sqlx::query_as(AssertSqlSafe(sql.clone())).bind(ids).bind(&self.user).fetch_all(&self.state.db).await?;
             // In the order of the Notebook. The ids are there twice: with one, PostgreSQL reads all documents of the user
             // for each batch.
-            let mut highlights: Vec<HighlightRow> = sqlx::query_as(
-                "SELECT h.doc_id, h.text, h.note, h.page, h.tags FROM highlights h JOIN documents d ON d.id = h.doc_id
+            let sql = format!(
+                "SELECT h.doc_id, h.text, h.note, coalesce(h.page, h.text_page) AS page, h.tags FROM highlights h JOIN documents d ON d.id = h.doc_id
                  WHERE h.doc_id = ANY($1) AND d.id = ANY($1) AND d.user_id = $2 AND d.deleted_at IS NULL
-                 ORDER BY array_position($1, h.doc_id), coalesce(h.page, 0), h.start_offset, h.created_at, h.id",
-            )
-            .bind(ids)
-            .bind(&self.user)
-            .fetch_all(&self.state.db)
-            .await?;
+                 ORDER BY array_position($1, h.doc_id), {HL_ORDER}"
+            );
+            let mut highlights: Vec<HighlightRow> = sqlx::query_as(AssertSqlSafe(sql)).bind(ids).bind(&self.user).fetch_all(&self.state.db).await?;
             for d in docs {
                 let own: Vec<HighlightRow> = highlights.extract_if(.., |h| h.doc_id == d.id).collect();
                 zip.start(&names.next(&d.title, &d.id), CompressionMethod::Deflated, d.updated_at)?;

@@ -5,7 +5,7 @@
   import { copy as localCopy, NotHere } from '../lib/copy';
   import { anchorAt, anchorsIn, boxOf, elementAt, flowBoxes, gapsIn, topOfAnchor, type Anchor, type Anchors, type Box } from '../lib/anchor';
   import { ArticleFinder, isFindSelection, NOTHING, type Finder, type FindState } from '../lib/find';
-  import { byPosition, elementOffsets, notebookMarkdown, paint, rangeOffsets } from '../lib/highlight';
+  import { byPosition, elementOffsets, notebookMarkdown, pageOfOffset, paint, rangeOffsets } from '../lib/highlight';
   import { adoptCopies, prepareArticle, StoredImages } from '../lib/images';
   import { narrow, phone, shortBar, tightBar } from '../lib/layout.svelte';
   import type { PageAnchor } from '../lib/pdftext';
@@ -14,15 +14,16 @@
   import { firstSentence, markSpoken, readAloud, spokenRange, type Spoken } from '../lib/spoken';
   import { between, clickEdge, edgeAt, fits, LAYOUTS, linesOf, nextLayout, pageAt, pageAtMiddle, pageCount, pageTops, perPage, pressEdge, reachesLast, sheetOf, swipeOf, TWO_COLUMNS, unread, wheelPixels, wheelTurn, type Clicks, type Lines, type Sheet, type Wheel } from '../lib/pages';
   import { atTheEnd, FAR, farOf, heardPlace, isSummary, spokenPlace, placeAfterAnswer, placeOf, readPage, readUpTo, renew, runFrom, SAME_PLACE, screenOf, STAY, topOf, visit, type Gap, type Run, type Visits } from '../lib/place';
+  import { mapOf, mostlyEmpty, screenInPages, toPages, toText, type PlaceMap } from '../lib/textplace';
   import { applyTags, newId, tagChange } from '../lib/queue';
   import { isFindKey, isPrintKey } from '../lib/shortcuts';
   import { app, LOCATION_LABEL, withTimeout, type OpenReader } from '../lib/state.svelte';
   import { noteKey } from '../lib/local';
   import { afterSync, furthestOf, mergeDocument, mergeHighlights, type Changed } from '../lib/syncrules';
-  import type { Doc, Highlight, Layout, Location } from '../lib/types';
+  import type { Doc, Highlight, Layout, Location, PdfMode } from '../lib/types';
   import { closePdfPrint, printBegins, copyText, isTyping, MAC, openExternal, PRINT_KEY, printPage, printPdf, publishedInWords, readingTime, relativeDate, saveFile } from '../lib/util';
   import {
-    Archive, ArrowDown, ArrowDownToLine, ArrowLeft, ArrowUp, ALargeSmall, ChevronLeft, ChevronRight, Clock, Copy, Download, Ellipsis, ExternalLink, Headphones, Highlighter, Inbox, Info, LoaderCircle, Minus, NotebookPen, Pencil, Plus, Printer, RotateCw, Search, Star, Tag, Trash2,
+    Archive, ArrowDown, ArrowDownToLine, FileText, LetterText, ArrowLeft, ArrowUp, ALargeSmall, ChevronLeft, ChevronRight, Clock, Copy, Download, Ellipsis, ExternalLink, Headphones, Highlighter, Inbox, Info, LoaderCircle, Minus, NotebookPen, Pencil, Plus, Printer, RotateCw, Search, Star, Tag, Trash2,
     TriangleAlert, Heart, Undo2, X, ZoomIn, ZoomOut,
   } from '@lucide/svelte';
   import FindBar from './FindBar.svelte';
@@ -42,6 +43,9 @@
   let highlights = $state<Highlight[]>([]);
   let error = $state.raw<{ title: string; text: string } | null>(null);
   let pdfData = $state.raw<ArrayBuffer | null>(null);
+  /** The same file for the next time that the pages show, because the viewer takes the bytes that it gets. */
+  let pdfFile: Blob | null = null;
+  let fileError = $state.raw<{ title: string; text: string } | null>(null);
   let pdfView = $state<ReturnType<typeof PdfView>>();
   /** Increases to start the view of the PDF again. */
   let pdfTry = $state(0);
@@ -120,7 +124,22 @@
 
   const s = $derived(app.settings);
   const active = $derived(popover ? highlights.find((h) => h.id === popover!.hid) : undefined);
-  const isArticle = $derived(!!doc && doc.category !== 'pdf' && doc.status !== 'processing' && doc.status !== 'failed' && !!doc.content_html);
+  /** The view of a PDF in this visit. Null until the document is here, and `openView` chooses. */
+  let pdfMode = $state<PdfMode | null>(null);
+  /** The user chose it here, and not the setting. Then a PDF without a text says so. */
+  let pdfChosen = $state(false);
+  const hasPdfText = $derived(doc?.pdf_text === 'done' || doc?.pdf_text === 'truncated');
+  /** No text view comes any more: of a scan, or because the server could not read the file. */
+  const noPdfText = $derived(doc?.pdf_text === 'none' || doc?.pdf_text === 'failed' || (doc?.status === 'failed' && !hasPdfText));
+  /** What the server said when the reader asked for the text, and for which state of the document: if a job makes it. */
+  let asked = $state.raw<{ of: string | null; waits: boolean } | null>(null);
+  const textComes = $derived(asked && asked.of === (doc?.pdf_text ?? null) ? asked.waits : null);
+  const textView = $derived(doc?.category === 'pdf' && pdfMode === 'text' && (pdfChosen || !noPdfText));
+  /** The pages of a PDF are on the screen. In its text view, a PDF is an article for everything here. */
+  const pdfPages = $derived(doc?.category === 'pdf' && !textView);
+  const isArticle = $derived(!!doc && !!doc.content_html && (doc.category === 'pdf' ? textView : doc.status !== 'processing' && doc.status !== 'failed'));
+  /** The highlights whose offsets are into the text that shows. Those of the pages of a PDF are only in the Notebook. */
+  const textMarks = $derived(doc?.category === 'pdf' ? highlights.filter((h) => h.page == null) : highlights);
   const paged = $derived(isArticle && s.layout !== 'scroll');
   const fontFamily = $derived(s.font === 'serif' ? 'var(--serif)' : s.font === 'mono' ? 'var(--mono)' : 'var(--sans)');
 
@@ -151,6 +170,10 @@
         return isArticle;
       },
       setLayout,
+      get otherPdfView() {
+        return doc?.category === 'pdf' ? (textView ? 'pages' : 'text') : null;
+      },
+      showPdf: (view) => showPdf(view),
       get canPrint() {
         return canPrint;
       },
@@ -200,9 +223,10 @@
       // The server may not know yet how far the user read on this device.
       if (local) reached = local.read;
       summary = !!local?.row && isSummary(local.row);
-      if (local?.kept && local.row?.status === 'ready' && local.row.category !== 'pdf' && !settled) {
+      if (local?.kept && local.row?.status === 'ready' && (local.row.category !== 'pdf' || local.kept.content_html) && !settled) {
         highlights = local.highlights;
         doc = local.kept;
+        openView();
         progress = doc.reading_progress;
       }
     }
@@ -216,6 +240,17 @@
       if (summary && !isSummary(d)) forgetPlaces();
       // An answer from before a change that the user made in the meantime does not take it back.
       const now = shown ? mergeDocument(shown, d) : d;
+      // The text of a PDF can be made again while it is open. The place is that of the pages, so it is still right, but not its pixels.
+      const again = restored && textView && !!shown?.content_html && !!now.content_html && now.content_html !== shown.content_html;
+      if (again) {
+        if (unsaved || hasRead()) saveProgress();
+        clearTimeout(saveTimer);
+        forgetVisits();
+        popover = touchRange = null;
+        focusIdx = -1;
+        looking = true;
+      }
+      const at = place === 'server' ? d.reading_progress : progress;
       if (shown && sameText) {
         // The same text stays as it is on the screen, with its selection and its images.
         const { content_html, images, ...fields } = now;
@@ -228,8 +263,14 @@
           }
         }
       } else doc = now;
+      openView();
       settleDrafts();
-      if (place === 'screen') {
+      if (again) {
+        await tick();
+        if (closed) return;
+        progress = at;
+        restorePlace(true);
+      } else if (place === 'screen') {
         await tick();
         if (closed) return;
         measurePlace();
@@ -251,11 +292,8 @@
           if (furthest - progress > far) offer = 'furthest';
         });
       }
-      if (d.category === 'pdf' && !pdfData) {
-        const data = await api.fileData(d);
-        if (closed) return;
-        pdfData = data;
-      }
+      if (pdfPages) await loadFile();
+      if (closed) return;
       const ask = d.full_text === null && !hl.length && /^https?:/i.test(d.url ?? '');
       if (d.category === 'rss' && !d.deleted_at && !loadingFull && !connection.offline && (ask || d.full_text === 'pending')) waitForFullText();
     } catch (e) {
@@ -265,6 +303,128 @@
       error = { title: e instanceof NotHere ? e.title : 'This document did not open', text: (e as Error).message };
     }
   }
+
+  // ------------------------------------------------------------ the two views of a PDF
+
+  /** Chooses the view when the document is here. A setting that changes later is for the next PDF. */
+  function openView() {
+    if (doc?.category === 'pdf') pdfMode ??= s.openPdfs;
+  }
+
+  let loadingFile: Promise<void> | null = null;
+  /** Gets the file of a PDF, which only its pages need. */
+  function loadFile(): Promise<void> {
+    if (pdfData || !doc) return Promise.resolve();
+    const of = doc;
+    fileError = null;
+    return (loadingFile ??= (async () => {
+      try {
+        pdfFile ??= new Blob([await api.fileData(of)], { type: 'application/pdf' });
+        const data = await pdfFile.arrayBuffer();
+        if (!closed && pdfPages) pdfData = data;
+      } catch (e) {
+        if (!closed && !isSessionError(e)) fileError = { title: e instanceof NotHere ? e.title : 'This document did not open', text: (e as Error).message };
+      } finally {
+        loadingFile = null;
+      }
+    })());
+  }
+
+  /** Goes to the other view, at the same place. That is no reading, so nothing is saved until the user scrolls there. */
+  async function showPdf(view: PdfMode, chosen = true) {
+    if (doc?.category !== 'pdf') return;
+    const other = view !== (textView ? 'text' : 'pages');
+    pdfMode = view;
+    pdfChosen = chosen;
+    asked = null;
+    if (!other) return;
+    // What was read in the old view, with its sizes.
+    stopListening();
+    if (unsaved || hasRead()) saveProgress();
+    clearTimeout(saveTimer);
+    clearTimeout(endTimer);
+    clearTimeout(layTimer);
+    forgetVisits();
+    closeFind();
+    finder?.free();
+    finder = undefined;
+    popover = touchRange = null;
+    lastMade = null;
+    focusIdx = -1;
+    blocks = [];
+    anchors = { elements: [], parents: [] };
+    looking = true;
+    spoken = restored = swapped = false;
+    painted = undefined;
+    anchor = remade = sheet = pageMap = null;
+    stale = true;
+    page = shownAt = 0;
+    pdfData = null;
+    await tick();
+    if (pdfPages) await loadFile();
+    // The text finds its place after it is on the page.
+    else await new Promise((done) => setTimeout(done));
+    await tick();
+  }
+
+  // The pages need the file, whatever brought them on the screen: the user, a PDF that turns out to have no text, or an error of the
+  // server while the text of the copy shows.
+  $effect(() => {
+    if (pdfPages && !pdfData && !fileError) untrack(() => loadFile());
+  });
+
+  const TEXT_AGAIN = 15_000;
+  /**
+   * The user waits for the text of the PDF. The server makes it next, and a sync brings it. Not each device has a sync, so this asks too,
+   * until the server says that nothing comes. It asks for one that failed as well: its file can be back.
+   */
+  const waitsForText = $derived(textView && !hasPdfText && doc?.pdf_text !== 'none' && textComes !== false && doc?.status === 'ready' && !connection.away);
+  $effect(() => {
+    if (!waitsForText) return;
+    const ask = async () => {
+      const answer = await api.pdfText(id).catch(() => null);
+      if (!answer || !waitsForText || closed) return;
+      if (answer.pdf_text !== (doc?.pdf_text ?? null)) await load();
+      else asked = { of: answer.pdf_text, waits: answer.job === 'waits' };
+    };
+    ask();
+    const timer = setInterval(ask, TEXT_AGAIN);
+    return () => clearInterval(timer);
+  });
+
+  /** The hint on a phone was there. Offline it comes again next time. */
+  let hintClosed = $state(false);
+  const showHint = $derived(phone.current && pdfPages && hasPdfText && !!pdfData && !s.pdfHintSeen && !hintClosed);
+  function closeHint() {
+    hintClosed = true;
+    if (!connection.offline) app.updateSettings({ pdfHintSeen: true });
+  }
+
+  /** Where the pages of the PDF begin in its text, measured in the scroll layout. Null for an article. */
+  let pageMap: PlaceMap | null = null;
+  let mapOfSize = '';
+  function measureMap() {
+    if (!textView || !articleEl || !scrollEl) return;
+    const zero = scrollEl.getBoundingClientRect().top - scrollEl.scrollTop;
+    const marks = [...articleEl.querySelectorAll<HTMLElement>('span[data-page]')].map((el) => ({ page: Number(el.dataset.page), height: Number(el.dataset.height ?? 0), top: el.getBoundingClientRect().top - zero, last: !!el.dataset.last }));
+    pageMap = mapOf(marks, scrollEl.scrollHeight);
+  }
+  function currentMap() {
+    if (!textView || !scrollEl || !articleEl || sheet || printing) return pageMap;
+    const size = `${scrollEl.scrollHeight} ${scrollEl.clientWidth}`;
+    if (!pageMap || size !== mapOfSize) measureMap();
+    mapOfSize = size;
+    return pageMap;
+  }
+  // All places in this component are those that are stored, which for a PDF are those of its pages (`textplace.ts`). Only where
+  // they meet pixels, these two translate.
+  const stored = (place: number) => toPages(currentMap(), place);
+  const inText = (place: number) => toText(currentMap(), place);
+  /** The place where the text ends. That is not the end of a PDF whose text was too long. */
+  const ending = () => currentMap()?.end ?? 1;
+  /** One screen of what shows, at this position. */
+  const screenHere = (waiting: Gap[]) =>
+    screenInPages(currentMap(), placeOf(sheet ? pageTop : scrollEl!.scrollTop, way(), waiting), screenOf(scrollEl!.clientHeight, way(), waiting));
 
   /** Takes the highlights of an answer. The article is painted again only if one is different. */
   function showHighlights(answer: Highlight[], since: number) {
@@ -312,7 +472,7 @@
     if (next === 'load') return load();
     // What is here can be newer than the copy.
     if (next === 'take') {
-      const { reading_progress, full_text, ...fields } = row;
+      const { reading_progress, full_text, pdf_text, ...fields } = row;
       Object.assign(doc, fields);
     }
     // The copy can be from just before the last change here.
@@ -361,10 +521,11 @@
   async function checkStatus() {
     try {
       const d = await api.doc(id);
-      if (!doc || d.status === doc.status) return;
+      if (closed || !doc || (d.status === doc.status && (d.pdf_text ?? null) === (doc.pdf_text ?? null))) return;
       if (d.category === 'pdf') {
-        // The PDF is already open. Only its details change.
-        doc = { ...doc, title: d.title, excerpt: d.excerpt, word_count: d.word_count, status: d.status, error: d.error };
+        // Its pages are open already. Its details change, and it can have a text now.
+        const { title, excerpt, word_count, status, error, content_html, pdf_text, images, rev, content_rev } = d;
+        doc = { ...doc, title, excerpt, word_count, status, error, content_html, pdf_text, images, rev, content_rev };
       } else {
         doc = d;
       }
@@ -422,7 +583,7 @@
   // Renders the article and paints the highlights again when either changes. Not for new copies of images: `load` puts them in.
   $effect(() => {
     const html = articleHtml;
-    const list = highlights;
+    const list = textMarks;
     if (!articleEl || html === undefined) return;
     if (html !== painted) {
       untrack(dropListening);
@@ -430,6 +591,7 @@
       remade = null;
       stale = true;
       swapped = restored;
+      pageMap = null;
     } else if (restored && scrollEl && !paged) remade ??= { top: scrollEl.scrollTop, height: scrollEl.scrollHeight };
     articleEl.replaceChildren(prepareArticle(html, untrack(() => doc?.images) ?? []));
     paint(articleEl, list);
@@ -463,14 +625,13 @@
     watchEnd();
   }
 
-  const isPdf = () => doc?.category === 'pdf';
   /** How far the text can scroll now. */
   const way = () => (sheet ? scrolled.way : scrollEl ? scrollEl.scrollHeight - scrollEl.clientHeight : 0);
   /** The images that are not there yet. A PDF has the sizes of all its pages from the start. */
-  const gaps = () => (sheet ? scrolled.gaps : articleEl && scrollEl && !isPdf() ? gapsIn(articleEl, scrollEl) : []);
+  const gaps = () => (sheet ? scrolled.gaps : articleEl && scrollEl && !pdfPages ? gapsIn(articleEl, scrollEl) : []);
 
   function scrollToPlace(p: number, waiting: Gap[]) {
-    putAt(topOf(p, way(), waiting));
+    putAt(topOf(inText(p), way(), waiting));
   }
 
   /** The scroll position that the reader chose itself. Its scroll event says nothing about the user. */
@@ -501,7 +662,7 @@
   const boxAt = (i: number) => (sheet ? scrolled.boxes[i] : boxOf(anchors.elements[i], scrollEl!));
 
   function holdPlace(waiting: Gap[]) {
-    if (!scrollEl || isPdf()) return;
+    if (!scrollEl || pdfPages) return;
     remade = null;
     const top = sheet ? pageTop : scrollEl.scrollTop;
     lastElement = elementAt(anchors.parents, (i) => boxAt(i) ?? { top: 0, bottom: 0 }, top, lastElement);
@@ -527,14 +688,14 @@
     if (lines) {
       remade = null;
       const waiting = gaps();
-      const top = anchor && box && box.bottom > box.top ? topOfAnchor(anchor, box, true)! : topOf(progress, way(), waiting);
+      const top = anchor && box && box.bottom > box.top ? topOfAnchor(anchor, box, true)! : topOf(inText(progress), way(), waiting);
       putAt(top);
       // The fraction stays, so that the old width gives the old place.
       if (anchor && box) anchor = { ...anchorAt(anchor.index, box, top, waiting), into: anchor.into };
       measureFar();
     } else if (remade) {
       const whole = Math.abs(scrollEl.scrollHeight - remade.height) <= 1;
-      putAt(whole ? remade.top : anchor && box ? box.top + anchor.px : topOf(progress, way(), gaps()));
+      putAt(whole ? remade.top : anchor && box ? box.top + anchor.px : topOf(inText(progress), way(), gaps()));
       if (whole) remade = null;
     } else {
       const top = anchor && box && topOfAnchor(anchor, box, false);
@@ -582,6 +743,7 @@
       way: view.scrollHeight - view.clientHeight,
       gaps: gapsIn(article, view),
     };
+    measureMap();
     const end = article.getBoundingClientRect().bottom - zero;
     view.classList.add('paged');
     if (popEl) popEl.style.left = left!;
@@ -597,7 +759,7 @@
     endEl.style.left = `${pages * now.view - 1}px`;
     const long = scrolled.way > 0;
     tops = pageTops(pages, lines, now);
-    starts = tops.map((top, i) => (long ? placeOf(top, scrolled.way, scrolled.gaps) : i / pages));
+    starts = tops.map((top, i) => stored(long ? placeOf(top, scrolled.way, scrolled.gaps) : i / pages));
     stale = false;
   }
 
@@ -605,8 +767,8 @@
 
   /** The place that is on the page now. That of the last page is the end of the text only when it was read. */
   function placeNow(): number {
-    if (page >= lastPage() && Math.max(furthest, read, stayedAt() ?? 0) >= 1) return 1;
-    return unread(page < lastPage() && scrolled.way > 0 ? placeOf(pageTop, scrolled.way, scrolled.gaps) : starts[page], pages);
+    if (page >= lastPage() && Math.max(furthest, read, stayedAt() ?? 0) >= ending()) return ending();
+    return unread(page < lastPage() && scrolled.way > 0 ? stored(placeOf(pageTop, scrolled.way, scrolled.gaps)) : starts[page], pages);
   }
 
   /** An image can fail without a word, or never load because it is out of sight in a wide table. */
@@ -615,7 +777,7 @@
   const imagesComing = () => page >= lastPage() && performance.now() - shownAt < PATIENCE && scrolled.gaps.some((g) => g.missing > 1 && g.top >= pageTop - 1);
 
   /** The place where the page ends. */
-  const endNow = () => (page < lastPage() ? Math.min(starts[page + 1], 0.999) : imagesComing() ? starts[page] : 1);
+  const endNow = () => (page < lastPage() ? Math.min(starts[page + 1], 0.999) : imagesComing() ? starts[page] : ending());
 
   /** The same as a position in the text (`upTo` of a visit). */
   function textEnd(): number {
@@ -685,7 +847,7 @@
     const box = kept && scrolled.boxes[kept.index];
     if (kept && box) showTop((newLines ? null : topOfAnchor(kept, box, false)) ?? topOfAnchor(kept, box, true)!);
     else if (swapped && !first) showPage(page);
-    else showTop(progress > 0.001 ? topOf(progress, way(), gaps()) : 0);
+    else showTop(progress > 0.001 ? topOf(inText(progress), way(), gaps()) : 0);
     swapped = false;
     renewPlace();
     measureFar();
@@ -723,7 +885,7 @@
 
   // The lines above the text, which are on the first page too.
   $effect(() => {
-    void [doc?.title, doc?.author, doc?.site_name, doc?.word_count, doc?.full_text, loadingFull, !highlights.length];
+    void [doc?.title, doc?.author, doc?.site_name, doc?.word_count, doc?.full_text, doc?.pdf_text, loadingFull, !highlights.length];
     untrack(() => sheet && reflowed());
   });
 
@@ -953,7 +1115,7 @@
 
   // ------------------------------------------------------------ the furthest place
 
-  const canJump = $derived(doc?.category === 'pdf' ? !!pdfView?.isOpen() : !!articleEl && !!doc?.content_html);
+  const canJump = $derived(pdfPages ? !!pdfView?.isOpen() : !!articleEl && !!doc?.content_html);
   const percent = (p: number) => `${Math.round(p * 100)}%`;
   /** Where a jump goes now. The shortcut and the command palette also work without the button, and for a small distance. */
   const jumpTarget = $derived(!canJump ? null : offer === 'back' ? 'back' : Math.abs(furthest - progress) > SAME_PLACE ? 'furthest' : null);
@@ -961,7 +1123,7 @@
 
   /** Call this when the text or the layout is a new one. */
   function measureFar() {
-    if (scrollEl) far = farOf(isPdf() ? null : sheet ? 1 / Math.max(1, lastPage()) : screenOf(scrollEl.clientHeight, way(), gaps()));
+    if (scrollEl) far = farOf(pdfPages ? null : sheet ? 1 / Math.max(1, lastPage()) : screenHere(gaps()));
   }
 
   /** Goes to the furthest place, or back from there. Each one offers the other, so that a jump by mistake costs nothing. */
@@ -1113,7 +1275,7 @@
 
   function takePlace(waiting: Gap[]) {
     if (sheet) setProgress(placeNow(), waiting);
-    else if (scrollEl && restored) setProgress(placeOf(scrollEl.scrollTop, way(), waiting), waiting);
+    else if (scrollEl && restored) setProgress(stored(placeOf(scrollEl.scrollTop, way(), waiting)), waiting);
   }
 
   function setProgress(p: number, waiting: Gap[]) {
@@ -1125,7 +1287,7 @@
       // Who reads on without a pause never waits for a save, so what was read until now is noted at each step.
       read = Math.max(read, stayedAt() ?? 0);
       visits = visit(visits, p, performance.now(), sheet ? endNow() : undefined, sheet ? textEnd() : undefined);
-      screen = screenOf(scrollEl.clientHeight, way(), waiting);
+      screen = screenHere(waiting);
     }
     settleOffer(p);
     clearTimeout(saveTimer);
@@ -1153,7 +1315,7 @@
       return readPage(onLast ? visit([], starts[page], openedAt!, endNow()) : visits, performance.now());
     }
     const stayed = readUpTo(visits, screen, performance.now());
-    return atTheEnd(visits, Math.max(stayed ?? 0, read, furthest), screen) ? 1 : stayed;
+    return atTheEnd(visits, Math.max(stayed ?? 0, read, furthest), screen, ending()) ? ending() : stayed;
   }
 
   /** The user stayed, and that says more than what was saved. */
@@ -1186,7 +1348,7 @@
    */
   function keepText(updated: Doc, shown: Doc): Doc {
     const status = shown.status === 'processing' ? shown.status : updated.status;
-    return { ...updated, status, content_html: shown.content_html, images: shown.images, full_text: shown.full_text, content_rev: shown.content_rev };
+    return { ...updated, status, content_html: shown.content_html, images: shown.images, full_text: shown.full_text, pdf_text: shown.pdf_text, content_rev: shown.content_rev };
   }
 
   /**
@@ -1196,7 +1358,7 @@
   function takeFields(updated: Doc) {
     // The answer to a newer change can be here already.
     if (!doc || doc.id !== updated.id || updated.rev < doc.rev) return;
-    const { content_html, images, content_rev, full_text, status, ...fields } = updated;
+    const { content_html, images, content_rev, full_text, pdf_text, status, ...fields } = updated;
     Object.assign(doc, fields);
   }
 
@@ -1206,7 +1368,7 @@
 
   // ------------------------------------------------------------ find in document
 
-  const canFind = $derived(doc?.category === 'pdf' ? !!pdfView : !!articleEl && !!doc?.content_html);
+  const canFind = $derived(pdfPages ? !!pdfView : !!articleEl && !!doc?.content_html);
 
   /** Opens the find bar, or goes back to its field. At once and not after a tick, because iOS opens the keyboard only then. */
   function openFind() {
@@ -1354,9 +1516,9 @@
     const lines = current?.range && linesInText(current.range);
     if (!run || !lines) return;
     run.ms += ms;
-    const heard = heardPlace(run, lines.bottom, last, Math.max(furthest, read), wayOfText());
+    const heard = heardPlace(run, lines.bottom, last, Math.max(furthest, read), wayOfText(), scrollEl ? screenHere(gaps()) : undefined);
     // Who only looked at the end is not done with the document.
-    takeSpoken(last && Math.max(furthest, heard ?? 0) >= 1 ? 1 : null, heard);
+    takeSpoken(last && Math.max(furthest, heard ?? 0) >= ending() ? ending() : null, heard);
   }
 
   function onQuiet(state: 'paused' | 'idle', atEnd: boolean) {
@@ -1417,7 +1579,7 @@
     const box = flowBoxes([range], scrollEl, sheet)[0];
     return box && { top: between(lines.flow, lines.text, box.top), bottom: between(lines.flow, lines.text, box.bottom) };
   }
-  const wayOfText = () => ({ max: way(), height: scrollEl?.clientHeight || 1, gaps: gaps() });
+  const wayOfText = () => ({ max: way(), height: scrollEl?.clientHeight || 1, gaps: gaps(), stored, end: ending() });
 
   /** The voice is at this place, or has read up to there. */
   function takeSpoken(place: number | null, heard: number | null) {
@@ -1490,7 +1652,10 @@
     return (articleEl?.textContent ?? '').slice(start, end).trim().replace(/\s+/g, ' ');
   }
 
-  /** `page` is set for PDFs: offsets are then into that page's text, and only highlights on the same page merge. */
+  /**
+   * `page` is set for the pages of a PDF: offsets are then into that page's text, and only highlights on the same page merge. In the text
+   * of a PDF the page is only for the order and the label.
+   */
   async function addHighlight(o: { start: number; end: number; page?: number; text?: string }) {
     // A new highlight that touches existing highlights merges with them.
     const page = o.page ?? null;
@@ -1502,7 +1667,8 @@
     const note = touching.map((h) => draftOf('highlight', h.id)?.text ?? h.note).filter(Boolean).join('\n') || undefined;
     const text = page === null ? fullText(start, end) : (pdfView?.pageText(page, start, end) ?? o.text ?? '');
     const tags = [...new Set(touching.flatMap((h) => h.tags))];
-    const body = { text, start_offset: start, end_offset: end, page: page ?? undefined, note, color: touching[0]?.color, tags, feed_text: feedText };
+    const text_page = (textView && articleEl && pageOfOffset(articleEl, start)) || undefined;
+    const body = { text, start_offset: start, end_offset: end, page: page ?? undefined, text_page, note, color: touching[0]?.color, tags, feed_text: feedText };
     const hid = newId();
     const old = touching.map((h) => h.id);
     const changing = [hid, ...old];
@@ -1531,8 +1697,8 @@
       highlights = highlights.filter((h) => h.id !== hid);
       putBack(touching);
       app.error(e);
-      // The full article arrived in the meantime, so the offsets were those of the old text.
-      if (e instanceof ApiError && e.status === 409) showFullText().catch(() => {});
+      // The full article arrived in the meantime, or a new text of the PDF, so the offsets were those of the old text.
+      if (e instanceof ApiError && e.status === 409) (doc?.category === 'pdf' ? load() : showFullText()).catch(() => {});
     } finally {
       for (const x of changing) {
         making.delete(x);
@@ -1804,7 +1970,7 @@
   function focusedHighlights() {
     const el = blocks[focusIdx];
     const o = el && articleEl ? elementOffsets(articleEl, el) : null;
-    return { o, over: o ? highlights.filter((h) => h.start_offset < o.end && h.end_offset > o.start) : [] };
+    return { o, over: o ? textMarks.filter((h) => h.start_offset < o.end && h.end_offset > o.start) : [] };
   }
 
   async function highlightFocused() {
@@ -1943,7 +2109,7 @@
         openFind();
         break;
       case 'reading.listen':
-        if (doc.category === 'pdf') app.toast('A PDF cannot be read aloud');
+        if (pdfPages) toTextView('Listening works in the text view of a PDF');
         else if (!e.repeat) listen();
         break;
       case 'reading.furthest':
@@ -1991,7 +2157,11 @@
         break;
       case 'reading.layout':
         if (isArticle) setLayout(nextLayout(s.layout));
-        else if (doc.category === 'pdf') app.toast('A PDF has its own pages');
+        else if (pdfPages) toTextView('The layouts are for the text view of a PDF');
+        break;
+      case 'reading.pdfText':
+        if (doc.category === 'pdf') showPdf(textView ? 'pages' : 'text');
+        else app.toast('This is not a PDF');
         break;
       case 'reading.print':
         print();
@@ -2004,6 +2174,8 @@
         break;
     }
   }
+
+  const toTextView = (why: string) => app.toast(why, 'info', undefined, { label: 'Show the text', run: () => !closed && showPdf('text') });
 
   // ------------------------------------------------------------ panel actions
 
@@ -2095,7 +2267,7 @@
 
   // ------------------------------------------------------------ print
 
-  const canPrint = $derived(isArticle ? 'article' : doc?.category === 'pdf' && pdfData ? 'file' : null);
+  const canPrint = $derived(isArticle ? 'article' : pdfPages && pdfData ? 'file' : null);
   let printOpen = $state(false);
   /** A print waits for its images or its file. */
   let preparing = false;
@@ -2104,7 +2276,7 @@
   let prints = 0;
   let beforePrint = { top: 0, title: '' };
   /** The notes of the highlights, at the end of the paper. Also those that the server does not have yet. */
-  const printNotes = $derived(highlights.map((h) => ({ id: h.id, note: (draftOf('highlight', h.id)?.text ?? h.note ?? '').trim() })).filter((h) => h.note));
+  const printNotes = $derived(textMarks.map((h) => ({ id: h.id, note: (draftOf('highlight', h.id)?.text ?? h.note ?? '').trim() })).filter((h) => h.note));
 
   // Says to the styles in `app.css` that the article is what prints, also when the user prints with the menu of the browser.
   $effect(() => {
@@ -2122,7 +2294,7 @@
 
   // The number of a note is after its highlight. It is an attribute, so the text and its offsets stay as they are.
   $effect(() => {
-    void [articleHtml, highlights];
+    void [articleHtml, textMarks];
     if (!articleEl) return;
     for (const mark of articleEl.querySelectorAll<HTMLElement>('mark[data-ref]')) delete mark.dataset.ref;
     printNotes.forEach(({ id }, i) => {
@@ -2203,6 +2375,14 @@
   async function jumpTo(h: Highlight) {
     if (narrow.current) setPanel(null);
     let marks: HTMLElement[] = [];
+    // Each view of a PDF shows its own highlights.
+    const view: PdfMode = h.page == null ? 'text' : 'pages';
+    const other = doc?.category === 'pdf' && view !== (textView ? 'text' : 'pages');
+    if (other) {
+      await showPdf(view);
+      if (view === 'pages') await pdfView?.whenOpen();
+      if (closed || view !== (textView ? 'text' : 'pages')) return;
+    }
     if (pdfView) {
       // The page may need to render first.
       await pdfView.reveal(h);
@@ -2211,7 +2391,7 @@
       const mark = articleEl?.querySelector<HTMLElement>(`mark[data-hid="${h.id}"]`);
       if (mark) jumping();
       if (mark && sheet) landOn(pageOf(mark));
-      else mark?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      else mark?.scrollIntoView({ block: 'center', behavior: other ? 'auto' : 'smooth' });
       if (mark) marks = [mark];
     }
     for (const m of marks) m.classList.add('flash');
@@ -2261,15 +2441,18 @@
       <button disabled={!app.hasNeighbour(1)} onclick={() => fromMenu(() => app.openNeighbour(1))}><ArrowDown size={16} /> Next document</button>
       <button disabled={!app.hasNeighbour(-1)} onclick={() => fromMenu(() => app.openNeighbour(-1))}><ArrowUp size={16} /> Previous document</button>
     {/if}
+    {#if doc.category === 'pdf'}
+      <button onclick={() => fromMenu(() => showPdf(textView ? 'pages' : 'text'))}>{#if textView}<FileText size={16} /> Show the pages{:else}<LetterText size={16} /> Show the text{/if}</button>
+    {/if}
     {#if canFind}<button onclick={() => fromMenu(openFind)}><Search size={16} /> Find in document</button>{/if}
     <button onclick={() => fromMenu(favorite)}><Heart size={16} /> {doc.tags.includes('favorite') ? 'Remove from favorites' : 'Add to favorites'}</button>
     {#if doc.url}<button onclick={() => fromMenu(() => openExternal(doc.url!))}><ExternalLink size={16} /> Open the original</button>{/if}
     {#if isArticle && player.supported}<button onclick={() => fromMenu(listen)}><Headphones size={16} /> {listenLabel}</button>{/if}
     {#if canPrint}<button onclick={() => fromMenu(() => print())}><Printer size={16} /> Print</button>{/if}
-    {#if canPrint === 'article' && highlights.length}<button onclick={() => fromMenu(() => print(true))}><Printer size={16} /> Print without annotations</button>{/if}
+    {#if canPrint === 'article' && textMarks.length}<button onclick={() => fromMenu(() => print(true))}><Printer size={16} /> Print without annotations</button>{/if}
     {#if !deleteInBar}<button onclick={() => fromMenu(remove)}><Trash2 size={16} /> Delete</button>{/if}
   </div>
-  {#if doc.category === 'pdf'}<div class="stepper"><span>Zoom</span>{@render zoomButtons()}</div>{/if}
+  {#if pdfPages}<div class="stepper"><span>Zoom</span>{@render zoomButtons()}</div>{/if}
 {/snippet}
 
 {#snippet appearance()}
@@ -2350,7 +2533,7 @@
           {/if}
           {#if canPrint}
             <div class="type-wrap print-wrap">
-              <button class={['icon-btn', printOpen && 'active']} title="Print ({app.keyOf('reading.print') || PRINT_KEY})" aria-expanded={printOpen} onclick={() => (canPrint === 'article' && (highlights.length || doc?.note) ? (printOpen = !printOpen) : print())}><Printer size={15} /></button>
+              <button class={['icon-btn', printOpen && 'active']} title="Print ({app.keyOf('reading.print') || PRINT_KEY})" aria-expanded={printOpen} onclick={() => (canPrint === 'article' && (textMarks.length || doc?.note) ? (printOpen = !printOpen) : print())}><Printer size={15} /></button>
               {#if printOpen}
                 <div class="type card more print-menu">
                   <button onclick={() => print()}>Print</button>
@@ -2363,7 +2546,11 @@
           <span class="sep"></span>
         {/if}
         {#if doc.category === 'pdf' && !shortBar.current}
-          {@render zoomButtons()}
+          {#if pdfPages}{@render zoomButtons()}{/if}
+          <div class="seg pdf-seg" role="group" aria-label="View of the PDF">
+            <button class={{ on: !textView }} aria-pressed={!textView} title={app.withKey('Pages of the PDF', 'reading.pdfText')} onclick={() => showPdf('pages')}>Pages</button>
+            <button class={{ on: textView }} aria-pressed={textView} title={app.withKey('Text of the PDF', 'reading.pdfText')} onclick={() => showPdf('text')}>Text</button>
+          </div>
           <span class="sep"></span>
         {/if}
         {#if !shortBar.current}{@render appearance()}{/if}
@@ -2391,8 +2578,20 @@
 
     {#if error}
       <div class="empty"><strong>{error.title}</strong><span>{error.text}</span></div>
-    {:else if doc?.category === 'pdf'}
-      {#if pdfData}
+    {:else if pdfPages}
+      {#if showHint}
+        <div class="hint" role="status" inert={covered}>
+          <span>Easier to read on a phone:</span>
+          <button class="go" onclick={() => (closeHint(), showPdf('text'))}>Text view</button>
+          <button class="hide" aria-label="Hide this hint" onclick={closeHint}><X size={16} /></button>
+        </div>
+      {/if}
+      {#if fileError}
+        <div class="empty state" inert={covered}>
+          <strong>{fileError.title}</strong><span>{fileError.text}</span>
+          {#if doc?.content_html}<div class="state-actions"><button class="btn primary" onclick={() => showPdf('text')}>Show the text</button></div>{/if}
+        </div>
+      {:else if pdfData}
         {#key pdfTry}
           <PdfView
             bind:this={pdfView}
@@ -2400,7 +2599,7 @@
             data={pdfData}
             {highlights}
             {zoom}
-            initialProgress={doc.reading_progress}
+            initialProgress={progress}
             onprogress={(p) => {
               // The place on the screen counts from now on, also when the document loads again after a connection problem.
               moved = true;
@@ -2413,14 +2612,29 @@
           />
         {/key}
       {/if}
-    {:else if doc?.status === 'processing'}
+    {:else if textView && !isArticle}
+      <div class="empty state" inert={covered}>
+        {#if doc?.pdf_text === 'none'}
+          <strong>This PDF has no text. It is a scan.</strong>
+        {:else if textComes === false || (noPdfText && !textComes)}
+          <strong>Margin could not make a text view of this PDF</strong>
+        {:else if hasPdfText}
+          <strong>The text of this PDF is not on this device</strong><span>It needs a connection.</span>
+        {:else}
+          {#if !connection.away}<LoaderCircle size={22} class="spin" />{/if}
+          <strong>{connection.away ? 'This PDF has no text view yet' : 'Making the text view…'}</strong>
+          <span>{connection.away ? 'It needs a connection.' : 'It opens here when it is ready.'}</span>
+        {/if}
+        <div class="state-actions"><button class="btn" onclick={() => showPdf('pages')}>Show the pages</button></div>
+      </div>
+    {:else if doc?.category !== 'pdf' && doc?.status === 'processing'}
       <div class="empty state" inert={covered}>
         <LoaderCircle size={22} class="spin" />
         <strong>Margin is reading this page</strong>
         <span>It opens here when it is ready.</span>
         {#if doc.url}<span class="addr">{doc.url}</span>{/if}
       </div>
-    {:else if doc?.status === 'failed'}
+    {:else if doc?.category !== 'pdf' && doc?.status === 'failed'}
       <div class="empty state" inert={covered}>
         <TriangleAlert size={22} class="warn" />
         <strong>Margin could not read this page</strong>
@@ -2452,6 +2666,12 @@
             <p class="full-text" role="status">
               Margin could not load the full article. <button onclick={() => waitForFullText(true)}>Try again</button>
             </p>
+          {/if}
+          {#if textView && doc.pdf_text === 'truncated'}
+            <p class="full-text" role="status">This PDF is very long, so the text view has only the first part of it. <button onclick={() => showPdf('pages')}>Show the pages</button></p>
+          {/if}
+          {#if textView && mostlyEmpty(doc.content_html ?? '')}
+            <p class="full-text" role="status">Most pages of this PDF have no text. <button onclick={() => showPdf('pages')}>Show the pages</button></p>
           {/if}
           <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
           <div class="article" bind:this={articleEl} ontogglecapture={() => {
@@ -2563,7 +2783,7 @@
           {#each highlights as h (h.id)}
             <div class="nb hl-{h.color}">
               <button class="nb-text" onclick={() => jumpTo(h)}>{h.text}</button>
-              {#if h.page}<span class="nb-page">p. {h.page}</span>{/if}
+              {#if doc.category === 'pdf'}<span class="nb-page">{h.page ? `Page ${h.page}` : h.text_page ? `Text, page ${h.text_page}` : 'Text'}</span>{/if}
               <NoteField kind="highlight" of={h.id} stored={h.note} send={saveHighlightNote} rows={h.note ? Math.min(6, Math.ceil(h.note.length / 34)) : 1} placeholder="Add a note…" plain />
               <HighlightTags
                 tags={h.tags}
@@ -2577,7 +2797,7 @@
           {:else}
             <div class="empty small">
               <strong>No highlights</strong>
-              {#if doc.category === 'pdf'}
+              {#if pdfPages}
                 <span>Select text to highlight it.</span>
               {:else}
                 <span>
@@ -2747,6 +2967,9 @@
     border-radius: 6px;
     color: var(--muted);
     font-weight: 600;
+  }
+  .pdf-seg button {
+    padding: 0 10px;
   }
   .seg button.on {
     background: var(--accent);
@@ -2961,6 +3184,50 @@
   }
   .article :global(p) {
     margin: 0 0 1.15em;
+  }
+  /* Where a page of a PDF begins, also in the middle of a sentence. It has no text, so that the offsets do not count the label. */
+  .article :global(:is(span[data-page]:not([data-page='1']), span[data-page][data-empty])::before) {
+    content: 'Page ' attr(data-page);
+    display: block;
+    margin: 0.9em 0;
+    padding-top: 4px;
+    border-top: 1px solid var(--border);
+    font: 500 11px/1.4 var(--sans);
+    letter-spacing: normal;
+    text-align: right;
+    color: var(--faint);
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  .article :global(span[data-page][data-empty]:not([data-last])::before) {
+    content: 'Page ' attr(data-page) ' has no text.';
+  }
+  /* The end of a text that was too long. It says only how many pages there are. */
+  .article :global(span[data-page][data-last]:not([data-page='1'])::before) {
+    display: none;
+  }
+  .hint {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 2px 6px 2px 14px;
+    border-bottom: 1px solid var(--border);
+    color: var(--muted);
+    font-size: 13px;
+  }
+  .hint .go {
+    min-height: 40px;
+    padding: 0 8px;
+    color: var(--accent);
+    font-weight: 600;
+  }
+  .hint .hide {
+    display: grid;
+    place-items: center;
+    width: 40px;
+    height: 40px;
+    margin-left: auto;
+    color: var(--muted);
   }
   .article :global(:is(h1, h2, h3, h4)) {
     margin: 1.7em 0 0.55em;

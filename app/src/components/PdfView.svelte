@@ -398,6 +398,9 @@
     return mark;
   }
 
+  /** Ends when the pages have their places, or when the PDF does not open. */
+  export const whenOpen = () => opened;
+
   /** The pages have their places, so the view can go to one. */
   export const isOpen = () => !loading && !error;
 

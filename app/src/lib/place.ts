@@ -60,10 +60,11 @@ const END = 0.99;
 
 /**
  * The user scrolled to the end, and all that was left of the text after `read` is within one screen. Then the end is read without
- * a wait: few stay 5 seconds at the last lines. A text of less than two screens is read as soon as its end is there.
+ * a wait: few stay 5 seconds at the last lines. A text of less than two screens is read as soon as its end is there. `end` is the place
+ * where the text ends: less than 1 for the text of a PDF that was too long (`textplace.ts`).
  */
-export function atTheEnd(visits: Visits, read: number, screen: number): boolean {
-  return (visits.at(-1)?.place ?? 0) >= END && read + screen >= 1;
+export function atTheEnd(visits: Visits, read: number, screen: number, end = 1): boolean {
+  return (visits.at(-1)?.place ?? 0) >= END * end && read + screen >= end;
 }
 
 /** The same for a paged layout, or null: a page that was on the screen for 5 seconds is read up to its end, also the last one. */
@@ -89,13 +90,19 @@ export interface Way {
   max: number;
   height: number;
   gaps?: Gap[];
+  /** From a place in this text to the one that is stored, for the text of a PDF (`textplace.ts`). */
+  stored?: (place: number) => number;
+  /** The place where this text ends, if that is not the end of the document. */
+  end?: number;
 }
+
+const storedPlace = (top: number, { max, gaps, stored }: Way) => (stored ? stored(placeOf(top, max, gaps)) : placeOf(top, max, gaps));
 
 /**
  * Listening is reading, whatever the view shows. While a sentence is spoken, its first line (`top`) is the place of the document. Null
  * for a text that is all on one screen: it has no place but its end.
  */
-export const spokenPlace = (top: number, { max, height, gaps }: Way): number | null => (max > 0 ? unread(placeOf(top, max, gaps), 1 + max / height) : null);
+export const spokenPlace = (top: number, way: Way): number | null => (way.max > 0 ? unread(storedPlace(top, way), 1 + way.max / way.height) : null);
 
 /** What was heard in a row since the voice started or the user went to another sentence: where that began, and for how long. */
 export interface Run {
@@ -104,16 +111,16 @@ export interface Run {
 }
 
 /** Where a run begins, with the first line of its first sentence. */
-export const runFrom = (top: number, { max, gaps }: Way): Run => ({ start: max > 0 ? placeOf(top, max, gaps) : 0, ms: 0 });
+export const runFrom = (top: number, way: Way): Run => ({ start: way.max > 0 ? storedPlace(top, way) : 0, ms: 0 });
 
 /**
  * How far the user read when a sentence was spoken to its end (`bottom`), or null. It is up to there if at least 5 seconds were heard in
  * a row, and nothing was left out before: the run began not further than one screen after the furthest place. A run that began further
  * on is a look ahead. The text goes on below the last position that the view can scroll to, so only the last sentence is the end.
  */
-export function heardPlace(run: Run, bottom: number, last: boolean, furthest: number, { max, height, gaps }: Way): number | null {
-  if (run.ms < STAY || run.start > furthest + screenOf(height, max, gaps)) return null;
-  return last ? 1 : max > 0 ? Math.min(0.999, placeOf(bottom, max, gaps)) : null;
+export function heardPlace(run: Run, bottom: number, last: boolean, furthest: number, way: Way, screen = screenOf(way.height, way.max, way.gaps)): number | null {
+  if (run.ms < STAY || run.start > furthest + screen) return null;
+  return last ? (way.end ?? 1) : way.max > 0 ? Math.min(0.999, storedPlace(bottom, way)) : null;
 }
 
 // ---------------------------------------------------------------- the button to the furthest place

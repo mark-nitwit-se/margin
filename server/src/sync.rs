@@ -246,6 +246,9 @@ impl Page {
 #[derive(Deserialize)]
 pub struct ContentBody {
     ids: Vec<String>,
+    /// Some of `ids`, whose text the client has no room for. It gets everything else of them.
+    #[serde(default)]
+    without_text: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -265,6 +268,8 @@ struct DocContent {
     images: Vec<api::DocImage>,
     /// Which text this is, as in the document: `done` is the full article of a feed item.
     full_text: Option<String>,
+    /// Of a PDF: if `content_html` has its text, as in the document.
+    pdf_text: Option<String>,
     /// Of a PDF. The file itself is at `/api/documents/{id}/file`.
     file: Option<DocFile>,
 }
@@ -285,13 +290,15 @@ pub async fn content(State(state): State<AppState>, user: User, Json(body): Json
         return Err(AppError::bad_request(format!("Ask for at most {MAX_IDS} documents at a time.")));
     }
     let ids: Vec<String> = body.ids.into_iter().map(db::clean).collect();
+    let without: Vec<String> = body.without_text.into_iter().take(MAX_IDS).map(db::clean).collect();
     // The number, the text and the images belong together, so they all come from the same moment.
     let mut tx = snapshot(&state.db).await?;
     let sizes: Vec<(String, i64)> = sqlx::query_as(
-        "SELECT id, octet_length(content_html)::bigint FROM documents WHERE id = ANY ($1) AND user_id = $2 ORDER BY array_position($1, id)",
+        "SELECT id, CASE WHEN id = ANY ($3) THEN 0 ELSE octet_length(content_html)::bigint END FROM documents WHERE id = ANY ($1) AND user_id = $2 ORDER BY array_position($1, id)",
     )
     .bind(&ids)
     .bind(&user.id)
+    .bind(&without)
     .fetch_all(&mut *tx)
     .await?;
     let mut total = 0;
@@ -317,11 +324,12 @@ pub async fn content(State(state): State<AppState>, user: User, Json(body): Json
         images.entry(r.try_get("doc_id")?).or_default().push(api::DocImage { url: r.try_get("url")?, hash: r.try_get("hash")?, size: r.try_get("size")? });
     }
     let rows = sqlx::query(
-        "SELECT id, content_rev, content_html, full_text, file_size, file_hash, category = 'pdf' AND (file_hash IS NOT NULL OR file_path IS NOT NULL) AS has_file
+        "SELECT id, content_rev, CASE WHEN id = ANY ($3) THEN '' ELSE content_html END AS content_html, full_text, pdf_text, file_size, file_hash, category = 'pdf' AND (file_hash IS NOT NULL OR file_path IS NOT NULL) AS has_file
          FROM documents WHERE id = ANY ($1) AND user_id = $2 ORDER BY array_position($1, id)",
     )
     .bind(&ids)
     .bind(&user.id)
+    .bind(&without)
     .fetch_all(&mut *tx)
     .await?;
     let mut documents = vec![];
@@ -333,6 +341,7 @@ pub async fn content(State(state): State<AppState>, user: User, Json(body): Json
             content_rev: r.try_get("content_rev")?,
             content_html: r.try_get("content_html")?,
             full_text: r.try_get("full_text")?,
+            pdf_text: r.try_get("pdf_text")?,
             file: if r.try_get("has_file")? { Some(DocFile { size: r.try_get("file_size")?, hash: r.try_get("file_hash")? }) } else { None },
         });
     }

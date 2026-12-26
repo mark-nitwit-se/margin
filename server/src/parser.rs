@@ -61,6 +61,41 @@ pub fn sanitize(html: &str) -> String {
         .to_string()
 }
 
+/// The same for the text that Margin made of a PDF (reflow.rs). It has only what is in there: paragraphs, headings and lists, and the
+/// marks of the pages, whose attributes can be numbers only.
+pub fn sanitize_pdf_text(html: &str) -> String {
+    let marks = ["data-page", "data-height", "data-empty", "data-last"];
+    ammonia::Builder::empty()
+        .generic_attributes(Default::default())
+        .tags(["p", "h2", "h3", "h4", "ul", "ol", "li", "sup", "span"].into())
+        .add_tag_attributes("ol", ["start"])
+        .add_tag_attributes("span", marks)
+        .attribute_filter(|_, _, value| (!value.is_empty() && value.len() <= 7 && value.bytes().all(|b| b.is_ascii_digit())).then(|| value.into()))
+        .clean(html)
+        .to_string()
+}
+
+/// What a browser has as the text content of the HTML from `sanitize_pdf_text`. The offsets of highlights are into this, in UTF-16
+/// units. That HTML has no other `<` and no other entities.
+pub fn pdf_text_content(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(at) = rest.find(['<', '&']) {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        if rest.starts_with('<') {
+            rest = rest.find('>').map_or("", |end| &rest[end + 1..]);
+            continue;
+        }
+        let known = [("&amp;", '&'), ("&lt;", '<'), ("&gt;", '>'), ("&nbsp;", '\u{a0}')].into_iter().find(|(name, _)| rest.starts_with(name));
+        let (name, c) = known.unwrap_or(("&", '&'));
+        out.push(c);
+        rest = &rest[name.len()..];
+    }
+    out.push_str(rest);
+    out
+}
+
 /// What is inside `<body>`. A document without one, such as a piece of HTML, gives all of its content, but not
 /// what belongs in the head: the sanitizer would keep the text of `<title>`.
 pub fn body_of(html: &str) -> String {
@@ -173,6 +208,27 @@ pub fn parse_article(html: &str, url: &str) -> Result<Parsed> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_text_of_a_pdf_has_only_what_margin_puts_in_it() {
+        let made = "<span data-page=\"12\" data-height=\"842\"></span><h2>A &amp; b</h2><p>x<sup>1</sup> <span data-page=\"13\"></span>y</p><ol start=\"3\"><li>z</li></ol>";
+        assert_eq!(sanitize_pdf_text(made), made);
+        for (bad, good) in [
+            ("<p onclick=\"x()\" class=\"a\" style=\"color:red\" id=\"b\">x</p>", "<p>x</p>"),
+            ("<span data-page=\"1 onload\" data-height=\"\" data-x=\"1\" title=\"1\">x</span>", "<span>x</span>"),
+            ("<span data-page=\"12345678\"></span>", "<span></span>"),
+            ("<p data-page=\"1\">x</p>", "<p>x</p>"),
+            ("<a href=\"https://x.example.com\">x</a><img src=\"https://x.example.com/1.png\"><b>y</b>", "xy"),
+            ("<script>alert(1)</script><!-- c -->x", "x"),
+        ] {
+            assert_eq!(sanitize_pdf_text(bad), good, "{bad}");
+        }
+        let text = "a < b & c > d\u{a0}e \"x\" 'y' &amp; é 😀";
+        let html = sanitize_pdf_text(&format!("<span data-page=\"1\" data-empty=\"1\"></span><h2>One</h2>\n<p>{}<sup>2</sup></p>", text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")));
+        assert_eq!(pdf_text_content(&html), format!("One\n{text}2"));
+        // Pages from the web get no marks.
+        assert_eq!(sanitize("<p><span data-page=\"3\">x</span></p><hr data-page=\"3\">"), "<p><span>x</span></p><hr>");
+    }
 
     #[test]
     fn blocks_are_separate_words() {

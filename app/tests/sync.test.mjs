@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { errorText, isNoAnswer } from '../src/lib/answers.ts';
 import { patchLibrary } from '../src/lib/lists.ts';
-import { afterSave, afterSync, applyPage, extendLease, furthestHere, furthestOf, keepReading, isNews, mayWrite, mergeDocument, mergeHighlights, planContent, progressToSend, pull, sendProgress, showReading, Superseded, takeLease } from '../src/lib/syncrules.ts';
+import { afterSave, afterSync, applyPage, extendLease, furthestHere, furthestOf, keepReading, isNews, mayWrite, mergeDocument, mergeHighlights, needsAll, planContent, progressToSend, pull, sendProgress, showReading, Superseded, takeLease } from '../src/lib/syncrules.ts';
 
 /** The store of `local.ts`, in memory. A `write` that throws changes nothing. */
 class Memory {
@@ -201,6 +201,8 @@ test('a long random sequence ends with what the server has', async () => {
   assert.ok(broken > 10 && broken < 250 && between > 100, `${broken} ${between}`);
 });
 
+const nothing = { fetch: [], without: [], shorten: [], remove: [] };
+
 test('which texts a device keeps', () => {
   const d = (id, location, more) => ({ id, location, category: 'article', status: 'ready', deleted_at: null, content_rev: 3, saved_at: '2026-01-01T00:00:00Z', ...more });
   const documents = [
@@ -212,11 +214,40 @@ test('which texts a device keeps', () => {
     { id: 'opened', content_rev: 3, opened: true, files: [] }, { id: 'trash', content_rev: 3, opened: true }, { id: 'stale', content_rev: 2, opened: false }, { id: 'gone', content_rev: 1, opened: true },
     { id: 'archive', content_rev: 3, opened: false },
   ];
-  assert.deepEqual(planContent(documents, kept, 'lists'), { fetch: ['new', 'pdf', 'image', 'old', 'short', 'stale'], remove: ['trash', 'gone', 'archive'] });
+  assert.deepEqual(planContent(documents, kept, 'lists'), { ...nothing, fetch: ['new', 'pdf', 'image', 'old', 'short', 'stale'], remove: ['trash', 'gone', 'archive'] });
   // An older version of the app stored the text, and nobody knows its files.
-  assert.deepEqual(planContent([d('old', 'inbox')], [{ id: 'old', content_rev: 3, opened: false }], 'lists'), { fetch: ['old'], remove: [] });
+  assert.deepEqual(planContent([d('old', 'inbox')], [{ id: 'old', content_rev: 3, opened: false }], 'lists'), { ...nothing, fetch: ['old'] });
   assert.deepEqual(planContent(documents, [], 'library').fetch, ['new', 'pdf', 'image', 'old', 'archive', 'short', 'stale']);
-  assert.deepEqual(planContent(documents, kept, 'nothing'), { fetch: [], remove: ['trash', 'stale', 'gone', 'archive'] });
+  assert.deepEqual(planContent(documents, kept, 'nothing'), { ...nothing, remove: ['trash', 'stale', 'gone', 'archive'] });
+});
+
+test('the texts of PDFs have a room of their own', () => {
+  const pdf = (id, day, text_size, more) => ({ id, location: 'inbox', category: 'pdf', status: 'ready', deleted_at: null, content_rev: 1, saved_at: `2026-01-${day}T00:00:00Z`, text_size, ...more });
+  const has = (id, more) => ({ id, content_rev: 1, opened: false, size: 40, files: [], ...more });
+  const documents = [pdf('archive', 30, 40, { location: 'archive' }), pdf('new', 20, 40), pdf('scan', 19, 0), pdf('long', 18, 90), pdf('old', 10, 40), { ...pdf('article', '05', undefined), category: 'article' }];
+  // The lists before the archive, and the newest first. A smaller one can still fit after one that does not.
+  const plan = planContent(documents, [], 'library', true, 100);
+  assert.deepEqual(plan, { fetch: ['archive', 'new', 'scan', 'long', 'old', 'article'], without: ['archive', 'long'], shorten: [], remove: [] });
+  // After that there is nothing more to do.
+  const kept = documents.map((d) => (plan.without.includes(d.id) ? has(d.id, { size: 0, left: true }) : has(d.id)));
+  assert.deepEqual(planContent(documents, kept, 'library', true, 100), nothing);
+  // The user opened one that had no room. It stays until the next plan of everything.
+  const opened = kept.map((k) => (k.id === 'long' ? has('long', { size: 90, opened: true }) : k));
+  assert.deepEqual(planContent([documents[3]], [opened[3]], 'library', false, 100), nothing);
+  assert.deepEqual(planContent(documents, opened, 'library', true, 100).shorten, ['long']);
+  // A new one takes the room of an old one, and the text comes back when there is room again.
+  const more = [...documents, pdf('newer', 25, 40)];
+  assert.deepEqual(planContent(more, kept, 'library', true, 100), { fetch: ['newer'], without: [], shorten: ['old'], remove: [] });
+  const without = kept.map((k) => (k.id === 'old' ? has('old', { size: 0, left: true }) : k));
+  assert.deepEqual(planContent(documents, without, 'library', true, 100).fetch, ['old']);
+  // A plan of some documents knows nothing of the others. It needs them only for a text that is new.
+  assert.equal(needsAll([documents[4]], [without[4]]), false);
+  assert.equal(needsAll([{ ...documents[4], content_rev: 2 }], [without[4]]), true);
+  assert.equal(needsAll([documents[2], documents[5]], []), false);
+  // 5,000 of them.
+  const many = Array.from({ length: 5000 }, (_, i) => pdf(`p${i}`, 10, 730_000));
+  const some = planContent(many, [], 'library');
+  assert.deepEqual([some.fetch.length, some.fetch.length - some.without.length], [5000, 143]);
 });
 
 test('the progress from the time without a connection', () => {

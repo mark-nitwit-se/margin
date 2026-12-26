@@ -148,6 +148,8 @@ export interface Kept {
   opened: boolean;
   /** The length of the text. */
   size: number;
+  /** The text of a PDF that is on the server, but has no room here (`PDF_TEXTS`). */
+  left?: boolean;
   /**
    * What the document has on the server. `files.ts` says which of them are here. Missing if an app from before there were files
    * stored the text: then it comes again.
@@ -156,11 +158,34 @@ export interface Kept {
 }
 
 /** What the plan needs of a document. */
-export type PlanRow = Pick<Doc, 'id' | 'deleted_at' | 'category' | 'location' | 'status' | 'content_rev' | 'saved_at'>;
+export type PlanRow = Pick<Doc, 'id' | 'deleted_at' | 'category' | 'location' | 'status' | 'content_rev' | 'saved_at' | 'text_size'>;
 
-/** Which content is missing or old, the newest documents first, and which has to go. The content of a PDF has no
- * text, but it says what file there is. That can be open before or without its text being read. */
-export function planContent(documents: PlanRow[], kept: Kept[], keep: Keep): { fetch: string[]; remove: string[] } {
+/** So many bytes of the texts of PDFs a device keeps. One can be as long as a thousand articles, and must not take their room. */
+export const PDF_TEXTS = 100 * 1024 * 1024;
+
+const pdfText = (d: PlanRow) => (d.category === 'pdf' ? (d.text_size ?? 0) : 0);
+const isStale = (d: PlanRow, has?: Kept) => (d.status === 'ready' || (d.category === 'pdf' && d.status === 'failed')) && (!has?.files || has.content_rev < d.content_rev);
+
+/** The text of a PDF is new, so the plan needs the whole library to know which ones have room. */
+export function needsAll(documents: PlanRow[], kept: Kept[]): boolean {
+  const have = new Map(kept.map((k) => [k.id, k]));
+  return documents.some((d) => pdfText(d) > 0 && d.deleted_at === null && isStale(d, have.get(d.id)));
+}
+
+export interface ContentPlan {
+  /** Missing or old, the newest documents first. */
+  fetch: string[];
+  /** Those of `fetch` that come without their text, because there is no room for it. */
+  without: string[];
+  /** Their text is here and has to go, but not what is known of their files. */
+  shorten: string[];
+  remove: string[];
+}
+
+/** Which content is missing or old, and which has to go. The content of a PDF says also what file there is. That can be open before
+ * or without its text being read. `whole`: `documents` are the whole library. Without that, nothing is said about the room for the
+ * texts of PDFs. It goes to those in the lists first, then to the archive, and to the newest first. */
+export function planContent(documents: PlanRow[], kept: Kept[], keep: Keep, whole = true, room = PDF_TEXTS): ContentPlan {
   const have = new Map(kept.map((k) => [k.id, k]));
   const wanted = documents.filter((d) => {
     if (d.deleted_at !== null) return false;
@@ -168,11 +193,21 @@ export function planContent(documents: PlanRow[], kept: Kept[], keep: Keep): { f
     return d.location !== 'feed' && (keep === 'library' || (keep === 'lists' && d.location !== 'archive'));
   });
   const ids = new Set(wanted.map((d) => d.id));
+  wanted.sort((a, b) => Date.parse(b.saved_at) - Date.parse(a.saved_at));
+  const outside = new Set<string>();
+  if (whole) {
+    const later = (d: PlanRow) => Number((d.location === 'archive' || d.location === 'feed') && !have.get(d.id)?.opened);
+    for (const d of wanted.filter((d) => pdfText(d) > 0).sort((a, b) => later(a) - later(b))) {
+      if (pdfText(d) <= room) room -= pdfText(d);
+      else outside.add(d.id);
+    }
+  }
+  const fetch = wanted.filter((d) => isStale(d, have.get(d.id)) || (whole && have.get(d.id)?.left && !outside.has(d.id))).map((d) => d.id);
+  const coming = new Set(fetch);
   return {
-    fetch: wanted
-      .filter((d) => (d.status === 'ready' || (d.category === 'pdf' && d.status === 'failed')) && (!have.get(d.id)?.files || have.get(d.id)!.content_rev < d.content_rev))
-      .sort((a, b) => Date.parse(b.saved_at) - Date.parse(a.saved_at))
-      .map((d) => d.id),
+    fetch,
+    without: fetch.filter((id) => outside.has(id)),
+    shorten: [...outside].filter((id) => !coming.has(id) && !have.get(id)?.left),
     remove: kept.filter((k) => !ids.has(k.id)).map((k) => k.id),
   };
 }
@@ -259,8 +294,8 @@ export function mergeHighlights(shown: Highlight[], answer: Highlight[], touched
 export function mergeDocument(shown: Doc, answer: Doc): Doc {
   if (answer.rev >= shown.rev) return answer;
   if (answer.content_rev <= shown.content_rev && shown.content_html !== undefined) return shown;
-  const { content_html, images, content_rev, status, full_text } = answer;
-  return { ...shown, content_html, images, content_rev, status, full_text };
+  const { content_html, images, content_rev, status, full_text, pdf_text } = answer;
+  return { ...shown, content_html, images, content_rev, status, full_text, pdf_text };
 }
 
 /**

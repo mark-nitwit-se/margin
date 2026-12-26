@@ -5,7 +5,7 @@ import { NOT_YET, Order, type Flush } from './order';
 import { cleanTags, inScope, metadataProblem, scopeOfBulk, scopeOfList, tagChange, waiting, type Change, type NewHighlight, type QueueRequest, type Scope } from './queue';
 import { ApiError, isAnswer, OfflineError, Requests } from './requests';
 import type {
-  AccountLink, ApiToken, Counts, Device, Digest, Doc, ExportCounts, ExportKind, Feed, FullText, Highlight, ImportRecord, ImportSummary, Invite, ListParams, Location, Metadata, NewLink, Person, Role, SavedView, ServerStatus, Settings, SignedIn, SyncAnswer, SyncContent, Tag, User,
+  AccountLink, ApiToken, Counts, Device, Digest, Doc, ExportCounts, ExportKind, Feed, FullText, Highlight, ImportRecord, ImportSummary, Invite, ListParams, Location, Metadata, NewLink, PdfText, Person, Role, SavedView, ServerStatus, Settings, SignedIn, SyncAnswer, SyncContent, Tag, User,
 } from './types';
 
 export type { ListParams };
@@ -107,9 +107,9 @@ async function bulk(select: BulkSelect, action: BulkAction) {
 }
 
 /** What the server answers to a new highlight. */
-export function madeOf(docId: string, id: string, { text, note, color, tags, start_offset, end_offset, page }: NewHighlight): Highlight {
+export function madeOf(docId: string, id: string, { text, note, color, tags, start_offset, end_offset, page, text_page }: NewHighlight): Highlight {
   const at = new Date().toISOString();
-  return { id, doc_id: docId, text, note: note ?? null, color: color ?? 'yellow', tags: cleanTags(tags ?? []), start_offset, end_offset, page: page ?? null, created_at: at, updated_at: at };
+  return { id, doc_id: docId, text, note: note ?? null, color: color ?? 'yellow', tags: cleanTags(tags ?? []), start_offset, end_offset, page: page ?? null, text_page: text_page ?? null, created_at: at, updated_at: at };
 }
 
 /** Ends when the user waits for nothing of the server, or after some seconds. What comes in the background waits for this. */
@@ -253,6 +253,11 @@ export const api = {
     if (waiting(copy.queue).some((e) => inScope(e, mine)) && (await order.flush(mine, { patience: 4000, retry: false })) !== 'sent') throw new Error(NOT_YET);
     return requests.send<{ full_text: FullText | null }>('POST', `/api/documents/${id}/full-text` + qs({ retry: retry || undefined }));
   },
+  /** The user waits for the text of this PDF, so its job goes first. `job` says if there is something to wait for. Asking again does no harm. */
+  pdfText: async (id: string) => {
+    if (connection.offline) throw new OfflineError();
+    return requests.send<{ pdf_text: PdfText | null; job: 'waits' | 'no_file' | 'nothing' }>('POST', `/api/documents/${id}/pdf-text`);
+  },
   emptyTrash: () => after({ kinds: ['trash'] }, () => change<unknown>('POST', '/api/trash/empty')),
   bulk: (select: BulkSelect, action: BulkAction) => bulk(select, action),
   /** How many documents a list has. It only asks, although it is a POST, so what waits goes first if it can, and else it counts without that. */
@@ -367,7 +372,7 @@ export const api = {
   fetchFile: (doc: string, name: string, signal: AbortSignal) =>
     name === PDF ? requests.blob(`/api/documents/${doc}/file`, 'application/pdf', signal) : requests.blob(`/api/documents/${doc}/images/${name}`, 'image/', signal),
   /** The content of up to 100 documents. Ask again for the `rest`. It does not count as opening them. */
-  syncContent: (ids: string[]) => requests.whileOnline(req<SyncContent>('POST', '/api/sync/content', { ids })),
+  syncContent: (ids: string[], without_text: string[] = []) => requests.whileOnline(req<SyncContent>('POST', '/api/sync/content', { ids, without_text })),
   /** `local`: the settings come from the copy, so they can be old. */
   async settings() {
     let local = false;

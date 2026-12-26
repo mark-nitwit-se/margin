@@ -61,9 +61,29 @@ export function paint(root: HTMLElement, highlights: Highlight[]) {
   }
 }
 
-/** Document order: by page (articles have none), then by position in the text. */
-export function byPosition(a: Highlight, b: Highlight) {
-  return (a.page ?? 0) - (b.page ?? 0) || a.start_offset - b.start_offset;
+type Position = Pick<Highlight, 'page' | 'text_page' | 'start_offset'>;
+
+/** The page of a highlight in either view of a PDF, if it is known. */
+export const pageOf = (h: Pick<Highlight, 'page' | 'text_page'>) => h.page ?? h.text_page ?? null;
+
+/**
+ * Document order: by page (articles have none), then by position in the text. The offsets of a page and of the text of a PDF cannot be
+ * compared, so on each page those of the page come first. The server has the same order: `HL_ORDER` in `api.rs`.
+ */
+export function byPosition(a: Position, b: Position) {
+  return (pageOf(a) ?? 0) - (pageOf(b) ?? 0) || Number(a.page == null) - Number(b.page == null) || a.start_offset - b.start_offset;
+}
+
+/** The page of the PDF that has this offset of its text. The marks of the pages have no text of their own. */
+export function pageOfOffset(root: HTMLElement, offset: number): number | null {
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+  let page: number | null = null;
+  for (let at = 0; at <= offset && walker.nextNode(); ) {
+    const node = walker.currentNode;
+    if (node.nodeType === Node.TEXT_NODE) at += (node as Text).data.length;
+    else if ((node as HTMLElement).dataset.page) page = Number((node as HTMLElement).dataset.page);
+  }
+  return page;
 }
 
 /**
@@ -86,7 +106,7 @@ export function notebookMarkdown(title: string, url: string | null, note: string
   if (note) out += `${note}\n\n`;
   for (const h of highlights) {
     // The mark goes before every line, or the quote ends at the first line break.
-    const lines = `${h.text}${h.page ? ` (p. ${h.page})` : ''}`.replace(/\r\n?/g, '\n').split('\n');
+    const lines = `${h.text}${pageOf(h) ? ` (p. ${pageOf(h)})` : ''}`.replace(/\r\n?/g, '\n').split('\n');
     out += `${lines.map((line) => (line ? `> ${line}` : '>')).join('\n')}\n\n`;
     if (h.note) out += `${h.note}\n\n`;
     const tags = [...new Set(h.tags.map(markdownTag))].filter((t) => t !== null);

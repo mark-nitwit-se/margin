@@ -568,7 +568,7 @@ export class LocalStore implements Store {
     let after: IDBKeyRange | undefined;
     for (;;) {
       const part: Doc[] = await request(this.db.transaction('documents').objectStore('documents').getAll(after, PLAN_PART));
-      for (const { id, deleted_at, category, location, status, content_rev, saved_at } of part) documents.push({ id, deleted_at, category, location, status, content_rev, saved_at });
+      for (const { id, deleted_at, category, location, status, content_rev, saved_at, text_size } of part) documents.push({ id, deleted_at, category, location, status, content_rev, saved_at, text_size });
       if (part.length < PLAN_PART) return { documents, kept };
       after = IDBKeyRange.lowerBound(part[part.length - 1].id, true);
       await new Promise((go) => setTimeout(go));
@@ -604,26 +604,33 @@ export class LocalStore implements Store {
 
   /**
    * Stores texts, and which files their documents have. A text that the user opened before stays one that is always kept. Gives
-   * true if a document has other files than before, so that they need a new plan.
+   * true if a document has other files than before, so that they need a new plan. `known`: the server did not say which file a PDF has,
+   * so it stays the one that is known here. If there is none, the next plan of the texts asks. `left`: the server has a text, but there
+   * is no room for it here.
    */
-  putContent(contents: { content: LocalContent; file?: { size: number | null; hash: string | null } | null }[], opened: boolean): Promise<boolean> {
-    return this.withRoom(() => this.putContentOnce(contents.map(({ content, file }) => ({ content, files: filesOf(content.images, file) })), opened));
+  putContent(contents: { content: LocalContent; file?: { size: number | null; hash: string | null } | null | 'known'; left?: boolean }[], opened: boolean): Promise<boolean> {
+    return this.withRoom(() => this.putContentOnce(contents.map(({ content, file, left }) => ({ content, left, files: file === 'known' ? null : filesOf(content.images, file) })), opened));
   }
 
-  private async putContentOnce(contents: { content: LocalContent; files: DocumentFile[] }[], opened: boolean) {
+  private async putContentOnce(contents: { content: LocalContent; files: DocumentFile[] | null; left?: boolean }[], opened: boolean) {
     const tx = this.db.transaction(['content', 'kept'], 'readwrite');
     const kept = tx.objectStore('kept');
     let changed = false;
-    for (const { content: c, files } of contents) {
+    for (const { content: c, files: told, left } of contents) {
       const reading = kept.get(c.id);
       reading.onsuccess = () => {
         const old: Kept | undefined = reading.result;
+        // A new text can come with a new file.
+        const files = told ?? (old?.content_rev === c.content_rev ? old.files : undefined);
+        // The user opened the document while this was on its way, and the text is here.
+        const has = left && old?.content_rev === c.content_rev && old.size > 0;
         // An answer that was slow can be older than what is here.
-        if (!old || old.content_rev <= c.content_rev) tx.objectStore('content').put(c);
-        const now = old && old.content_rev > c.content_rev ? old : { content_rev: c.content_rev, size: c.content_html.length, files };
+        if (!has && (!old || old.content_rev <= c.content_rev)) tx.objectStore('content').put(c);
+        const now: Pick<Kept, 'content_rev' | 'size' | 'files' | 'left'> =
+          old && old.content_rev > c.content_rev ? old : { content_rev: c.content_rev, size: has ? old.size : c.content_html.length, files, ...(left && !has && { left }) };
         const names = (of?: DocumentFile[]) => of?.map((f) => `${f.name} ${f.hash}`).join();
         changed ||= names(now.files) !== names(old?.files ?? []);
-        kept.put({ id: c.id, content_rev: now.content_rev, size: now.size, files: now.files, opened: opened || !!old?.opened } satisfies Kept);
+        kept.put({ id: c.id, content_rev: now.content_rev, size: now.size, files: now.files, opened: opened || !!old?.opened, ...(now.left && { left: true }) } satisfies Kept);
       };
     }
     await finished(tx);
@@ -633,6 +640,19 @@ export class LocalStore implements Store {
   async dropContent(ids: string[]) {
     const tx = this.db.transaction(['content', 'kept'], 'readwrite');
     for (const id of ids) for (const name of ['content', 'kept']) tx.objectStore(name).delete(id);
+    await finished(tx);
+  }
+
+  /** There is no room for the texts of these PDFs any more. */
+  async shorten(ids: string[]) {
+    const tx = this.db.transaction(['content', 'kept'], 'readwrite');
+    for (const id of ids) {
+      for (const name of ['content', 'kept'] as const) {
+        const store = tx.objectStore(name);
+        const reading = store.get(id);
+        reading.onsuccess = () => reading.result && store.put(name === 'content' ? { ...reading.result, content_html: '' } : ({ ...reading.result, size: 0, left: true } satisfies Kept));
+      }
+    }
     await finished(tx);
   }
 

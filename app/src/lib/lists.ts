@@ -1,3 +1,4 @@
+import { byPosition } from './highlight.ts';
 import { compileFilter, lower } from './filter.ts';
 import type { Counts, Doc, Feed, Highlight, ListParams, SavedView, SyncPage, Tag } from './types';
 
@@ -197,7 +198,7 @@ export function allHighlights(library: Library, tag?: string): Highlight[] {
 /** The highlights of one document in the order of the text. */
 export function inTextOrder(highlights: Highlight[]): Highlight[] {
   return [...highlights].sort(
-    (a, b) => (a.page ?? 0) - (b.page ?? 0) || a.start_offset - b.start_offset || time(a.created_at)! - time(b.created_at)! || byCodePoint(a.id, b.id),
+    (a, b) => byPosition(a, b) || time(a.created_at)! - time(b.created_at)! || byCodePoint(a.id, b.id),
   );
 }
 

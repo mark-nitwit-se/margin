@@ -143,7 +143,7 @@ Settings are environment variables:
 | `MARGIN_ALLOW_PRIVATE_FETCH` | `false` | Let users save pages and feeds from private network addresses |
 | `MARGIN_WEB_DIR` | `app/dist` | If this folder has a built UI, the server also serves it as a web app |
 | `MARGIN_SEARCH_CONFIG` | `simple` | PostgreSQL text search configuration. A language such as `english` also finds other forms of a word. |
-| `MARGIN_PDF_TIMEOUT_SECS` | `60` | Time limit to read the text of one uploaded PDF. After it, the reader stops and the PDF stays readable without search text. |
+| `MARGIN_PDF_TIMEOUT_SECS` | `60` | Time limit to read the text of one uploaded PDF. After it, the reader stops and the PDF stays readable, but without search text and without a text view. |
 
 ### Checks on GitHub
 
@@ -248,8 +248,9 @@ The web app can start without a connection only if the address of your server st
 - Feed with seen and unseen states, and folders for feeds
 - Home with a Daily Digest (a few feed items and documents from Later, new each day), Continue reading, Recently added, New in Feed, Quick reads, Long reads and your own views. You choose the sections and their order.
 - Reading view with typography controls and reading progress, and a jump to the furthest place that you read, which a search or a look at the end does not move
-- Listen to an article with the voices of your device. The spoken sentence is marked, and the text follows. It uses only voices that the browser says are on the device, and they work offline. You can allow online voices too.
-- Three layouts for articles: scroll, pages, and two columns side by side. Print an article with its highlights and notes, or without them.
+- Read a PDF as pages or as text, with your font, size and layout. A scan has no text view.
+- Listen to an article, or to the text of a PDF, with the voices of your device. The spoken sentence is marked, and the text follows. It uses only voices that the browser says are on the device, and they work offline. You can allow online voices too.
+- Three layouts for articles and for the text of a PDF: scroll, pages, and two columns side by side. Print an article with its highlights and notes, or without them.
 - Highlights by selection or by keyboard, notes, colours, a Notebook with Markdown export
 - Document tags, document notes, favourites, full text search, Trash, undo
 - Filtered views: saved queries such as `tag:favorite AND words__lt:1500`, pinned to the sidebar or to Home. The app has a query reference on the Views screen.

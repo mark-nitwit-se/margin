@@ -696,8 +696,9 @@ async fn every_column_is_decided() {
         [
             // Where the file of a PDF is. The client asks the server for the file by the id of the document.
             "documents.file_path",
-            // Only the server uses these two.
+            // Only the server uses these three.
             "documents.import_id",
+            "documents.pdf_text_version",
             "documents.url_key",
             // Every feed is polled every 15 minutes.
             "feeds.last_fetched_at",
@@ -1171,6 +1172,9 @@ async fn when_the_content_is_new() {
         ("UPDATE documents SET full_text = 'pending' WHERE id = 'd1'", only_rev()),
         ("UPDATE documents SET full_text = 'done' WHERE id = 'd1'", both()),
         ("UPDATE documents SET full_text = 'failed' WHERE id = 'd1'", both()),
+        ("UPDATE documents SET pdf_text = 'none' WHERE id = 'd1'", both()),
+        ("UPDATE documents SET pdf_text = 'none' WHERE id = 'd1'", changes(&[], &[], &[])),
+        ("UPDATE documents SET content_html = '<p>text</p>', pdf_text = 'done' WHERE id = 'd1'", both()),
         ("UPDATE documents SET word_count = 7, excerpt = 'x', updated_at = now() WHERE id = 'd1'", only_rev()),
         ("INSERT INTO blobs (hash, size, media_type, created_at) VALUES ('h', 1, 'application/pdf', now())", changes(&[], &[], &[])),
         ("UPDATE documents SET file_hash = 'h', file_size = 1 WHERE id = 'd1'", both()),
@@ -1196,6 +1200,7 @@ async fn rows_that_hang_on_a_document() {
         ("DELETE FROM doc_tags", both()),
         ("INSERT INTO highlights (id, doc_id, text, start_offset, end_offset, created_at, updated_at) VALUES ('h', 'd1', 'x', 0, 1, now(), now())", changes(&["d1"], &[], &["highlights:h"])),
         ("UPDATE highlights SET color = 'blue'", changes(&[], &[], &["highlights:h"])),
+        ("UPDATE highlights SET text_page = 3", changes(&[], &[], &["highlights:h"])),
         ("DELETE FROM highlights", changes(&["d1"], &[], &["-highlights:h"])),
     ] {
         t.after_sql(sql, expected).await;
@@ -1406,7 +1411,7 @@ async fn the_content_of_many_documents() {
     let answer = ask(json!(["d3", "x1", "nothing", "d1", "d1", "a\u{0}"])).await;
     assert_eq!((ids(&answer), &answer["rest"]), (vec!["d3".to_string(), "d1".into()], &json!([])));
     let open = t.call("GET", "/api/documents/d3", json!(null)).await;
-    for key in ["content_html", "content_rev", "images", "full_text"] {
+    for key in ["content_html", "content_rev", "images", "full_text", "pdf_text"] {
         assert_eq!(answer["documents"][0].get(key), open.get(key), "{key}");
     }
     assert_eq!(answer["documents"][0]["file"], json!(null));

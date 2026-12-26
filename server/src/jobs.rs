@@ -16,10 +16,10 @@
 //! (`state.jobs.notify_one()`) after the commit, not before: it cannot see the job until then.
 
 use crate::auth::UserId;
-use crate::{blobs, content, db, feeds, full_text, images, import, net, parser, pdf, AppState};
+use crate::{blobs, content, db, feeds, full_text, images, import, net, parser, pdf, reflow, AppState};
 use chrono::{DateTime, Duration, Utc};
 use serde_json::{json, Value};
-use sqlx::{AssertSqlSafe, PgConnection};
+use sqlx::{AssertSqlSafe, Connection, PgConnection};
 use std::sync::atomic::{AtomicI64, Ordering::Relaxed};
 use std::sync::Arc;
 use std::time::Duration as StdDuration;
@@ -29,6 +29,8 @@ pub const FETCH_ARTICLE: &str = "fetch_article";
 /// `supplied_html` until the job ends.
 pub const READ_HTML: &str = "read_html";
 pub const EXTRACT_PDF: &str = "extract_pdf";
+/// Only makes the text view of a PDF that is ready already, from before there was one. It changes nothing else.
+pub const REFLOW_PDF: &str = "reflow_pdf";
 /// Fetches one feed and stores its newest entries. Used for subscriptions that come from an import.
 pub const REFRESH_FEED: &str = "refresh_feed";
 /// Reads one document from the content ZIP of its import, and does not touch the network.
@@ -49,11 +51,13 @@ pub const PRIORITY_FEED: i64 = 5;
 pub const PRIORITY_LOW: i64 = 10;
 /// The images of an import: first all its pages, which can be read without them.
 pub const PRIORITY_IMAGES_LOW: i64 = 12;
+/// What an update of the server adds to old documents: after everything that a user asked for.
+pub const PRIORITY_OLD: i64 = 20;
 
 /// How many times a job runs before a failure that can pass becomes final.
 pub const MAX_ATTEMPTS: i64 = 3;
 
-/// The most text that is stored for one PDF.
+/// The most text that is stored for one PDF, for the search, and the most HTML for its text view.
 pub const MAX_PDF_TEXT: usize = 5 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
@@ -356,11 +360,41 @@ pub async fn fail(conn: &mut PgConnection, id: i64, error: &str, retryable: bool
     }
 }
 
-/// Jobs that were running when the server stopped go back to the queue. Call this before the worker starts.
+/// Jobs that were running when the server stopped go back to the queue. A server that stops as it should puts its job back itself, so
+/// each of these counts as a hard stop (`stops`). Call this before the worker starts, and `give_up_on_pdfs` before this.
 /// This assumes that no other server uses the database: it would take the running jobs of that server too.
 pub async fn reset_running(conn: &mut PgConnection) -> sqlx::Result<u64> {
-    let done = sqlx::query("UPDATE jobs SET status = 'queued', started_at = NULL WHERE status = 'running'").execute(conn).await?;
+    let done = sqlx::query("UPDATE jobs SET status = 'queued', started_at = NULL, stops = stops + 1 WHERE status = 'running'").execute(conn).await?;
     Ok(done.rows_affected())
+}
+
+/// So many hard stops of the server during one job are no chance.
+const MOST_STOPS: i64 = 3;
+
+/// A PDF that was being read each time that the server stopped without warning, `MOST_STOPS` times, is likely the reason, such as one
+/// that takes all the memory. Without this it would end the server at each start. The PDF stays readable. Call this before
+/// `reset_running`, when nothing else runs yet. The jobs of other kinds always run again.
+pub async fn give_up_on_pdfs(conn: &mut PgConnection, now: DateTime<Utc>) -> sqlx::Result<u64> {
+    let mut tx = conn.begin().await?;
+    let stuck: Vec<(i64, String, UserId)> =
+        sqlx::query_as("SELECT id, doc_id, user_id FROM jobs WHERE status = 'running' AND kind IN ($1, $2) AND stops + 1 >= $3 AND doc_id IS NOT NULL ORDER BY user_id, id")
+            .bind(EXTRACT_PDF)
+            .bind(REFLOW_PDF)
+            .bind(MOST_STOPS)
+            .fetch_all(&mut *tx)
+            .await?;
+    for (job, doc, user) in &stuck {
+        fail(&mut tx, *job, "Margin stopped each time it read this PDF.", false, now).await?;
+        sqlx::query("UPDATE documents SET status = 'ready', error = NULL, updated_at = $1 WHERE id = $2 AND user_id = $3 AND status = 'processing'")
+            .bind(db::now())
+            .bind(doc)
+            .bind(user)
+            .execute(&mut *tx)
+            .await?;
+        store_reflow(&mut tx, user, doc, None, "failed").await?;
+    }
+    tx.commit().await?;
+    Ok(stuck.len() as u64)
 }
 
 /// Removes finished jobs older than `days`.
@@ -600,6 +634,10 @@ async fn give_up(conn: &mut PgConnection, job: &Job, msg: &str, now: DateTime<Ut
     if let Some(feed_id) = &job.feed_id {
         sqlx::query("UPDATE feeds SET last_error = coalesce(last_error, $1) WHERE id = $2 AND user_id = $3").bind(msg).bind(feed_id).bind(&job.user_id).execute(&mut *conn).await?;
     }
+    if let Some(doc_id) = job.doc_id.as_ref().filter(|_| job.kind == REFLOW_PDF) {
+        // Nobody could read the file, so this says nothing about the PDF.
+        return not_tried(conn, &job.user_id, doc_id).await;
+    }
     // An article is good without its images.
     if let Some(doc_id) = job.doc_id.as_ref().filter(|_| job.kind != FETCH_IMAGES) {
         sqlx::query("UPDATE documents SET status = 'failed', error = $1, updated_at = $2 WHERE id = $3").bind(msg).bind(db::now()).bind(doc_id).execute(conn).await?;
@@ -612,6 +650,7 @@ async fn run_job(state: &AppState, config: &Config, job: &Job) -> Outcome {
         FETCH_ARTICLE => fetch_article(state, job).await,
         READ_HTML => read_html(state, job).await,
         EXTRACT_PDF => extract_pdf(state, config, job).await,
+        REFLOW_PDF => reflow_pdf(state, config, job).await,
         REFRESH_FEED => refresh_feed(state, job).await,
         IMPORT_CONTENT => import_content(state, job).await,
         FETCH_IMAGES => match images::store_images(state, job).await {
@@ -939,7 +978,8 @@ async fn fetch_instead(state: &AppState, job: &Job, user: &UserId, why: &str) ->
     }
 }
 
-/// What the `extract-pdf` subcommand prints.
+/// What the `extract-pdf` subcommand prints first, on one line. The text view comes after it, as `PdfView` on a line of its own, so
+/// that a PDF with a difficult layout does not lose its search text.
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct PdfOutput {
     pub title: Option<String>,
@@ -949,7 +989,26 @@ pub struct PdfOutput {
     /// The pages that could not be read, or only in part.
     #[serde(default)]
     pub failed_pages: usize,
+    #[serde(skip)]
+    pub view: PdfView,
 }
+
+/// The text view of a PDF, and its state (`pdf_text` of the document).
+#[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PdfView {
+    pub html: Option<String>,
+    pub state: String,
+}
+
+impl Default for PdfView {
+    /// The reader did not come so far.
+    fn default() -> Self {
+        PdfView { html: None, state: "failed".into() }
+    }
+}
+
+/// How long the layout of a PDF may take. The reader has `Config::pdf_timeout` for everything.
+const LAYOUT_TIME: StdDuration = StdDuration::from_secs(20);
 
 impl PdfOutput {
     /// The note for the job when some pages could not be read.
@@ -958,7 +1017,7 @@ impl PdfOutput {
     }
 }
 
-/// The `extract-pdf <path>` subcommand: reads the text of a PDF and prints it as JSON.
+/// The `extract-pdf <path>` subcommand: reads the text of a PDF and prints it as JSON, in two lines.
 /// It runs in a child process, so that a parser that panics, loops or uses a lot of memory cannot harm the server.
 pub fn extract_pdf_cli(path: &str) -> i32 {
     let bytes = match std::fs::read(path) {
@@ -970,14 +1029,36 @@ pub fn extract_pdf_cli(path: &str) -> i32 {
     };
     match pdf::extract(&bytes) {
         Ok(t) => {
-            let out = PdfOutput { title: t.title, text: cap_text(t.text, MAX_PDF_TEXT), pages: t.pages, failed_pages: t.failed_pages };
-            println!("{}", serde_json::to_string(&out).unwrap());
+            let found = PdfOutput { title: t.title, text: cap_text(t.text, MAX_PDF_TEXT), pages: t.pages, failed_pages: t.failed_pages, view: PdfView::default() };
+            print_line(&found);
+            let whole = t.failed_pages == 0;
+            print_line(&layout(LAYOUT_TIME, whole, move || reflow::reflow(t.pieces, &t.heights, t.cut, MAX_PDF_TEXT)));
             0
         }
         Err(e) => {
             eprintln!("could not read the text: {e:#}");
             1
         }
+    }
+}
+
+fn print_line(value: &impl serde::Serialize) {
+    use std::io::Write;
+    let mut out = std::io::stdout().lock();
+    // The server is gone if this fails.
+    let _ = writeln!(out, "{}", serde_json::to_string(value).unwrap()).and_then(|()| out.flush());
+}
+
+/// Runs `make` for at most `time`. After that its thread runs until the process ends. `whole`: all pages were read, so a PDF without
+/// text has none.
+fn layout(time: StdDuration, whole: bool, make: impl FnOnce() -> Option<reflow::Reflowed> + Send + 'static) -> PdfView {
+    let (send, made) = std::sync::mpsc::channel();
+    let thread = std::thread::Builder::new().stack_size(16 * 1024 * 1024).spawn(move || send.send(make()));
+    // An error is a panic, or the end of the time.
+    match thread.ok().and_then(|_| made.recv_timeout(time).ok()) {
+        Some(Some(r)) => PdfView { html: Some(r.html), state: if r.truncated { "truncated" } else { "done" }.into() },
+        Some(None) if whole => PdfView { html: None, state: "none".into() },
+        _ => PdfView::default(),
     }
 }
 
@@ -993,12 +1074,17 @@ pub fn cap_text(mut text: String, max: usize) -> String {
     text
 }
 
-async fn extract_pdf(state: &AppState, config: &Config, job: &Job) -> Outcome {
-    let title = match live_doc(state, job.doc()).await {
-        Ok(Some((_, title))) => title,
-        Ok(None) => return Outcome::Done(Some("the document was deleted".into())),
-        Err(e) => return Outcome::Retry(format!("Margin could not read its database ({e}).")),
-    };
+/// Why there is no answer of the PDF reader.
+enum NoOutput {
+    /// The job ends with this.
+    End(Outcome),
+    /// The reader could not read the file. The note is for the job.
+    Unreadable(String),
+}
+
+/// Reads the file of a document in a child process.
+async fn read_pdf(state: &AppState, config: &Config, job: &Job) -> Result<PdfOutput, NoOutput> {
+    let retry = |msg: String| Err(NoOutput::End(Outcome::Retry(msg)));
     let mut found = None;
     // Twice, because an old file can move to the store in between.
     for _ in 0..2 {
@@ -1008,16 +1094,16 @@ async fn extract_pdf(state: &AppState, config: &Config, job: &Job) -> Outcome {
                 break;
             }
             Ok(Some(_)) => {}
-            Ok(None) => return Outcome::Fail("This document has no file.".into()),
-            Err(e) => return Outcome::Retry(format!("Margin could not read its database ({e}).")),
+            Ok(None) => return Err(NoOutput::End(Outcome::Fail("This document has no file.".into()))),
+            Err(e) => return retry(format!("Margin could not read its database ({e}).")),
         }
     }
-    let Some(path) = found else { return Outcome::Fail("The file of this document is missing.".into()) };
+    let Some(path) = found else { return Err(NoOutput::End(Outcome::Fail("The file of this document is missing.".into()))) };
     let doc = job.doc();
 
     let exe = match std::env::current_exe() {
         Ok(e) => e,
-        Err(e) => return Outcome::Retry(format!("Margin could not start the PDF reader ({e}).")),
+        Err(e) => return retry(format!("Margin could not start the PDF reader ({e}).")),
     };
     let child = tokio::process::Command::new(exe)
         .arg("extract-pdf")
@@ -1029,51 +1115,333 @@ async fn extract_pdf(state: &AppState, config: &Config, job: &Job) -> Outcome {
         .spawn();
     let child = match child {
         Ok(c) => c,
-        Err(e) => return Outcome::Retry(format!("Margin could not start the PDF reader ({e}).")),
+        Err(e) => return retry(format!("Margin could not start the PDF reader ({e}).")),
     };
-    // When the time is up, the future is dropped with the child, and `kill_on_drop` stops it.
-    let out = match tokio::time::timeout(config.pdf_timeout, child.wait_with_output()).await {
-        Ok(Ok(out)) => out,
-        Ok(Err(e)) => return Outcome::Retry(format!("The PDF reader failed ({e}).")),
-        Err(_) => {
-            tracing::warn!("the PDF reader took more than {}s on document {doc} and was stopped; the document has no search text", config.pdf_timeout.as_secs());
-            return pdf_without_text(state, job, "timed out").await;
-        }
+    let out = match read_output(child, config.pdf_timeout).await {
+        Ok(out) => out,
+        Err(e) => return retry(format!("The PDF reader failed ({e}).")),
     };
-    if !out.status.success() {
+    let parsed = tokio::task::spawn_blocking(move || {
+        let parsed = parse_output(&out.stdout);
+        (out, parsed)
+    });
+    let (out, parsed) = match parsed.await {
+        Ok(p) => p,
+        Err(e) => return retry(format!("The PDF reader failed ({e}).")),
+    };
+    let why = match out.status {
+        None => format!("took more than {}s and was stopped", config.pdf_timeout.as_secs()),
+        Some(status) if !status.success() => format!("failed ({status}): {}", String::from_utf8_lossy(&out.stderr).trim().lines().last().unwrap_or("")),
+        Some(_) => "gave output that is not valid".into(),
+    };
+    let Some(parsed) = parsed else {
         // An old file that moved to the store before the reader opened it. The next attempt finds it there.
         if !path.exists() {
-            return Outcome::Retry("The file of this document is missing.".into());
+            return retry("The file of this document is missing.".into());
         }
-        let err = String::from_utf8_lossy(&out.stderr);
-        tracing::warn!("the PDF reader could not read document {doc} ({}): {}", out.status, err.trim().lines().last().unwrap_or(""));
-        return pdf_without_text(state, job, &format!("no text ({})", out.status)).await;
-    }
-    let parsed: PdfOutput = match serde_json::from_slice(&out.stdout) {
-        Ok(p) => p,
-        Err(e) => {
-            tracing::warn!("the PDF reader gave output that is not valid for document {doc}: {e}");
-            return pdf_without_text(state, job, "output not valid").await;
-        }
+        tracing::warn!("the PDF reader could not read document {doc}: it {why}");
+        return Err(NoOutput::Unreadable(match out.status {
+            None => "timed out".into(),
+            Some(status) if !status.success() => format!("no text ({status})"),
+            Some(_) => "output not valid".into(),
+        }));
     };
-    let note = parsed.note();
-    if let Some(note) = &note {
+    if !out.status.is_some_and(|s| s.success()) {
+        tracing::warn!("the PDF reader made no text view of document {doc}, only its search text: it {why}");
+    }
+    if let Some(note) = parsed.note() {
         tracing::warn!("the PDF reader could not read all of document {doc}: {note}");
     }
-    let text = pdf::PdfText {
-        title: parsed.title.map(db::clean).filter(|t| !t.is_empty()),
-        text: cap_text(db::clean(parsed.text), MAX_PDF_TEXT),
-        pages: parsed.pages,
-        failed_pages: parsed.failed_pages,
+    Ok(parsed)
+}
+
+/// What a child process printed, also if it was stopped.
+struct Output {
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+    /// Nothing if the time was up.
+    status: Option<std::process::ExitStatus>,
+}
+
+/// Reads all that a child prints. When the time is up it is stopped, and what it printed until then counts.
+async fn read_output(mut child: tokio::process::Child, time: StdDuration) -> std::io::Result<Output> {
+    use tokio::io::AsyncReadExt;
+    async fn all(pipe: Option<impl tokio::io::AsyncRead + Unpin>, to: &mut Vec<u8>) -> std::io::Result<()> {
+        let Some(mut pipe) = pipe else { return Ok(()) };
+        while pipe.read_buf(to).await? > 0 {}
+        Ok(())
+    }
+    let (mut stdout, mut stderr) = (vec![], vec![]);
+    let (out, err) = (child.stdout.take(), child.stderr.take());
+    let ended = tokio::time::timeout(time, async {
+        tokio::try_join!(all(out, &mut stdout), all(err, &mut stderr))?;
+        child.wait().await
+    })
+    .await;
+    let status = match ended {
+        Ok(status) => Some(status?),
+        Err(_) => {
+            child.kill().await?;
+            None
+        }
     };
-    match store_pdf_text(state, job, &title, text, note).await {
+    Ok(Output { stdout, stderr, status })
+}
+
+/// The two lines of `extract_pdf_cli`. Only the first one has to be there. A line without its end is not complete.
+fn parse_output(stdout: &[u8]) -> Option<PdfOutput> {
+    let mut lines = stdout.split_inclusive(|b| *b == b'\n').filter_map(|line| line.strip_suffix(b"\n"));
+    let mut parsed: PdfOutput = serde_json::from_slice(lines.next()?).ok()?;
+    parsed.view = lines.next().and_then(|line| serde_json::from_slice(line).ok()).unwrap_or_default();
+    parsed.view.html = parsed.view.html.map(|html| db::clean(parser::sanitize_pdf_text(&html)));
+    Some(parsed)
+}
+
+async fn extract_pdf(state: &AppState, config: &Config, job: &Job) -> Outcome {
+    let title = match live_doc(state, job.doc()).await {
+        Ok(Some((_, title))) => title,
+        Ok(None) => return Outcome::Done(Some("the document was deleted".into())),
+        Err(e) => return Outcome::Retry(format!("Margin could not read its database ({e}).")),
+    };
+    let parsed = match read_pdf(state, config, job).await {
+        Ok(p) => p,
+        Err(NoOutput::End(outcome)) => return outcome,
+        Err(NoOutput::Unreadable(note)) => return pdf_without_text(state, job, &note).await,
+    };
+    let parsed = PdfOutput { title: parsed.title.map(db::clean).filter(|t| !t.is_empty()), text: cap_text(db::clean(parsed.text), MAX_PDF_TEXT), ..parsed };
+    match store_pdf_text(state, job, &title, parsed).await {
         Ok(note) => Outcome::Done(note),
         Err(e) => Outcome::Retry(format!("Margin could not store the text ({e}).")),
     }
 }
 
+/// Makes the text view of a PDF that is ready. Also in the Trash, so that it is there after a restore.
+async fn reflow_pdf(state: &AppState, config: &Config, job: &Job) -> Outcome {
+    let (view, note) = match read_pdf(state, config, job).await {
+        Ok(p) => {
+            let note = p.note();
+            (p.view, note)
+        }
+        Err(NoOutput::End(outcome)) => return outcome,
+        Err(NoOutput::Unreadable(note)) => (PdfView::default(), Some(note)),
+    };
+    let store = async {
+        let mut tx = change_with_result(state, job).await?;
+        if lock_title(&mut tx, job.doc()).await?.is_none() {
+            return Ok(());
+        }
+        store_reflow(&mut tx, &job.user_id, job.doc(), view.html.as_deref(), &view.state).await?;
+        complete(&mut tx, job.id, note.as_deref(), Utc::now()).await?;
+        tx.commit().await
+    };
+    match store.await {
+        Ok(()) => Outcome::Done(note),
+        Err(e) => Outcome::Retry(format!("Margin could not store the text ({e}).")),
+    }
+}
+
+/// Stores the text view of a PDF, if it has none, or if its text is of an older version of reflow.rs and no highlight is in it. The
+/// offsets of such a highlight are into the text, so then it stays as it is. The places of the user stay too: they are places in the
+/// pages. The document must be locked, as `create_highlight` does it, so that no highlight comes in between.
+/// A failure never takes a text away, but it counts as the attempt of this version.
+async fn store_reflow(conn: &mut PgConnection, user: &UserId, id: &str, html: Option<&str>, state: &str) -> sqlx::Result<()> {
+    let state = if matches!(state, "done" | "truncated" | "none") { state } else { "failed" };
+    let has_text = "pdf_text IN ('done', 'truncated')";
+    let keep = format!("{has_text} AND $2 NOT IN ('done', 'truncated')");
+    let sql = format!(
+        "UPDATE documents SET content_html = CASE WHEN {keep} THEN content_html ELSE $1 END, pdf_text = CASE WHEN {keep} THEN pdf_text ELSE $2 END, pdf_text_version = $5
+         WHERE id = $3 AND user_id = $4 AND category = 'pdf' AND (pdf_text IS NULL OR pdf_text = 'failed' OR {OLD_TEXT})"
+    );
+    sqlx::query(AssertSqlSafe(sql)).bind(html.unwrap_or("")).bind(state).bind(id).bind(user).bind(reflow::REFLOW_VERSION).execute(conn).await?;
+    Ok(())
+}
+
+/// There is no text view, but not because of the PDF: its file is missing, or the reader could not start. Without a version, this is
+/// no attempt of this version: the next start looks again, and `hurry_pdf_text` does when somebody asks. A text that is there stays.
+async fn not_tried(conn: &mut PgConnection, user: &UserId, id: &str) -> sqlx::Result<()> {
+    sqlx::query("UPDATE documents SET pdf_text = 'failed' WHERE id = $1 AND user_id = $2 AND category = 'pdf' AND pdf_text IS NULL").bind(id).bind(user).execute(conn).await?;
+    Ok(())
+}
+
+/// What a `reflow_pdf` job does with its result.
+#[cfg(test)]
+pub async fn store_view_for_test(state: &AppState, user: &str, id: &str, html: &str) {
+    let user = UserId::from(user);
+    let mut tx = db::change(state, &user).await.unwrap();
+    lock_title(&mut tx, id).await.unwrap();
+    store_reflow(&mut tx, &user, id, Some(html), "done").await.unwrap();
+    tx.commit().await.unwrap();
+}
+
+/// The text view of a PDF is of a version before $5, and can be made again.
+const OLD_TEXT: &str = "(coalesce(pdf_text_version, 0) < $5
+    AND (pdf_text NOT IN ('done', 'truncated') OR NOT EXISTS (SELECT 1 FROM highlights h WHERE h.doc_id = documents.id AND h.page IS NULL)))";
+
+/// What `enqueue_old_pdfs` did.
+#[derive(Debug, Default, PartialEq)]
+pub struct OldPdfs {
+    pub queued: usize,
+    /// Their file is not there.
+    pub no_file: usize,
+    /// These are many, and no file is there at all. More likely the data folder is not the right one.
+    pub no_folder: bool,
+}
+
+/// If at least so many PDFs should have a file and none has, it is not the PDFs.
+const MANY_FILES: usize = 5;
+
+/// A PDF that `enqueue_old_pdfs` looks at.
+#[derive(sqlx::FromRow)]
+struct OldPdf {
+    id: String,
+    user_id: UserId,
+    file_hash: Option<String>,
+    file_path: Option<String>,
+    /// It was looked at before, or an older version failed.
+    failed: bool,
+    /// It has a job already.
+    waits: bool,
+}
+
+/// The PDFs that have no text view, or one that this version of reflow.rs can make again, for all users.
+async fn old_pdfs(state: &AppState) -> sqlx::Result<Vec<OldPdf>> {
+    let sql = format!(
+        "SELECT id, user_id, file_hash, file_path, pdf_text IS NOT NULL AS failed,
+            EXISTS (SELECT 1 FROM jobs j WHERE j.doc_id = documents.id AND j.kind IN ($1, $2) AND j.status IN ($3, $4)) AS waits FROM documents
+         WHERE category = 'pdf' AND status = 'ready' AND (pdf_text IS NULL OR {OLD_TEXT}) ORDER BY last_opened_at DESC NULLS LAST, saved_at DESC, id"
+    );
+    sqlx::query_as(AssertSqlSafe(sql)).bind(REFLOW_PDF).bind(EXTRACT_PDF).bind("queued").bind("running").bind(reflow::REFLOW_VERSION).fetch_all(&state.db).await
+}
+
+/// Those of `pdfs` whose file is there. A disk can be slow, so this does not run on the threads that answer requests.
+async fn with_files(state: &AppState, pdfs: &[OldPdf]) -> std::collections::HashSet<String> {
+    let files: Vec<_> = pdfs.iter().filter_map(|p| Some((p.id.clone(), file_of(state, p.file_hash.as_deref(), p.file_path.as_deref())?))).collect();
+    let look = tokio::task::spawn_blocking(move || files.into_iter().filter(|(_, path)| path.exists()).map(|(id, _)| id).collect());
+    look.await.unwrap_or_default()
+}
+
+fn file_of(state: &AppState, hash: Option<&str>, old: Option<&str>) -> Option<std::path::PathBuf> {
+    hash.map(|h| blobs::path(&state.data_dir, h)).or_else(|| old.map(|p| state.data_dir.join(p)))
+}
+
+/// Adds a job for each of `old_pdfs` whose file is there. The server does this after each start, while it answers requests and the
+/// worker runs. A job that did not come to its end is found again by the next start, and so is a PDF without its file.
+pub async fn enqueue_old_pdfs(state: &AppState, now: DateTime<Utc>) -> sqlx::Result<OldPdfs> {
+    let mut there = with_files(state, &old_pdfs(state).await?).await;
+    // Once more, because in the meantime somebody can have asked for one, and an old file can have moved to the store.
+    let old = old_pdfs(state).await?;
+    let (seen, again): (Vec<OldPdf>, Vec<OldPdf>) = old.into_iter().partition(|p| there.contains(&p.id));
+    there.extend(with_files(state, &again).await);
+    let old: Vec<OldPdf> = seen.into_iter().chain(again).collect();
+    let should = old.iter().filter(|p| p.file_hash.is_some() || p.file_path.is_some()).count();
+    let mut done = OldPdfs { no_folder: should >= MANY_FILES && !old.iter().any(|p| there.contains(&p.id)), ..Default::default() };
+    let mut users: std::collections::BTreeMap<String, (UserId, Vec<String>, Vec<String>)> = Default::default();
+    for p in old {
+        let (_, with, without) = users.entry(p.user_id.as_str().to_string()).or_insert_with(|| (p.user_id.clone(), vec![], vec![]));
+        if there.contains(&p.id) {
+            if !p.waits {
+                with.push(p.id);
+            }
+        } else {
+            done.no_file += 1;
+            if !p.failed {
+                without.push(p.id);
+            }
+        }
+    }
+    for (user, with, without) in users.into_values() {
+        if !with.is_empty() {
+            enqueue_many(&mut *state.db.acquire().await?, &user, REFLOW_PDF, &with, &vec![None; with.len()], PRIORITY_OLD, now).await?;
+            done.queued += with.len();
+        }
+        if !without.is_empty() {
+            let mut tx = db::change(state, &user).await?;
+            for id in &without {
+                not_tried(&mut tx, &user, id).await?;
+            }
+            tx.commit().await?;
+        }
+    }
+    Ok(done)
+}
+
+/// Runs `enqueue_old_pdfs`, wakes the worker and says in the log what happened.
+pub async fn enqueue_old_pdfs_and_log(state: &AppState) {
+    match enqueue_old_pdfs(state, Utc::now()).await {
+        Ok(OldPdfs { queued, no_file, no_folder }) => {
+            if queued > 0 {
+                state.jobs.notify_one();
+                tracing::info!("jobs: {queued} PDFs get a text view");
+            }
+            if no_folder {
+                tracing::warn!("none of the {no_file} PDFs without a text view has its file in {}. Is the data folder there? The next start looks again", state.data_dir.display());
+            } else if no_file > 0 {
+                tracing::warn!("{no_file} PDFs get no text view, because their file is missing. The next start looks again");
+            }
+        }
+        Err(e) => tracing::warn!("could not look for PDFs without a text view; the next start tries again: {e}"),
+    }
+}
+
+/// What somebody who waits for the text view of a PDF can expect.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TextJob {
+    /// A job makes it, now or soon.
+    Waits,
+    /// Its file is missing, so there is no job.
+    NoFile,
+    /// It is made already, or this version of Margin cannot make it.
+    Nothing,
+}
+
+/// A user waits for the text view of this PDF: its job runs before everything that nobody waits for. If the job is not there any more
+/// it is added, but only for a file that is there. The document must be locked. Wake the worker after this.
+pub async fn hurry_pdf_text(state: &AppState, conn: &mut PgConnection, user: &UserId, id: &str, now: DateTime<Utc>) -> sqlx::Result<TextJob> {
+    type Row = (String, String, Option<String>, Option<i32>, Option<String>, Option<String>);
+    let row: Option<Row> = sqlx::query_as("SELECT category, status, pdf_text, pdf_text_version, file_hash, file_path FROM documents WHERE id = $1 AND user_id = $2")
+        .bind(id)
+        .bind(user)
+        .fetch_optional(&mut *conn)
+        .await?;
+    let Some((category, status, text, version, hash, old)) = row else { return Ok(TextJob::Nothing) };
+    // As in `old_pdfs`, but only for a PDF without a text.
+    let open = match text.as_deref() {
+        None => true,
+        Some("failed") => version.unwrap_or(0) < reflow::REFLOW_VERSION,
+        Some(_) => false,
+    };
+    if category != "pdf" || !open {
+        return Ok(TextJob::Nothing);
+    }
+    let waits = sqlx::query("UPDATE jobs SET priority = least(priority, $1) WHERE doc_id = $2 AND user_id = $3 AND kind IN ($4, $5) AND status IN ('queued', 'running')")
+        .bind(PRIORITY_NORMAL)
+        .bind(id)
+        .bind(user)
+        .bind(REFLOW_PDF)
+        .bind(EXTRACT_PDF)
+        .execute(&mut *conn)
+        .await?;
+    if waits.rows_affected() > 0 {
+        return Ok(TextJob::Waits);
+    }
+    if status != "ready" {
+        return Ok(TextJob::Nothing);
+    }
+    let there = match file_of(state, hash.as_deref(), old.as_deref()) {
+        Some(file) => tokio::fs::try_exists(file).await.unwrap_or(false),
+        None => false,
+    };
+    if !there {
+        return Ok(TextJob::NoFile);
+    }
+    enqueue(conn, user, REFLOW_PDF, id, None, now).await?;
+    Ok(TextJob::Waits)
+}
+
 /// Stores the text of a PDF, and the end of the job in the same transaction. Returns the note of the job.
-async fn store_pdf_text(state: &AppState, job: &Job, title: &str, text: pdf::PdfText, note: Option<String>) -> sqlx::Result<Option<String>> {
+async fn store_pdf_text(state: &AppState, job: &Job, title: &str, text: PdfOutput) -> sqlx::Result<Option<String>> {
+    let note = text.note();
     let mut tx = change_with_result(state, job).await?;
     let Some(current) = lock_title(&mut tx, job.doc()).await? else { return Ok(Some("the document was deleted".into())) };
     // The title from the PDF replaces the file name, but not a title that the user changed.
@@ -1090,13 +1458,14 @@ async fn store_pdf_text(state: &AppState, job: &Job, title: &str, text: pdf::Pdf
     );
     let (title, author): (String, Option<String>) = sqlx::query_as(AssertSqlSafe(sql))
         .bind(&new_title)
-        .bind(text.excerpt())
-        .bind(text.word_count())
+        .bind(pdf::excerpt(&text.text, 280))
+        .bind(text.text.split_whitespace().count() as i64)
         .bind(db::now())
         .bind(job.doc())
         .fetch_one(&mut *tx)
         .await?;
     db::index_doc(&mut tx, job.doc(), &title, author.as_deref(), &text.text).await?;
+    store_reflow(&mut tx, &job.user_id, job.doc(), text.view.html.as_deref(), &text.view.state).await?;
     complete(&mut tx, job.id, note.as_deref(), Utc::now()).await?;
     tx.commit().await?;
     Ok(note)
@@ -1107,6 +1476,7 @@ async fn pdf_without_text(state: &AppState, job: &Job, note: &str) -> Outcome {
     let store = async {
         let mut tx = change_with_result(state, job).await?;
         sqlx::query("UPDATE documents SET status = 'ready', error = NULL, updated_at = $1 WHERE id = $2").bind(db::now()).bind(job.doc()).execute(&mut *tx).await?;
+        store_reflow(&mut tx, &job.user_id, job.doc(), None, "failed").await?;
         tx.commit().await
     };
     match store.await {
@@ -1313,6 +1683,10 @@ mod tests {
         assert_eq!(article_title("From file", url, Some("From file"), "  "), "From file");
     }
 
+    fn output(text: &str, pages: usize, failed_pages: usize) -> PdfOutput {
+        PdfOutput { title: Some("From the PDF".into()), text: text.into(), pages, failed_pages, view: PdfView { html: Some(format!("<p>{text}</p>")), state: "done".into() } }
+    }
+
     /// The title of a PDF after its text was read. The PDF itself says "From the PDF".
     #[tokio::test]
     async fn the_title_of_a_pdf_replaces_a_file_name_but_not_an_imported_title() {
@@ -1331,9 +1705,10 @@ mod tests {
                 enqueue(conn, &db.owner, EXTRACT_PDF, "a", Some(&payload), t0()).await.unwrap();
                 claim_next(conn, t0(), &[]).await.unwrap().unwrap()
             };
-            let text = pdf::PdfText { title: Some("From the PDF".into()), text: "words".into(), pages: 2, failed_pages: 1 };
-            let note = Some("a note".to_string());
-            assert_eq!(store_pdf_text(&state, &job, title, text, note.clone()).await.unwrap(), note);
+            let text = output("words", 2, 1);
+            let note = text.note();
+            assert!(note.is_some());
+            assert_eq!(store_pdf_text(&state, &job, title, text).await.unwrap(), note);
             let stored: Option<String> = sqlx::query_scalar("SELECT error FROM jobs WHERE id = $1 AND status = 'done'").bind(job.id).fetch_one(&db.pool).await.unwrap();
             assert_eq!(stored, note);
             let now: String = sqlx::query_scalar("SELECT title FROM documents WHERE id = 'a'").fetch_one(&db.pool).await.unwrap();
@@ -1355,8 +1730,7 @@ mod tests {
                 enqueue(conn, &db.owner, EXTRACT_PDF, doc, Some(&pdf_payload(if doc == "a" { "file name" } else { "b" })), t0()).await.unwrap();
                 claim_next(conn, t0(), &[]).await.unwrap().unwrap()
             };
-            let text = pdf::PdfText { title: Some("From the PDF".into()), text: "words".into(), pages: 1, failed_pages: 0 };
-            store_pdf_text(&state, &job, if doc == "a" { "file name" } else { "b" }, text, None).await.unwrap();
+            store_pdf_text(&state, &job, if doc == "a" { "file name" } else { "b" }, output("words", 1, 0)).await.unwrap();
             let row: (String, Option<String>, Option<String>) =
                 sqlx::query_as("SELECT title, excerpt, author FROM documents WHERE id = $1 AND status = 'ready'").bind(doc).fetch_one(&db.pool).await.unwrap();
             assert_eq!((row.0.as_str(), row.1.as_deref(), row.2.as_deref()), expected);
@@ -1364,6 +1738,245 @@ mod tests {
         // The search keeps the author.
         assert_eq!(db.count("SELECT count(*) FROM document_search WHERE doc_id = 'a' AND tsv @@ to_tsquery('simple', 'quokka & words')").await, 1);
         let _ = std::fs::remove_dir_all(&state.data_dir);
+    }
+
+    /// One version makes the text view of a PDF once. A job that comes later changes nothing of the document.
+    #[tokio::test]
+    async fn a_text_view_is_made_again_only_by_a_newer_version_and_without_highlights() {
+        let db = db().await;
+        let state = crate::testdb::state(&db);
+        db.run("UPDATE documents SET category = 'pdf', title = 'a', excerpt = 'Old', word_count = 7, reading_progress = 0.4, furthest_progress = 0.6, updated_at = '2020-01-01' WHERE id = 'a'").await;
+        type Row = (String, Option<String>, Option<i32>, i64);
+        let row = || async { sqlx::query_as::<_, Row>("SELECT content_html, pdf_text, pdf_text_version, content_rev FROM documents WHERE id = 'a'").fetch_one(&db.pool).await.unwrap() };
+        let store = |html: Option<&'static str>, state: &'static str| {
+            let db = &db;
+            async move { store_reflow(&mut *db.pool.acquire().await.unwrap(), &db.owner, "a", html, state).await.unwrap() }
+        };
+        let older = || db.run("UPDATE documents SET pdf_text_version = 0 WHERE id = 'a'");
+        let before = row().await;
+        assert_eq!((before.1, before.2), (None, None));
+        // A failure can still become a text, because nobody can have a highlight in it.
+        store(None, "failed").await;
+        assert_eq!(row().await.1.as_deref(), Some("failed"));
+        store(Some("<p>one</p>"), "truncated").await;
+        let first = row().await;
+        assert_eq!((first.0.as_str(), first.1.as_deref(), first.2), ("<p>one</p>", Some("truncated"), Some(reflow::REFLOW_VERSION)));
+        assert!(first.3 > before.3);
+        // The same version never does it again.
+        for (html, state) in [(Some("<p>two</p>"), "done"), (None, "failed"), (None, "none")] {
+            store(html, state).await;
+        }
+        assert_eq!(row().await, first);
+        // A newer one does, and a highlight on a page does not matter.
+        db.run("INSERT INTO highlights (id, doc_id, text, start_offset, end_offset, page, created_at, updated_at) VALUES ('p', 'a', 'x', 0, 1, 1, now(), now())").await;
+        older().await;
+        store(Some("<p>two</p>"), "done").await;
+        let second = row().await;
+        assert_eq!((second.0.as_str(), second.1.as_deref(), second.2), ("<p>two</p>", Some("done"), Some(reflow::REFLOW_VERSION)));
+        assert!(second.3 > first.3);
+        // If it fails, the old text stays, and this version does not try again.
+        older().await;
+        store(None, "failed").await;
+        assert_eq!(row().await, second);
+        // A highlight in the text holds it.
+        db.run("INSERT INTO highlights (id, doc_id, text, start_offset, end_offset, created_at, updated_at) VALUES ('t', 'a', 'two', 0, 3, now(), now())").await;
+        older().await;
+        store(Some("<p>three</p>"), "done").await;
+        assert_eq!((row().await.0.as_str(), row().await.3), ("<p>two</p>", second.3));
+        // Only the text view.
+        assert_eq!(db.count("SELECT count(*) FROM documents WHERE id = 'a' AND title = 'a' AND excerpt = 'Old' AND word_count = 7 AND updated_at = '2020-01-01' AND reading_progress = 0.4 AND furthest_progress = 0.6").await, 1);
+        // The search text can be read again, for a document that failed.
+        let job = {
+            let conn = &mut *db.pool.acquire().await.unwrap();
+            enqueue(conn, &db.owner, EXTRACT_PDF, "a", None, t0()).await.unwrap();
+            claim_next(conn, t0(), &[]).await.unwrap().unwrap()
+        };
+        store_pdf_text(&state, &job, "a", output("words", 1, 0)).await.unwrap();
+        assert_eq!(row().await.0, "<p>two</p>");
+        // An article has none.
+        store_reflow(&mut *db.pool.acquire().await.unwrap(), &db.owner, "b", Some("<p>x</p>"), "done").await.unwrap();
+        assert_eq!(db.count("SELECT count(*) FROM documents WHERE id = 'b' AND pdf_text IS NULL AND content_html = ''").await, 1);
+        let _ = std::fs::remove_dir_all(&state.data_dir);
+    }
+
+    #[tokio::test]
+    async fn old_pdfs_get_their_text_view_after_everything_else() {
+        let db = db().await;
+        let state = crate::testdb::state(&db);
+        std::fs::create_dir_all(&state.data_dir).unwrap();
+        std::fs::write(state.data_dir.join("x"), "x").unwrap();
+        db.run("INSERT INTO documents (user_id, id, title, category, file_path, status, pdf_text, pdf_text_version, deleted_at, saved_at, updated_at)
+                SELECT (SELECT user_id FROM documents WHERE id = 'a'), id, id, category, path, status, pdf_text, version, deleted, now(), now() FROM (VALUES
+                    ('old', 'pdf', 'x', 'ready', NULL, NULL::int, NULL::timestamptz), ('trash', 'pdf', 'x', 'ready', NULL, NULL, now()),
+                    ('scan', 'pdf', 'x', 'ready', 'none', 1, NULL), ('has', 'pdf', 'x', 'ready', 'done', 1, NULL), ('bad', 'pdf', 'x', 'ready', 'failed', 1, NULL),
+                    ('has0', 'pdf', 'x', 'ready', 'done', 0, NULL), ('bad0', 'pdf', 'x', 'ready', 'failed', 0, NULL), ('marked0', 'pdf', 'x', 'ready', 'done', 0, NULL),
+                    ('new', 'pdf', 'x', 'processing', NULL, NULL, NULL), ('nofile', 'pdf', NULL, 'ready', NULL, NULL, NULL), ('lost', 'pdf', 'y', 'ready', NULL, NULL, NULL),
+                    ('text', 'article', NULL, 'ready', NULL, NULL, NULL)) AS n (id, category, path, status, pdf_text, version, deleted)").await;
+        db.run("INSERT INTO highlights (id, doc_id, text, start_offset, end_offset, created_at, updated_at) VALUES ('t', 'marked0', 'x', 0, 1, now(), now())").await;
+        assert_eq!(reflow::REFLOW_VERSION, 1, "change the versions above");
+        assert_eq!(enqueue_old_pdfs(&state, t0()).await.unwrap(), OldPdfs { queued: 4, no_file: 2, no_folder: false });
+        assert_eq!(db.count("SELECT count(*) FROM documents WHERE id IN ('nofile', 'lost') AND pdf_text = 'failed' AND pdf_text_version IS NULL AND status = 'ready'").await, 2);
+        // The next start finds the same jobs.
+        assert_eq!(enqueue_old_pdfs(&state, t0()).await.unwrap(), OldPdfs { queued: 0, no_file: 2, no_folder: false });
+        assert_eq!(db.count("SELECT count(*) FROM jobs").await, 4);
+        let conn = &mut *db.pool.acquire().await.unwrap();
+        enqueue_with(conn, &db.owner, FETCH_IMAGES, Target::Doc("b"), None, PRIORITY_IMAGES_LOW, t0()).await.unwrap();
+        // Somebody opened this one.
+        for (doc, job) in [("trash", TextJob::Waits), ("trash", TextJob::Waits), ("lost", TextJob::NoFile), ("nofile", TextJob::NoFile), ("bad", TextJob::Nothing), ("has0", TextJob::Nothing), ("scan", TextJob::Nothing), ("text", TextJob::Nothing)] {
+            assert_eq!(hurry_pdf_text(&state, conn, &db.owner, doc, t0()).await.unwrap(), job, "{doc}");
+        }
+        let mut order = vec![];
+        while let Some(job) = claim_next(conn, t0(), &[]).await.unwrap() {
+            order.push(job);
+        }
+        assert_eq!((order[0].doc(), order[1].kind.as_str()), ("trash", FETCH_IMAGES));
+        let mut rest: Vec<&str> = order[2..].iter().map(|j| j.doc()).collect();
+        rest.sort();
+        assert_eq!(rest, ["bad0", "has0", "old"]);
+        // After the last attempt the document is still ready.
+        let old = order.iter().find(|j| j.doc() == "old").unwrap();
+        give_up(conn, old, "no", t0()).await.unwrap();
+        assert_eq!(db.count("SELECT count(*) FROM documents WHERE id = 'old' AND status = 'ready' AND error IS NULL AND pdf_text = 'failed' AND pdf_text_version IS NULL").await, 1);
+        let _ = std::fs::remove_dir_all(&state.data_dir);
+    }
+
+    /// A missing file says nothing about the PDF: the next start looks again.
+    #[tokio::test]
+    async fn a_pdf_without_its_file_is_tried_when_the_file_is_back() {
+        for (count, no_folder) in [(3, false), (5, true)] {
+            let db = db().await;
+            let state = crate::testdb::state(&db);
+            std::fs::create_dir_all(&state.data_dir).unwrap();
+            sqlx::query("INSERT INTO documents (user_id, id, title, category, file_path, saved_at, updated_at) SELECT owner(), 'p' || i, '', 'pdf', 'f' || i, now(), now() FROM generate_series(1, $1) i")
+                .bind(count as i32)
+                .execute(&db.pool)
+                .await
+                .unwrap();
+            db.run("UPDATE documents SET pdf_text = 'done', content_html = '<p>x</p>', pdf_text_version = 0 WHERE id = 'p2'").await;
+            let missing = OldPdfs { queued: 0, no_file: count, no_folder };
+            assert_eq!(enqueue_old_pdfs(&state, t0()).await.unwrap(), missing);
+            let revs = db.count("SELECT sum(rev)::bigint FROM documents").await;
+            assert_eq!(enqueue_old_pdfs(&state, t0()).await.unwrap(), missing);
+            assert_eq!(db.count("SELECT sum(rev)::bigint FROM documents").await, revs, "a start that finds nothing new changes no row");
+            assert_eq!(db.count("SELECT count(*) FROM jobs").await, 0);
+            assert_eq!(db.count("SELECT count(*) FROM documents WHERE category = 'pdf' AND pdf_text = 'failed' AND pdf_text_version IS NULL").await, count as i64 - 1);
+            assert_eq!(db.count("SELECT count(*) FROM documents WHERE id = 'p2' AND pdf_text = 'done' AND pdf_text_version = 0").await, 1);
+            for i in 1..=count {
+                std::fs::write(state.data_dir.join(format!("f{i}")), "x").unwrap();
+            }
+            // Somebody asks before the next start.
+            assert_eq!(hurry_pdf_text(&state, &mut *db.pool.acquire().await.unwrap(), &db.owner, "p1", t0()).await.unwrap(), TextJob::Waits);
+            assert_eq!(enqueue_old_pdfs(&state, t0()).await.unwrap(), OldPdfs { queued: count - 1, ..Default::default() });
+            store_reflow(&mut *db.pool.acquire().await.unwrap(), &db.owner, "p1", Some("<p>y</p>"), "done").await.unwrap();
+            assert_eq!(db.count("SELECT count(*) FROM documents WHERE id = 'p1' AND pdf_text = 'done' AND pdf_text_version = 1").await, 1);
+            let _ = std::fs::remove_dir_all(&state.data_dir);
+        }
+    }
+
+    /// The data folder goes away after the jobs were added.
+    #[tokio::test]
+    async fn a_file_that_goes_away_before_its_job_runs() {
+        let db = db().await;
+        let state = crate::testdb::state(&db);
+        std::fs::create_dir_all(&state.data_dir).unwrap();
+        std::fs::write(state.data_dir.join("f"), "x").unwrap();
+        db.run("INSERT INTO documents (user_id, id, title, category, file_path, saved_at, updated_at) VALUES (owner(), 'p', '', 'pdf', 'f', now(), now())").await;
+        assert_eq!(enqueue_old_pdfs(&state, t0()).await.unwrap().queued, 1);
+        std::fs::remove_file(state.data_dir.join("f")).unwrap();
+        let job = claim_next(&mut *db.pool.acquire().await.unwrap(), t0(), &[]).await.unwrap().unwrap();
+        let outcome = run_job(&state, &Config::from_env(), &job).await;
+        assert!(matches!(&outcome, Outcome::Fail(why) if why.contains("missing")));
+        record(&state, &job, &outcome, 0).await.unwrap();
+        assert_eq!(db.count("SELECT count(*) FROM documents WHERE id = 'p' AND status = 'ready' AND pdf_text = 'failed' AND pdf_text_version IS NULL").await, 1);
+        std::fs::write(state.data_dir.join("f"), "x").unwrap();
+        assert_eq!(enqueue_old_pdfs(&state, t0()).await.unwrap(), OldPdfs { queued: 1, ..Default::default() });
+        let _ = std::fs::remove_dir_all(&state.data_dir);
+    }
+
+    #[tokio::test]
+    async fn a_pdf_that_ends_the_server_is_given_up() {
+        let db = db().await;
+        let conn = &mut *db.pool.acquire().await.unwrap();
+        db.run("UPDATE documents SET category = 'pdf', status = 'processing' WHERE id = 'a'").await;
+        db.run("UPDATE documents SET category = 'pdf', pdf_text = 'done', content_html = '<p>x</p>', pdf_text_version = 0 WHERE id = 'b'").await;
+        for (kind, doc) in [(EXTRACT_PDF, "a"), (REFLOW_PDF, "b"), (FETCH_ARTICLE, "c")] {
+            enqueue(conn, &db.owner, kind, doc, None, t0()).await.unwrap();
+        }
+        for start in 1..=3 {
+            for _ in 0..3 {
+                claim_next(conn, t0(), &[]).await.unwrap().unwrap();
+            }
+            assert_eq!(give_up_on_pdfs(conn, t0()).await.unwrap(), if start < 3 { 0 } else { 2 });
+            assert_eq!(reset_running(conn).await.unwrap(), if start < 3 { 3 } else { 1 });
+        }
+        assert_eq!(claim_next(conn, t0(), &[]).await.unwrap().unwrap().doc(), "c");
+        assert_eq!(db.count("SELECT count(*) FROM jobs WHERE status = 'failed'").await, 2);
+        assert_eq!(db.count("SELECT count(*) FROM documents WHERE id = 'a' AND status = 'ready' AND pdf_text = 'failed'").await, 1);
+        assert_eq!(db.count("SELECT count(*) FROM documents WHERE id = 'b' AND pdf_text = 'done' AND pdf_text_version = 1").await, 1);
+    }
+
+    /// Failures that pass and a server that stops as it should are no hard stops.
+    #[tokio::test]
+    async fn only_hard_stops_give_up_a_pdf() {
+        let db = db().await;
+        let conn = &mut *db.pool.acquire().await.unwrap();
+        db.run("UPDATE documents SET category = 'pdf' WHERE id = 'a'").await;
+        let id = enqueue(conn, &db.owner, REFLOW_PDF, "a", None, t0()).await.unwrap();
+        for _ in 0..4 {
+            claim_next(conn, t0(), &[]).await.unwrap().unwrap();
+            put_back_job(conn, id).await.unwrap();
+        }
+        let mut now = t0();
+        for _ in 0..2 {
+            claim_next(conn, now, &[]).await.unwrap().unwrap();
+            let FailOutcome::Retry(at) = fail(conn, id, "passes", true, now).await.unwrap() else { panic!("no retry") };
+            now = at;
+        }
+        assert_eq!(claim_next(conn, now, &[]).await.unwrap().unwrap().attempts, 3);
+        assert_eq!(give_up_on_pdfs(conn, now).await.unwrap(), 0);
+        assert_eq!(reset_running(conn).await.unwrap(), 1);
+        assert_eq!(db.count("SELECT stops FROM jobs").await, 1);
+    }
+
+    #[test]
+    fn a_layout_that_takes_too_long_costs_only_the_text_view() {
+        let made = |html: &str, truncated| Some(reflow::Reflowed { html: html.into(), truncated });
+        let quick = |whole, r| layout(StdDuration::from_secs(5), whole, move || r);
+        assert_eq!(quick(true, made("x", false)), PdfView { html: Some("x".into()), state: "done".into() });
+        assert_eq!(quick(true, made("x", true)).state, "truncated");
+        assert_eq!((quick(true, None).state.as_str(), quick(false, None).state.as_str()), ("none", "failed"));
+        let start = std::time::Instant::now();
+        let slow = layout(StdDuration::from_millis(50), true, || {
+            std::thread::sleep(StdDuration::from_secs(3));
+            None
+        });
+        assert_eq!(slow, PdfView::default());
+        assert!(start.elapsed() < StdDuration::from_secs(2));
+        assert_eq!(layout(StdDuration::from_secs(5), true, || panic!("a mistake")), PdfView::default());
+    }
+
+    #[tokio::test]
+    async fn the_search_text_of_a_reader_that_is_stopped_counts() {
+        let run = |script: &'static str, ms| async move {
+            let child = tokio::process::Command::new("sh")
+                .args(["-c", script])
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap();
+            let out = read_output(child, StdDuration::from_millis(ms)).await.unwrap();
+            (out.status.map(|s| s.success()), parse_output(&out.stdout).map(|p| (p.text, p.view.state, p.view.html)))
+        };
+        let words = |state: &str, html: Option<&str>| Some(("words".to_string(), state.to_string(), html.map(String::from)));
+        let both = r#"echo '{"title":null,"text":"words"}'; echo '{"html":"<p onclick=\"x\">y</p>","state":"done"}'"#;
+        assert_eq!(run(both, 10_000).await, (Some(true), words("done", Some("<p>y</p>"))));
+        // Too slow, killed from outside, and cut in the middle of the second line.
+        assert_eq!(run(r#"echo '{"title":null,"text":"words"}'; exec sleep 20"#, 700).await, (None, words("failed", None)));
+        assert_eq!(run(r#"echo '{"title":null,"text":"words"}'; kill -9 $$"#, 10_000).await, (Some(false), words("failed", None)));
+        assert_eq!(run(r#"echo '{"title":null,"text":"words"}'; printf '{"html":"<p>'"#, 10_000).await.1, words("failed", None));
+        assert_eq!(run(r#"printf '{"title":null'; exit 1"#, 10_000).await, (Some(false), None));
+        assert_eq!(run("exec sleep 20", 200).await, (None, None));
     }
 
     #[test]

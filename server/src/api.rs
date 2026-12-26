@@ -146,6 +146,7 @@ pub fn routes(state: &AppState) -> (Router<AppState>, Vec<Route>) {
         .add(User, POST, "/api/documents/{id}/restore", restore_document)
         .add(User, POST, "/api/documents/{id}/retry", retry_document)
         .add(User, POST, "/api/documents/{id}/full-text", ask_full_text)
+        .add(User, POST, "/api/documents/{id}/pdf-text", hurry_pdf_text)
         .add(User, GET, "/api/documents/{id}/file", document_file)
         .add(User, GET, "/api/documents/{id}/images/{hash}", document_image)
         .add(User, GET, "/api/documents/{id}/highlights", list_doc_highlights)
@@ -226,6 +227,10 @@ pub struct Doc {
     error: Option<String>,
     /// Of a feed item: if its page replaced the text of the feed. pending | done | kept | failed, or null if nobody asked.
     full_text: Option<String>,
+    /// Of a PDF: if `content_html` has its text. done | truncated | none | failed, or null while the server has not made it yet.
+    pdf_text: Option<String>,
+    /// The size of that text in bytes, so that a client can choose which ones to keep. Null for all others.
+    text_size: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     content_html: Option<String>,
     /// The images of the article that are stored here. Only together with the content.
@@ -250,7 +255,8 @@ pub const SELECT_DOC: &str = "SELECT d.id, d.url, d.title, d.author, d.site_name
     d.saved_at, d.updated_at, d.last_opened_at, d.deleted_at,
     ARRAY(SELECT name FROM doc_tags t WHERE t.doc_id = d.id ORDER BY name COLLATE \"C\") AS tags,
     (SELECT count(*) FROM highlights h WHERE h.doc_id = d.id) AS highlight_count,
-    d.status, d.error, d.full_text, d.rev, d.content_rev
+    d.status, d.error, d.full_text, d.pdf_text,
+    CASE WHEN d.category = 'pdf' THEN octet_length(d.content_html)::bigint END AS text_size, d.rev, d.content_rev
     FROM documents d";
 
 pub fn time(r: &PgRow, col: &str) -> sqlx::Result<Option<String>> {
@@ -289,6 +295,8 @@ pub fn row_to_doc(r: &PgRow) -> sqlx::Result<Doc> {
         status: r.try_get("status")?,
         error: r.try_get("error")?,
         full_text: r.try_get("full_text")?,
+        pdf_text: r.try_get("pdf_text")?,
+        text_size: r.try_get("text_size")?,
         content_html: None,
         images: None,
         rev: r.try_get("rev")?,
@@ -1251,6 +1259,21 @@ async fn ask_full_text(State(state): State<AppState>, user: User, Path(id): Path
     Ok(Json(json!({ "full_text": now })))
 }
 
+/// The reader shows a PDF whose text view is not made yet, and somebody waits for it. The text comes with the sync, like all other
+/// changes, so this does not mark the document as opened. `job` says if there is something to wait for (`jobs::TextJob`).
+async fn hurry_pdf_text(State(state): State<AppState>, user: User, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    // This changes only `jobs`, so it needs no turn.
+    let mut tx = db::begin(&state.db).await?;
+    lock_doc(&mut tx, &user.id, &id).await?;
+    let now: Option<String> = sqlx::query_scalar("SELECT pdf_text FROM documents WHERE id = $1 AND user_id = $2").bind(&id).bind(&user.id).fetch_one(&mut *tx).await?;
+    let job = jobs::hurry_pdf_text(&state, &mut tx, &user.id, &id, Utc::now()).await?;
+    tx.commit().await?;
+    if job == jobs::TextJob::Waits {
+        state.jobs.notify_one();
+    }
+    Ok(Json(json!({ "pdf_text": now, "job": job })))
+}
+
 async fn empty_trash(State(state): State<AppState>, user: User) -> ApiResult<Json<Value>> {
     // One statement: a document that is restored at the same time is either gone or safe, never half deleted.
     let mut tx = db::change(&state, &user.id).await?;
@@ -1275,8 +1298,11 @@ pub struct Highlight {
     tags: Vec<String>,
     start_offset: i64,
     end_offset: i64,
-    /// 1-based page number for PDF highlights, null for articles.
+    /// The page of a highlight in the pages of a PDF, from 1. The offsets are into the text of that page. Null for a highlight in the
+    /// text of an article or of a PDF.
     page: Option<i64>,
+    /// The page where a highlight in the text of a PDF begins, if the client said so. For the order and for people.
+    text_page: Option<i64>,
     created_at: String,
     updated_at: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1284,7 +1310,11 @@ pub struct Highlight {
 }
 
 pub const SELECT_HL: &str = "SELECT h.id, h.doc_id, h.text, h.note, h.color, h.tags, h.start_offset, h.end_offset,
-    h.created_at, h.updated_at, h.page, h.rev FROM highlights h";
+    h.created_at, h.updated_at, h.page, h.text_page, h.rev FROM highlights h";
+
+/// The order of the highlights of a document. The offsets of the pages of a PDF and of its text cannot be compared, so on each page
+/// those of the page come first. The same order is in `lists.ts` and in `highlight.ts`.
+pub const HL_ORDER: &str = "coalesce(h.page, h.text_page, 0), h.page IS NULL, h.start_offset, h.created_at, h.id";
 
 pub fn row_to_highlight(r: &PgRow) -> sqlx::Result<Highlight> {
     Ok(Highlight {
@@ -1299,6 +1329,7 @@ pub fn row_to_highlight(r: &PgRow) -> sqlx::Result<Highlight> {
         created_at: db::ts(r.try_get("created_at")?),
         updated_at: db::ts(r.try_get("updated_at")?),
         page: r.try_get("page")?,
+        text_page: r.try_get("text_page")?,
         doc_title: None,
     })
 }
@@ -1314,7 +1345,7 @@ async fn list_doc_highlights(State(state): State<AppState>, user: User, Path(id)
     sqlx::query("SELECT 1 FROM documents WHERE id = $1 AND user_id = $2").bind(&id).bind(&user.id).fetch_one(&mut *conn).await?;
     let sql = format!(
         "{SELECT_HL} JOIN documents d ON d.id = h.doc_id WHERE h.doc_id = $1 AND d.user_id = $2
-         ORDER BY coalesce(h.page, 0), h.start_offset, h.created_at, h.id"
+         ORDER BY {HL_ORDER}"
     );
     let rows = sqlx::query(AssertSqlSafe(sql)).bind(&id).bind(&user.id).fetch_all(&mut *conn).await?;
     Ok(Json(rows.iter().map(row_to_highlight).collect::<sqlx::Result<_>>()?))
@@ -1329,7 +1360,7 @@ struct HighlightParams {
 async fn list_highlights(State(state): State<AppState>, user: User, Query(p): Query<HighlightParams>) -> ApiResult<Json<Vec<Highlight>>> {
     let rows = sqlx::query(
         "SELECT h.id, h.doc_id, h.text, h.note, h.color, h.tags, h.start_offset, h.end_offset, h.created_at,
-            h.updated_at, h.page, d.title AS doc_title
+            h.updated_at, h.page, h.text_page, d.title AS doc_title
          FROM highlights h JOIN documents d ON d.id = h.doc_id
          WHERE d.user_id = $1 AND d.deleted_at IS NULL AND ($2::text IS NULL OR $2 = ANY (h.tags))
          ORDER BY h.created_at DESC, h.id LIMIT 500",
@@ -1363,6 +1394,8 @@ struct HighlightBody {
     end_offset: i64,
     #[serde(default)]
     page: Option<i64>,
+    #[serde(default)]
+    text_page: Option<i64>,
     note: Option<String>,
     color: Option<String>,
     #[serde(default)]
@@ -1381,8 +1414,11 @@ async fn create_highlight(
     if body.end_offset <= body.start_offset {
         return Err(AppError::bad_request("the highlight is empty"));
     }
-    if body.page.is_some_and(|p| p < 1) {
+    if body.page.or(body.text_page).is_some_and(|p| p < 1) {
         return Err(AppError::bad_request("the page number must be 1 or more"));
+    }
+    if body.page.is_some() && body.text_page.is_some() {
+        return Err(AppError::bad_request("a highlight is on a page or in the text, not both"));
     }
     // One answer for an id that is no UUID and for one that belongs to something else, so it says nothing about the other highlight.
     let not_valid = || AppError::bad_request("The id of the highlight is not valid.");
@@ -1410,9 +1446,12 @@ async fn create_highlight(
             return Err(AppError::conflict("The full article has replaced this text. Select the text again."));
         }
     }
+    if body.page.is_none() {
+        check_text_offsets(&mut tx, &user.id, &doc_id, &body).await?;
+    }
     let made = sqlx::query(
-        "INSERT INTO highlights (id, doc_id, text, note, color, tags, start_offset, end_offset, page, created_at, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10) ON CONFLICT (id) DO NOTHING",
+        "INSERT INTO highlights (id, doc_id, text, note, color, tags, start_offset, end_offset, page, text_page, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $11) ON CONFLICT (id) DO NOTHING",
     )
     .bind(&id)
     .bind(&doc_id)
@@ -1423,6 +1462,7 @@ async fn create_highlight(
     .bind(body.start_offset)
     .bind(body.end_offset)
     .bind(body.page)
+    .bind(body.text_page)
     .bind(now)
     .execute(&mut *tx)
     .await?;
@@ -1434,6 +1474,30 @@ async fn create_highlight(
     let highlight = load_highlight(&mut tx, &user.id, &id).await?;
     tx.commit().await?;
     Ok(Json(highlight))
+}
+
+/// A highlight in the text view of a PDF must fit the text. The offsets of a client can be into a text that a newer version of Margin
+/// has replaced (see `store_reflow` in jobs.rs), so the words are compared too. The document is locked, and the text cannot change
+/// between this and the insert. An article has no such check.
+async fn check_text_offsets(tx: &mut PgConnection, user: &UserId, id: &str, body: &HighlightBody) -> ApiResult<()> {
+    let (category, state, html): (String, Option<String>, String) =
+        sqlx::query_as("SELECT category, pdf_text, CASE WHEN category = 'pdf' THEN content_html ELSE '' END FROM documents WHERE id = $1 AND user_id = $2").bind(id).bind(user).fetch_one(tx).await?;
+    if category != "pdf" {
+        return if body.text_page.is_some() { Err(AppError::bad_request("Only a PDF has pages.")) } else { Ok(()) };
+    }
+    if !matches!(state.as_deref(), Some("done" | "truncated")) {
+        return Err(AppError::bad_request("This PDF has no text view yet."));
+    }
+    let text: Vec<u16> = parser::pdf_text_content(&html).encode_utf16().collect();
+    let range = usize::try_from(body.start_offset).ok().zip(usize::try_from(body.end_offset).ok());
+    let there = range.and_then(|(start, end)| text.get(start..end)).map(String::from_utf16_lossy);
+    // White space can differ: the client writes one space for a new paragraph.
+    let words = |s: &str| s.chars().filter(|c| !c.is_whitespace() && !matches!(c, '\0' | '\u{feff}')).collect::<String>();
+    // The new text can be shorter than the old one, so a place outside of it means the same as other words.
+    if there.is_none_or(|t| words(&t) != words(&body.text)) {
+        return Err(AppError::conflict("Margin has made the text of this PDF again, and it is a little different now. Select the text again."));
+    }
+    Ok(())
 }
 
 #[derive(Deserialize)]

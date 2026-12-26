@@ -504,9 +504,10 @@ class Copy {
   /** A document for the reader. Throws `NotHere` if it has a text that is not here. */
   async doc(id: string): Promise<Doc> {
     const { row, kept } = await this.forReader(id);
-    // The reader shows a state in place of the text, and a PDF comes from its file.
+    // The reader shows a state in place of the text, and the pages of a PDF come from its file.
     if (row && (row.status !== 'ready' || row.category === 'pdf')) {
-      if (row.category === 'pdf') this.opened(row);
+      if (row.category === 'pdf') this.opened(kept ?? row);
+      if (row.category === 'pdf' && kept) return kept;
       return { ...row, content_html: '', images: [] };
     }
     if (kept) {
@@ -564,10 +565,12 @@ class Copy {
   /** Keeps the text of a document that the user opened. */
   private opened(doc: Doc) {
     if (!this.store || !this.ready || doc.deleted_at) return;
-    if (doc.category === 'pdf') return void this.store.markOpened(doc.id).catch(() => {});
-    if (doc.status !== 'ready' || doc.content_html === undefined) return;
+    const pdf = doc.category === 'pdf';
+    // Its text can be there although its search text is not.
+    if (pdf && !doc.content_html) return void this.store.markOpened(doc.id).catch(() => {});
+    if ((!pdf && doc.status !== 'ready') || doc.content_html === undefined) return;
     const content: LocalContent = { id: doc.id, content_rev: doc.content_rev, content_html: doc.content_html, images: doc.images ?? [] };
-    this.store.putContent([{ content }], true).then((files) => files && this.onFilesDue(true), () => {});
+    this.store.putContent([pdf ? { content, file: 'known' } : { content }], true).then((files) => files && this.onFilesDue(true), () => {});
   }
 
   /**

@@ -62,6 +62,19 @@
     </section>
 
     <section>
+      <div class="eyebrow">Open PDFs as</div>
+      <div class="modes two">
+        <button class={{ on: app.settings.openPdfs === 'pages' }} aria-pressed={app.settings.openPdfs === 'pages'} onclick={() => app.updateSettings({ openPdfs: 'pages' })}>
+          <b>Pages</b><span>As they are in the file</span>
+        </button>
+        <button class={{ on: app.settings.openPdfs === 'text' }} aria-pressed={app.settings.openPdfs === 'text'} onclick={() => app.updateSettings({ openPdfs: 'text' })}>
+          <b>Text</b><span>Like an article, with your font and size</span>
+        </button>
+      </div>
+      <p>You can switch in each PDF. A scan has no text and always opens as pages.</p>
+    </section>
+
+    <section>
       <div class="eyebrow">Highlighting</div>
       <label class="toggle">
         <input type="checkbox" checked={app.settings.autoHighlight} onchange={(e) => {

@@ -64,6 +64,10 @@ export interface Doc {
   error: string | null;
   /** Only for items of feeds. `null` if nobody asked for the full article yet. */
   full_text: FullText | null;
+  /** Of a PDF: if `content_html` has its text (`PdfText`). Null or missing while the server has not made it yet. */
+  pdf_text?: PdfText | null;
+  /** The size of that text in bytes. */
+  text_size?: number | null;
   content_html?: string;
   /** The images of the article that the server has a copy of. Comes together with `content_html`. */
   images?: StoredImage[];
@@ -89,6 +93,9 @@ export interface StoredImage {
   size: number;
 }
 
+/** The text view of a PDF. `truncated`: it has only the first part. `none`: a scan. `failed`: the server could not make it. */
+export type PdfText = 'done' | 'truncated' | 'none' | 'failed';
+
 export interface Highlight {
   id: string;
   doc_id: string;
@@ -98,8 +105,10 @@ export interface Highlight {
   tags: string[];
   start_offset: number;
   end_offset: number;
-  /** 1-based page number for PDF highlights, null for articles. */
+  /** The page of a highlight in the pages of a PDF, from 1: its offsets are into that page. Null in the text of an article or of a PDF. */
   page?: number | null;
+  /** The page where a highlight in the text of a PDF begins, for the order and the label. */
+  text_page?: number | null;
   created_at: string;
   updated_at: string;
   doc_title?: string;
@@ -210,6 +219,9 @@ export type Theme = 'dark' | 'light' | 'sepia' | 'auto';
 
 export type Layout = 'scroll' | 'paged' | 'columns';
 
+/** The two views of a PDF. */
+export type PdfMode = 'pages' | 'text';
+
 export interface Settings {
   theme: Theme;
   libraryMode: LibraryMode;
@@ -225,6 +237,10 @@ export interface Settings {
   /** Also offer voices that send the text to the maker of the browser. */
   onlineVoices: boolean;
   afterMove: 'next' | 'list';
+  /** What a PDF shows when it opens. */
+  openPdfs: PdfMode;
+  /** The hint on a phone that a PDF has a text view was there. */
+  pdfHintSeen: boolean;
   /** The names of the feed folders that are open in the sidebar. */
   openFolders: string[];
   home: HomeLayout;
@@ -363,6 +379,7 @@ export interface SyncContent {
     content_html: string;
     images: StoredImage[];
     full_text: FullText | null;
+    pdf_text?: PdfText | null;
     /** Of a PDF. The file itself comes from `api.fetchFile`. The size is in bytes, if the server knows it, and the hash says if it is still the same file. */
     file: { size: number | null; hash: string | null } | null;
   }[];

@@ -3,7 +3,8 @@
 //! `pdf-extract` panics on many things that it does not expect. So a file that it cannot read in one go is read again
 //! page by page, and a panic costs only the rest of that page. Some known problems are repaired before that.
 
-use pdf_extract::{dictionary, Dictionary, Document, Object, ObjectId, PlainTextOutput, Stream};
+use crate::reflow::{Limits, Piece, Recorder};
+use pdf_extract::{dictionary, Dictionary, Document, MediaBox, Object, ObjectId, OutputDev, OutputError, PlainTextOutput, Stream, Transform};
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -17,17 +18,12 @@ pub struct PdfText {
     /// The pages that gave no text, or only a part of it, because the reader failed on them. A page with nothing to read,
     /// such as a scan, is not one of them.
     pub failed_pages: usize,
-}
-
-impl PdfText {
-    pub fn word_count(&self) -> i64 {
-        self.text.split_whitespace().count() as i64
-    }
-
-    /// The first ~280 characters, cut at a word boundary.
-    pub fn excerpt(&self) -> Option<String> {
-        excerpt(&self.text, 280)
-    }
+    /// Where the text is on each page, for `reflow::reflow`.
+    pub pieces: Vec<Vec<Piece>>,
+    /// The height of each page as it is shown, in points. 0 if it is not known.
+    pub heights: Vec<u32>,
+    /// There was more text than `pieces` can have.
+    pub cut: bool,
 }
 
 /// Reads the text of a PDF. This is CPU work and the parser can panic, loop or use a lot of memory on
@@ -41,47 +37,165 @@ pub fn extract(bytes: &[u8]) -> anyhow::Result<PdfText> {
     let title = info_title(&doc);
     repair_fonts(&mut doc);
     let pages: Vec<ObjectId> = doc.page_iter().collect();
-    let (raw, complete) = read(&doc);
-    let (raw, failed_pages) = if complete { (raw, 0) } else { read_page_by_page(&mut doc, &pages) };
-    Ok(PdfText { title, text: collapse(&raw), pages: pages.len(), failed_pages })
+    let heights = pages.iter().map(|page| shown_height(&doc, *page)).collect();
+    let mut recorder = Recorder::default();
+    let (raw, complete) = read(&doc, &mut recorder);
+    let mut cut = recorder.full;
+    let (raw, failed_pages, mut pieces) = if complete {
+        (raw, 0, recorder.into_pages())
+    } else {
+        drop(recorder);
+        let read = read_page_by_page(&mut doc, &pages);
+        cut = read.3;
+        (read.0, read.1, read.2)
+    };
+    pieces.resize(pages.len(), vec![]);
+    Ok(PdfText { title, text: collapse(&raw), pages: pages.len(), failed_pages, pieces, heights, cut })
+}
+
+/// Writes the plain text, and notes where each character is.
+struct Both<'a> {
+    plain: PlainTextOutput<&'a mut String>,
+    recorder: &'a mut Recorder,
+    /// The left and the top edge of the page.
+    corner: (f64, f64),
+}
+
+impl OutputDev for Both<'_> {
+    fn begin_page(&mut self, number: u32, media: &MediaBox, art: Option<(f64, f64, f64, f64)>) -> Result<(), OutputError> {
+        self.recorder.begin_page(media.urx - media.llx, media.ury - media.lly);
+        self.corner = (media.llx, media.ury);
+        self.plain.begin_page(number, media, art)
+    }
+    fn end_page(&mut self) -> Result<(), OutputError> {
+        self.recorder.finish_page();
+        self.plain.end_page()
+    }
+    fn output_character(&mut self, at: &Transform, width: f64, spacing: f64, size: f64, text: &str) -> Result<(), OutputError> {
+        let along = (at.m11 * size, at.m12 * size);
+        let height = at.m21.hypot(at.m22) * size.abs();
+        self.recorder.character((at.m31 - self.corner.0, at.m32), self.corner.1, along, height, width, text);
+        self.plain.output_character(at, width, spacing, size, text)
+    }
+    fn begin_word(&mut self) -> Result<(), OutputError> {
+        self.plain.begin_word()
+    }
+    fn end_word(&mut self) -> Result<(), OutputError> {
+        self.plain.end_word()
+    }
+    fn end_line(&mut self) -> Result<(), OutputError> {
+        self.plain.end_line()
+    }
 }
 
 /// The text of all pages, and whether the reader came to the end. If not, this is the text before the problem.
-fn read(doc: &Document) -> (String, bool) {
+fn read(doc: &Document, recorder: &mut Recorder) -> (String, bool) {
     let mut raw = String::new();
-    let done = catch_unwind(AssertUnwindSafe(|| pdf_extract::output_doc(doc, &mut PlainTextOutput::new(&mut raw))));
+    let mut out = Both { plain: PlainTextOutput::new(&mut raw), recorder, corner: (0.0, 0.0) };
+    let done = catch_unwind(AssertUnwindSafe(|| pdf_extract::output_doc(doc, &mut out)));
     (raw, matches!(done, Ok(Ok(()))))
 }
 
-/// Reads each page alone, and returns the text and how many pages failed. The page tree of the document is not usable
-/// after this.
-fn read_page_by_page(doc: &mut Document, pages: &[ObjectId]) -> (String, usize) {
-    let mut texts: Vec<(String, bool)> = pages.iter().map(|page| read_page(doc, *page)).collect();
-    if texts.iter().any(|(_, complete)| !complete) {
+/// The height of a page as a viewer shows it, in points, or 0.
+fn shown_height(doc: &Document, page: ObjectId) -> u32 {
+    let entry = |key: &[u8]| {
+        let mut dict = doc.get_dictionary(page).ok()?;
+        // What a page does not say comes from the page tree. A tree can be a circle.
+        for _ in 0..50 {
+            if let Ok(found) = dict.get_deref(key, doc) {
+                return Some(found);
+            }
+            dict = dict.get_deref(b"Parent", doc).ok()?.as_dict().ok()?;
+        }
+        None
+    };
+    let edges = |key: &[u8]| {
+        let list = entry(key)?.as_array().ok()?;
+        let n: Vec<f32> = list.iter().filter_map(|o| doc.dereference(o).ok()?.1.as_float().ok()).collect();
+        <[f32; 4]>::try_from(n).ok()
+    };
+    let Some(media) = edges(b"MediaBox") else { return 0 };
+    let size = |a: usize| {
+        let of = |b: [f32; 4]| (b[a].min(b[a + 2]), b[a].max(b[a + 2]));
+        let (low, high) = of(media);
+        // Only the part of it that is on the page counts.
+        let part = edges(b"CropBox").map(of).map(|(l, h)| h.min(high) - l.max(low)).filter(|s| *s > 0.0);
+        part.unwrap_or(high - low)
+    };
+    let sideways = entry(b"Rotate").and_then(|r| r.as_i64().ok()).is_some_and(|r| r % 180 != 0);
+    size(if sideways { 0 } else { 1 }).round().clamp(0.0, 1e6) as u32
+}
+
+/// One page that was read alone.
+struct Page {
+    text: String,
+    /// The reader came to the end.
+    complete: bool,
+    pieces: Vec<Piece>,
+    /// What is left of the limits after it.
+    left: Limits,
+    /// There was more text on it than the limits allow.
+    cut: bool,
+}
+
+/// Reads each page alone, and returns the text, how many pages failed, where the text is, and if that is not all. The page
+/// tree of the document is not usable after this.
+fn read_page_by_page(doc: &mut Document, pages: &[ObjectId]) -> (String, usize, Vec<Vec<Piece>>, bool) {
+    let mut left = Limits::default();
+    // The first page with text that is not kept. What comes after it is not kept either.
+    let mut cut = usize::MAX;
+    let mut read: Vec<(Page, Limits)> = vec![];
+    for (i, page) in pages.iter().enumerate() {
+        let before = if cut == usize::MAX { left } else { Limits::NONE };
+        let found = read_page(doc, *page, before);
+        if found.cut {
+            cut = cut.min(i);
+        }
+        left = found.left;
+        read.push((found, before));
+    }
+    if read.iter().any(|(page, _)| !page.complete) {
         // A font that the reader cannot use must not hide the text in the other fonts of the page.
         mute_bad_fonts(doc);
-        for (page, (text, complete)) in pages.iter().zip(&mut texts) {
-            if !*complete {
-                let (again, _) = read_page(doc, *page);
-                if again.trim().len() > text.trim().len() {
-                    *text = again;
+        for (i, page) in pages.iter().enumerate() {
+            let (old, before) = &mut read[i];
+            if old.complete {
+                continue;
+            }
+            // With what the first attempt took, and what is left now.
+            let limits = if i > cut { Limits::NONE } else { left.plus(before.minus(old.left)) };
+            let again = read_page(doc, *page, limits);
+            if again.text.trim().len() > old.text.trim().len() {
+                if i <= cut {
+                    left = again.left;
+                    cut = if again.cut { i } else { cut };
                 }
+                *old = Page { complete: false, ..again };
             }
         }
     }
-    let failed = texts.iter().filter(|(_, complete)| !complete).count();
-    (texts.into_iter().map(|(text, _)| text).collect::<Vec<_>>().join("\n"), failed)
+    let failed = read.iter().filter(|(page, _)| !page.complete).count();
+    let (mut texts, mut pieces) = (vec![], vec![]);
+    for (i, (page, _)) in read.into_iter().enumerate() {
+        texts.push(page.text);
+        pieces.push(if i > cut { vec![] } else { page.pieces });
+    }
+    (texts.join("\n"), failed, pieces, cut != usize::MAX)
 }
 
 /// Reads one page. It makes the page the only one of the document: to look for a page by its number, the reader goes
 /// through the whole page tree each time. The page still knows its parent, from which it can inherit.
-fn read_page(doc: &mut Document, page: ObjectId) -> (String, bool) {
+fn read_page(doc: &mut Document, page: ObjectId, limits: Limits) -> Page {
     let root = doc.catalog().and_then(|c| c.get(b"Pages")).and_then(Object::as_reference);
     match root.and_then(|root| doc.get_dictionary_mut(root)) {
         Ok(root) => root.set("Kids", vec![Object::Reference(page)]),
-        Err(_) => return (String::new(), false),
+        Err(_) => return Page { text: String::new(), complete: false, pieces: vec![], left: limits, cut: false },
     }
-    read(doc)
+    let mut recorder = Recorder::new(limits);
+    let (text, complete) = read(doc, &mut recorder);
+    recorder.finish_page();
+    let (left, cut) = (recorder.left(), recorder.full);
+    Page { text, complete, pieces: recorder.into_pages().into_iter().flatten().collect(), left, cut }
 }
 
 // ---------------------------------------------------------------- repairs
@@ -203,7 +317,7 @@ fn mute_bad_fonts(doc: &mut Document) {
             "Resources" => dictionary! { "Font" => dictionary! { "F" => font } },
             "Contents" => content,
         });
-        if !read_page(doc, page).1 {
+        if !read_page(doc, page, Limits::NONE).complete {
             let descendant = dictionary! { "Type" => "Font", "Subtype" => "CIDFontType2", "BaseFont" => "None", "FontDescriptor" => Dictionary::new() };
             let mute = dictionary! {
                 "Type" => "Font",
@@ -237,7 +351,8 @@ fn collapse(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn excerpt(text: &str, max: usize) -> Option<String> {
+/// The first `max` characters, cut at a word boundary.
+pub fn excerpt(text: &str, max: usize) -> Option<String> {
     if text.is_empty() {
         return None;
     }
@@ -317,12 +432,73 @@ mod tests {
         assert_eq!(text(file), ("One two three. Page two".into(), 3, 0));
     }
 
+    /// The HTML of the text view, from the bytes of a PDF.
+    fn article(pdf: Vec<u8>) -> String {
+        let t = extract(&pdf).unwrap();
+        crate::reflow::reflow(t.pieces, &t.heights, t.cut, 10_000).unwrap().html.replace('\n', "")
+    }
+
+    #[test]
+    fn the_places_of_the_text() {
+        let widths = format!("<< /Type /Font /Subtype /TrueType /BaseFont /X /Encoding /WinAnsiEncoding /FirstChar 32 /LastChar 126 /Widths [{}] >>", "500 ".repeat(95));
+        let page = "BT /F0 10 Tf 50 700 Td (Two words) Tj 0 -12 Td (go on here) Tj 0 -40 Td (Next one.) Tj ET BT 0 10 -10 0 20 300 Tm /F0 1 Tf (arXiv) Tj ET";
+        // The right page after a bad one, which is read alone.
+        assert_eq!(
+            article(pdf(&[&widths], &[page, "/X Do", page], &[])),
+            "<span data-page=\"1\" data-height=\"800\"></span><p>Two words go on here</p><p>Next one.</p><span data-page=\"2\" data-height=\"800\" data-empty=\"1\"></span>\
+             <span data-page=\"3\" data-height=\"800\"></span><p>Two words go on here</p><p>Next one.</p>"
+        );
+    }
+
+    #[test]
+    fn the_height_of_a_page_as_it_is_shown() {
+        let height = |entries: &str| {
+            let mut doc = Document::with_version("1.4");
+            let tree = doc.add_object(Dictionary::new());
+            let page = doc.add_object(dictionary! { "Type" => "Page", "Parent" => tree });
+            let mut dict = Dictionary::new();
+            for part in entries.split(';').filter(|p| !p.is_empty()) {
+                let (key, value) = part.split_once(' ').unwrap();
+                let numbers: Vec<Object> = value.split(' ').map(|n| Object::Integer(n.parse().unwrap())).collect();
+                dict.set(key, if numbers.len() == 1 { numbers[0].clone() } else { Object::Array(numbers) });
+            }
+            doc.set_object(tree, dict);
+            shown_height(&doc, page)
+        };
+        assert_eq!(height("MediaBox 0 0 600 800"), 800);
+        assert_eq!(height("MediaBox 0 0 600 800;Rotate 90"), 600);
+        assert_eq!(height("MediaBox 0 0 600 800;CropBox 10 100 590 900"), 700);
+        assert_eq!(height("MediaBox 0 800 600 0"), 800);
+        assert_eq!(height(""), 0);
+    }
+
     #[test]
     fn a_bad_page_does_not_take_the_others_along() {
         let bad = "BT /F0 12 Tf 50 700 Td (before) Tj ET /X Do BT /F0 12 Tf 50 600 Td (after) Tj ET";
         let good = "BT /F0 12 Tf 50 700 Td (good) Tj ET";
         // `/X` does not exist.
         assert_eq!(text(pdf(&[HELVETICA], &[good, bad, good], &[])), ("good before good".into(), 3, 1));
+    }
+
+    #[test]
+    fn a_page_that_is_read_twice_keeps_its_place_when_the_text_is_cut() {
+        let bad = "BT /F1 12 Tf 50 700 Td (x) Tj ET BT /F0 12 Tf 50 600 Td (body text) Tj ET";
+        let mut doc = Document::load_mem(&pdf(&[HELVETICA, BAD_FONT], &[bad, bad], &[])).unwrap();
+        let pages: Vec<ObjectId> = doc.page_iter().collect();
+        let (text, failed, pieces, cut) = read_page_by_page(&mut doc, &pages);
+        assert_eq!((collapse(&text).as_str(), failed, cut), ("body text body text", 2, false));
+        assert!(pieces.iter().all(|p| !p.is_empty()));
+        // Room for one page only.
+        let few = read_page(&mut doc, pages[0], Limits { text: 4, pieces: 10 });
+        assert!(few.cut && few.text.contains("body text"));
+    }
+
+    #[test]
+    fn text_far_outside_of_the_page_is_left_out() {
+        let page = "BT /F0 12 Tf 50 700 Td (Here) Tj ET BT /F0 12 Tf 1000000000 700 Td (far) Tj ET BT /F0 12 Tf 50 -99999 Td (below) Tj ET";
+        assert_eq!(article(pdf(&[HELVETICA], &[page], &[])), "<span data-page=\"1\" data-height=\"800\"></span><p>Here</p>");
+        // The search still has it.
+        assert!(text(pdf(&[HELVETICA], &[page], &[])).0.contains("far"));
     }
 
     #[test]

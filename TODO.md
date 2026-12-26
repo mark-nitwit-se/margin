@@ -43,13 +43,17 @@ BookOrbit is the model for how the project is packaged and run, as well as for t
 
 ### Reading
 
-- [ ] **PDF text view.** Reflow a PDF into ordinary text, so that the typography settings apply. Also a snapshot tool for figures, and a download with annotations. Listening could work with it too: the text layer of a PDF has no reliable order, so today only articles can be read aloud.
+- [ ] **A snapshot tool for the figures of a PDF.** The text view has no images: a figure is only its caption.
+- [ ] **Download a PDF with its highlights and notes in it.**
+- [ ] **Text of a scanned PDF (OCR).** Today the text view says that the PDF is a scan.
+- [ ] **A better text view of a PDF** (`reflow.rs`): bold and italic, tables as tables (today each row is a line), nested lists and lists with letters, and text from right to left. Raise `REFLOW_VERSION` with it: old PDFs without a highlight in the text then get the new one at the next start.
 - [ ] **Listen with media keys and on the lock screen.** The Media Session API needs an audio element, and the speech of the browser has none.
 - [ ] **The language of a page.** The server does not keep the `lang` of a saved page, only that of parts of the text. So the reader guesses the language for the voice (`language.ts`: 12 languages and some alphabets). A short text, or one in another language, gets the voice of the device.
 
 ### Highlights and notes
 
 - [ ] **Resize a highlight** with drag handles.
+- [ ] **Show a highlight in both views of a PDF.** Today each view marks its own, and the Notebook has all. It needs a map between the text of a page (pdf.js) and the text view (`reflow.rs`), which can differ in hyphens, order and running headers.
 - [ ] **Highlights on images and tables.**
 - [ ] **Daily review.** Show past highlights again on a schedule (the Readwise Highlights side of the product). Decide if this is in scope.
 - [ ] **Notebook export template.** An editable template for the Markdown export.
@@ -92,6 +96,8 @@ No agent can see the app window, so a person must check these.
 
 - [ ] The app connects to a server, signs in and loads the library (requests go through the Tauri HTTP plugin). An invitation link works in the server address field.
 - [ ] PDF text selection and highlights in the macOS WebKit engine. All tests so far were in Chromium.
+- [ ] The text view of a PDF (`X`), also in Safari and Firefox: a highlight over the line "Page 12" does not have the label in its text, and the three layouts, the print and the switch at the same place work. On a phone: the hint, and a selection with a finger over such a line.
+- [ ] The text view of real PDFs: a paper with two columns, a report with tables, a book and a slide deck. All tests so far were with generated ones.
 - [ ] The stored images of an article show in the app, also when the original site is gone (they are fetched through the HTTP plugin).
 - [ ] PDF upload and import file choice through the app (multipart upload through the HTTP plugin).
 - [ ] A large import upload: the CSV and the ZIP file (hundreds of MB) of Readwise Reader. The HTTP plugin may hold all of it in memory.
@@ -183,6 +189,10 @@ The phone layout was only seen in a browser pane of 375 and 320 px that emulates
 - [ ] Import format details not confirmed against real exports: the newer Instapaper `Tags` column, the Raindrop menu path in the help text.
 - [ ] Documents from the content ZIP of an import have no author and no publication date. The export does not have them.
 - [ ] A PDF that got no search text from an older version of the reader stays without it. A document that is ready cannot be read again; only a new upload or import helps.
+- [ ] A PDF whose text view failed (`pdf_text` is `failed`) is tried again only by a new `REFLOW_VERSION`, except when its file was missing. A button for it.
+- [ ] The PDF reader (`pdf-extract`) gives no text for some fonts, seen with Chinese in a PDF of XeLaTeX. That text is missing in the search. The text view says "Page 2 has no text.", also for a page that is really blank.
+- [ ] Running headers of a PDF that change often (a section of two pages), or that stand on few pages, can stay in the text view. A page number with no pattern too. The heading of a table that repeats on most pages goes.
+- [ ] Listening to the text view of a PDF also speaks the numbers of its footnotes. The PDF does not say which small number is a footnote.
 - [ ] The PDF reader drops some images, it seems those whose data starts with a line break. The page then counts as failed, and text after the image can be missing. Seen in a generated PDF only.
 - [ ] The last word of a PDF page and the first word of the next become one word when both are on the same height of the page, for example with one line on each page.
 - [ ] No request log. Add a trace layer for debugging.
