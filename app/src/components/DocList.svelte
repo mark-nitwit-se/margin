@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { connection } from '../lib/connection.svelte';
   import { app, isFilterQuery, LOCATION_LABEL } from '../lib/state.svelte';
   import type { Location } from '../lib/types';
@@ -44,8 +45,13 @@
     if (open) node.scrollIntoView({ block: 'nearest' });
   }
 
+  // Another device can change the query while the user types here. Then their text stays.
+  let shownQuery = '';
+  let shownView = '';
   $effect(() => {
-    draftQuery = savedQuery;
+    const [id, query] = [saved?.id ?? '', savedQuery];
+    if (id !== shownView || untrack(() => draftQuery) === shownQuery) draftQuery = query;
+    [shownView, shownQuery] = [id, query];
   });
   $effect(() => {
     void v;

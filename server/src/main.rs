@@ -9,6 +9,7 @@ mod convert;
 mod db;
 mod digest;
 mod error;
+mod events;
 mod exports;
 mod feeds;
 mod filter;
@@ -29,6 +30,8 @@ mod api_token_tests;
 mod bulk_tests;
 #[cfg(test)]
 mod content_tests;
+#[cfg(test)]
+mod events_tests;
 #[cfg(test)]
 mod exports_tests;
 #[cfg(test)]
@@ -75,6 +78,8 @@ pub struct AppState {
     pub imports: db::Turns,
     /// Documents that were opened during a long change of their user.
     pub opened: db::Opened,
+    /// The clients that wait for changes.
+    pub live: events::Live,
 }
 
 /// An environment variable. An empty one counts as not set: Compose passes on empty values.
@@ -256,7 +261,7 @@ async fn serve() -> anyhow::Result<()> {
     jobs::prune(&mut conn, 30, chrono::Utc::now()).await?;
     drop(conn);
     let auth = Arc::new(auth::Auth::new(setup_token(), trust_proxy));
-    let state = AppState { db: pool, http, data_dir, auth, open_registration, jobs: Arc::default(), turns: db::Turns::default(), importing: Arc::default(), imports: db::Turns::default(), opened: db::Opened::default() };
+    let state = AppState { db: pool, http, data_dir, auth, open_registration, jobs: Arc::default(), turns: db::Turns::default(), importing: Arc::default(), imports: db::Turns::default(), opened: db::Opened::default(), live: events::Live::default() };
 
     // Before the worker and the first request: a file that no import knows is a leftover now, not an upload in progress.
     content::clean_up(&state).await;
@@ -272,6 +277,9 @@ async fn serve() -> anyhow::Result<()> {
     // One worker runs the background jobs, one at a time.
     let (stop, stopped) = tokio::sync::watch::channel(false);
     let worker = tokio::spawn(jobs::run_worker(state.clone(), jobs::Config::from_env(), stopped.clone()));
+
+    // Before the first request, so that little can happen that no stream hears of.
+    tokio::spawn(events::listen(state.live.clone(), state.db.clone()));
 
     // Refresh the feeds in the background.
     let bg = state.clone();
@@ -308,9 +316,11 @@ async fn serve() -> anyhow::Result<()> {
         state.auth.announce_setup();
     }
     tracing::info!("margin-server listens on http://{bind}");
+    let live = state.live.clone();
     tokio::spawn(async move {
         stop_signal().await;
         tracing::info!("stopping");
+        live.stop();
         let _ = stop.send(true);
     });
     let mut stopping = stopped.clone();

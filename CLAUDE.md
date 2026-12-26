@@ -50,6 +50,7 @@ A self-hosted read-later app in the style of Readwise Reader: save links, PDFs a
 | `server/src/isolation_tests.rs` | Tries every route as another user |
 | `server/src/sync.rs` | What changed since a number (`GET /api/sync`), and the content of many documents for a local copy |
 | `server/src/sync_tests.rs` | Which statement gives which row a new number, and a client that must end with what the lists say |
+| `server/src/events.rs` | `GET /api/events`: tells the clients of a user that something changed, and the connection that hears it from the database |
 | `server/src/filter.rs` | Query language of filtered views, compiled to SQL. `filter_cases.json` has the cases that `filter.ts` is tested with too. |
 | `server/src/web.rs` | The files of the web app, and how long a browser may keep them |
 | `scripts/` | Backup and restore of a Compose installation (bash, also works with the 3.2 of macOS) |
@@ -67,6 +68,9 @@ A self-hosted read-later app in the style of Readwise Reader: save links, PDFs a
 | `app/src/lib/lists.ts`, `filter.ts` | The lists, counts and search of the server, and its query language, on the rows of the copy. Pure functions. |
 | `app/src/lib/syncrules.ts` | How a sync goes into the copy, which texts it keeps, and the rule for reading progress. Pure functions. |
 | `app/src/lib/sync.svelte.ts` | The loop that keeps the copy current, and the choice of this device |
+| `app/src/lib/push.ts` | Keeps the stream of `GET /api/events` open: when, how long to wait after each kind of end, and when a regular sync is not needed. No browser code. |
+| `app/src/lib/schedule.ts` | When the next round of the sync starts, and what may put it off. No browser code. |
+| `app/src/lib/reload.ts` | How often the lists load again because of changes elsewhere, and not while the user types or has a dialog open. No browser code. |
 | `app/src/lib/reach.ts`, `connection.svelte.ts` | Knows if the server can be reached, and refuses changes that cannot wait when it cannot. The rules are in `reach.ts`. The other file makes the one `connection` of the app. |
 | `app/src/lib/drafts.ts`, `app/src/components/NoteField.svelte` | The rules for a note that the server does not have yet (pure functions), and the one field for notes |
 | `app/src/lib/fill.ts` | Brings the texts and then the files that a device keeps. `sync.svelte.ts` gives it what it needs, so `node --test` runs it. |
@@ -139,6 +143,7 @@ On this machine a hook blocks type checks, tests and builds unless the Bash time
   - A new column of a synced table goes in the trigger of that table, or in the list of columns that do not count in `sync_tests.rs`. Leave out what no client shows and what the server writes by itself all the time (`last_fetched_at`, `url_key`, `file_path`).
   - A new table of a user that clients need gets `user_id` and `rev`, the triggers for insert and update, one for delete that writes `sync_deleted`, and a part in `sync.rs`. A table that only adds to a document touches the document (`sync_touch_documents`).
   - A row that is deleted for good must leave a row in `sync_deleted`, which stays for 90 days. Highlights that go with their document do not.
+- **Push.** `sync_next` sends a `NOTIFY` for each transaction and user, so a change needs no code for it. What changes a counter without `sync_next` sends it itself (see `restart_user`). `events.rs` tells the streams of that user, and a client answers `changed` with a normal round. Never put anything of the library in a stream. A stream is only a hint: every client must also work without one (polling every 30 seconds), and nothing about being offline follows from a stream that breaks. A handler that ends sessions calls `state.live.recheck(&user)` after its commit. In the UI one tab has the stream (the lock `…:push`, or a lease in the copy where the browser has no locks) and tells the others over the channel of the copy. What the server told is open until a pull that started later has worked (`asked` in `schedule.ts`): no rule may skip or replace a round before that. A change to the times or the reasons of rounds goes in `schedule.ts` with a test. A change elsewhere loads the lists through `reloads.ask()`, never with `loadDocs` directly.
 - **SQL** uses `sqlx::query` with `$1` parameters, never the `query!` macros: a build must not need a database.
 - **Schema changes** are a new numbered file in `server/migrations/`. Never edit a file that is committed.
 - **Text from outside** goes through `db::clean` before it is stored: PostgreSQL cannot store the NUL character.

@@ -367,3 +367,75 @@ test('a file that nobody needs any more says nothing about the connection', asyn
   await settle();
   assert.deepEqual([file.error.status, s.log], [0, ['GET /f']]);
 });
+
+/** A stream that the test writes. */
+function streamOf() {
+  const s = {};
+  const body = new ReadableStream({ start: (c) => Object.assign(s, { say: (text) => c.enqueue(new TextEncoder().encode(text)), end: () => c.close(), fail: () => c.error(new TypeError('network error')) }) });
+  s.answer = () => new Response(body, { headers: { 'Content-Type': 'text/event-stream' } });
+  return s;
+}
+
+test('a stream says nothing about the connection, and nobody waits for it', async () => {
+  const stream = streamOf();
+  const s = setUp({ '/api/events': stream.answer, '/api/health': health, '/up': () => after(120_000, () => Response.json(1)) });
+  const heard = [];
+  const open = watch(s.requests.events('/api/events', (text) => heard.push(text), new AbortController().signal));
+  await settle();
+  stream.say('one');
+  await settle();
+  stream.say('two');
+  await settle();
+  assert.deepEqual([heard, open.done], [['one', 'two'], false]);
+  const quiet = watch(s.requests.whenQuiet());
+  await settle();
+  assert.equal(quiet.done, true);
+  // One check that nobody answers in time, while an upload runs: there is no second one because of the stream.
+  s.answers['/api/health'] = hang;
+  watch(s.requests.change('POST', '/up', new FormData()));
+  watch(s.reach.check());
+  await pass(60_000);
+  assert.equal(s.log.filter((l) => l === 'GET /api/health').length, 1);
+  assert.equal(open.done, false);
+  s.answers['/api/health'] = health;
+  // It breaks: no check, no error.
+  const n = s.log.length;
+  stream.fail();
+  await settle();
+  assert.deepEqual([open.done, open.error, s.log.length, s.reach.away], [true, undefined, n, false]);
+});
+
+test('a stream ends when the app goes offline, and one that does not open asks if the server is there', async () => {
+  const s = setUp({ '/api/events': streamOf().answer, '/x': broken, '/api/health': broken });
+  const open = watch(s.requests.events('/api/events', () => {}, new AbortController().signal));
+  await settle();
+  watch(s.requests.read('/x', async () => 'copy'));
+  await settle();
+  assert.deepEqual([s.reach.offline, open.error?.status], [true, 0]);
+  const gone = setUp({ '/api/events': broken, '/api/health': broken });
+  const failed = watch(gone.requests.events('/api/events', () => {}, new AbortController().signal));
+  await settle();
+  assert.deepEqual([failed.error.status, gone.reach.offline, gone.told.refused], [0, true, 0]);
+  // The errors of Margin.
+  for (const status of [404, 429, 503]) {
+    const t = setUp({ '/api/events': () => Response.json({ error: 'no' }, { status }), '/api/health': health });
+    const w = watch(t.requests.events('/api/events', () => {}, new AbortController().signal));
+    await settle();
+    assert.deepEqual([w.error.status, t.log.length, t.reach.away], [status, 1, false]);
+  }
+});
+
+test('the changes of this client land first, but not for ever', async () => {
+  const s = setUp({ '/w': slowly(500, () => Response.json(1)), '/hangs': hang, '/up': hang, '/api/health': health });
+  watch(s.requests.change('PATCH', '/w', {}));
+  watch(s.requests.change('POST', '/up', new FormData()));
+  const landed = watch(s.requests.whenChangesLand());
+  for (let i = 0; i < 4; i++) await pass(100);
+  assert.equal(landed.done, false);
+  for (let i = 0; i < 3; i++) await pass(100);
+  assert.equal(landed.done, true);
+  watch(s.requests.change('PATCH', '/hangs', {}));
+  const late = watch(s.requests.whenChangesLand());
+  for (let i = 0; i < 31; i++) await pass(100);
+  assert.equal(late.done, true);
+});

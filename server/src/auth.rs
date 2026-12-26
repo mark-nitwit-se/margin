@@ -228,18 +228,23 @@ mod bearer_tests {
     }
 }
 
+/// The sessions that work at the time `$1`. In one place, so that a request and a stream that stays open agree.
+macro_rules! good_sessions {
+    () => {
+        " FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.expires_at > $1 AND u.disabled_at IS NULL AND u.email IS NOT NULL"
+    };
+}
+
 async fn authenticate(state: &AppState, headers: &HeaderMap) -> Result<User, AppError> {
     let token = bearer(headers).ok_or_else(signed_out)?;
     let now = db::now();
     let mut conn = state.db.acquire().await?;
-    let row: Option<(String, DateTime<Utc>, UserId, String, String, String)> = sqlx::query_as(
-        "SELECT s.id, s.last_used_at, u.id, u.email, u.name, u.role FROM sessions s JOIN users u ON u.id = s.user_id
-         WHERE s.token_hash = $1 AND s.expires_at > $2 AND u.disabled_at IS NULL AND u.email IS NOT NULL",
-    )
-    .bind(hash_token(token))
-    .bind(now)
-    .fetch_optional(&mut *conn)
-    .await?;
+    let row: Option<(String, DateTime<Utc>, UserId, String, String, String)> =
+        sqlx::query_as(concat!("SELECT s.id, s.last_used_at, u.id, u.email, u.name, u.role", good_sessions!(), " AND s.token_hash = $2"))
+            .bind(now)
+            .bind(hash_token(token))
+            .fetch_optional(&mut *conn)
+            .await?;
     let (session, last_used, id, email, name, role) = row.ok_or_else(signed_out)?;
     if now - last_used > Duration::minutes(TOUCH_MINUTES) {
         sqlx::query("UPDATE sessions SET last_used_at = $1, expires_at = $2 WHERE id = $3")
@@ -251,6 +256,16 @@ async fn authenticate(state: &AppState, headers: &HeaderMap) -> Result<User, App
         sqlx::query("UPDATE users SET last_active_at = $1 WHERE id = $2").bind(now).bind(&id).execute(&mut *conn).await?;
     }
     Ok(User { id, email, name, role, session })
+}
+
+/// If this session has not ended, for a request that is open for long.
+pub async fn session_is_good(db: &sqlx::PgPool, user: &UserId, session: &str) -> sqlx::Result<bool> {
+    sqlx::query_scalar(concat!("SELECT EXISTS (SELECT 1", good_sessions!(), " AND s.id = $2 AND s.user_id = $3)"))
+        .bind(db::now())
+        .bind(session)
+        .bind(user)
+        .fetch_one(db)
+        .await
 }
 
 /// Finds the user of an API token, for the routes that a token opens. Every failure gives the same answer.

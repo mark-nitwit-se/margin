@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { api } from '../lib/api';
   import { app, LOCATION_LABEL } from '../lib/state.svelte';
   import type { HomeSection } from '../lib/home';
@@ -47,6 +48,8 @@
   });
 
   async function load() {
+    // A new load, after a change on another device, leaves the user where they are.
+    const [atDoc, atQuote] = untrack(() => [continuing[ci]?.id, highlights[hi]?.id]);
     try {
       [continuing, recent, feed, highlights] = await Promise.all([
         api.docs({ location: 'library', sort: 'continue', limit: 8 }),
@@ -54,9 +57,10 @@
         api.docs({ location: 'feed', seen: false, limit: 6 }),
         api.allHighlights(),
       ]);
-      ci = Math.min(ci, Math.max(0, continuing.length - 1));
-      // A new load, after a change on another device, leaves the user where they are.
-      if (!loaded || hi >= highlights.length) hi = highlights.length ? Math.floor(Date.now() / 86400000) % highlights.length : 0;
+      const [doc, quote] = [continuing.findIndex((d) => d.id === atDoc), highlights.findIndex((h) => h.id === atQuote)];
+      ci = doc >= 0 ? doc : Math.min(ci, Math.max(0, continuing.length - 1));
+      if (quote >= 0) hi = quote;
+      else if (!loaded || hi >= highlights.length) hi = highlights.length ? Math.floor(Date.now() / 86400000) % highlights.length : 0;
       loaded = true;
     } catch (e) {
       app.error(e);

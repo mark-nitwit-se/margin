@@ -330,6 +330,7 @@ pub async fn reset_password(State(state): State<AppState>, client: Client, heade
     set_password(&mut tx, &id, &hash, None).await?;
     let answer = signed_in(&mut tx, &id, &device_name(body.device.as_deref(), &headers)).await?;
     tx.commit().await?;
+    state.live.recheck(&id);
     state.auth.good_attempt(&auth::LINKS, &client.0);
     if let Some(email) = link.email {
         state.auth.forget_attempts(&auth::SIGN_IN_ACCOUNT, &email);
@@ -366,6 +367,7 @@ pub async fn sign_out(State(state): State<AppState>, user: User) -> ApiResult<Js
     sqlx::query("DELETE FROM sessions WHERE id = $1 AND user_id = $2").bind(&user.session).bind(&user.id).execute(&mut *tx).await?;
     delete_tickets(&mut tx, &user.id).await?;
     tx.commit().await?;
+    state.live.recheck(&user.id);
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -412,6 +414,7 @@ pub async fn change_password(State(state): State<AppState>, user: User, Json(bod
     let mut tx = state.db.begin().await?;
     set_password(&mut tx, &user.id, &hash, Some(&user.session)).await?;
     tx.commit().await?;
+    state.live.recheck(&user.id);
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -437,6 +440,7 @@ pub async fn end_session(State(state): State<AppState>, user: User, Path(id): Pa
     }
     delete_tickets(&mut tx, &user.id).await?;
     tx.commit().await?;
+    state.live.recheck(&user.id);
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -444,6 +448,7 @@ pub async fn end_other_sessions(State(state): State<AppState>, user: User) -> Ap
     let mut tx = state.db.begin().await?;
     let ended = end_sessions(&mut tx, &user.id, Some(&user.session)).await?;
     tx.commit().await?;
+    state.live.recheck(&user.id);
     Ok(Json(json!({ "ended": ended })))
 }
 
@@ -594,6 +599,7 @@ async fn remove_user_rows(state: &AppState, id: &UserId) -> Result<(Vec<Option<S
         db::seed_views(&mut tx, &owner).await?;
     }
     tx.commit().await?;
+    state.live.recheck(id);
     Ok((files, !others))
 }
 
@@ -678,6 +684,7 @@ pub async fn update_user(State(state): State<AppState>, admin: Admin, Path(id): 
         sqlx::query("DELETE FROM account_links WHERE user_id = $1").bind(&id).execute(&mut *tx).await?;
     }
     tx.commit().await?;
+    state.live.recheck(&id);
     Ok(Json(json!({ "ok": true })))
 }
 

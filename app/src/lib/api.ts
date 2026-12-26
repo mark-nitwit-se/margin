@@ -115,6 +115,9 @@ export function madeOf(docId: string, id: string, { text, note, color, tags, sta
 /** Ends when the user waits for nothing of the server, or after some seconds. What comes in the background waits for this. */
 export const whenQuiet = () => requests.whenQuiet();
 
+/** Ends when no change of this client is on its way, or after some seconds. */
+export const whenChangesLand = () => requests.whenChangesLand();
+
 export const api = {
   /** Offline, a copy means that somebody is signed in, which is all that the start of the app asks. */
   status: () => read<ServerStatus>('/api/status', async () => ({ name: 'margin-server', version: '', setup_required: false, registration_open: false })),
@@ -348,6 +351,8 @@ export const api = {
   copyMissingImages: () => change<{ queued: number }>('POST', '/api/images/missing'),
   /** What changed since a number, or everything. The next page needs only `next` of the one before. */
   sync: (from: { since?: number; next?: string }) => requests.whileOnline(req<SyncAnswer>('GET', '/api/sync' + qs(from))),
+  /** The stream that says when something changed. See `push.ts`. */
+  events: (heard: (text: string) => void, signal: AbortSignal) => requests.events('/api/events', heard, signal),
   /** A file for the copy on this device: the PDF of a document (`PDF`), or the image with this hash. */
   fetchFile: (doc: string, name: string, signal: AbortSignal) =>
     name === PDF ? requests.blob(`/api/documents/${doc}/file`, 'application/pdf', signal) : requests.blob(`/api/documents/${doc}/images/${name}`, 'image/', signal),

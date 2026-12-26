@@ -24,7 +24,6 @@ BookOrbit is the model for how the project is packaged and run, as well as for t
   - [ ] **Full text search offline,** with the results of the server. Today it looks in titles, authors, sites, summaries, notes and tags.
   - [ ] **The Daily Digest offline,** and the filters `import:` and `published:`. A sync does not have the columns `import_id` and `published_time`, nor the digest.
   - [ ] **Every read from the copy,** also online, so that lists and documents show without a wait. Needs the search first.
-- [ ] **Push channel.** Replace polling with server-sent events (or a websocket). Sync needs it too: `sync_next` in the database can send a `NOTIFY` with the user, which PostgreSQL delivers after the commit, and the client then asks `GET /api/sync`.
 - [ ] **API version.** Put the API under `/api/v1` and state what is stable, before the extension, the command line tool and mobile apps depend on it.
 
 ### Getting content in
@@ -203,7 +202,14 @@ The phone layout was only seen in a browser pane of 375 and 320 px that emulates
 
 ### UI
 
-- [ ] A server that hangs in place of being off makes a start without a connection take about 3.4 seconds. In an open app, a list waits for it for up to 19 seconds before the copy shows it: a shorter wait would call a slow server offline. A window in which nobody does anything sees up to 30 seconds late that the server is gone.
+- [ ] A server that hangs in place of being off makes a start without a connection take about 3.4 seconds. In an open app, a list waits for it for up to 19 seconds before the copy shows it: a shorter wait would call a slow server offline. A window in which nobody does anything sees up to 45 seconds late that the server is gone, if the connection ends without a word (the heartbeat of `GET /api/events` is missed for 40 seconds).
+- [ ] Check in the window of the desktop app that a change on another device shows within a second (`GET /api/events`). By its source, `tauri-plugin-http` gives a body as it comes. If it did not, the app would ask every 30 seconds as before.
+- [ ] While a link is processing, the app asks `GET /api/counts` every few seconds. Since the server tells of changes, this is needed only without a stream. Take it out, or let it wait while there is one.
+- [ ] A device that loses its connection without a word can hold its place among the six streams of a user (`events.rs`) until the system of the server gives up the connection, at most an hour. More than six then means polling for ten minutes.
+- [ ] Over plain http, a tab whose machine slept can lose its turn for the stream and still have it open, so for a while there are two in one browser.
+- [ ] A view, a folder or its name that another device changes replaces what the user types in the field of its name, if they stop for more than 3 seconds. The query of a view keeps the text.
+- [ ] The stream of changes uses one of the six connections that a browser opens to a server over HTTP/1.1. Behind a proxy with HTTP/2 this does not matter.
+- [ ] Not tested: the stream of changes through a real reverse proxy or Cloudflare, and in Safari and Firefox.
 - [ ] A change that waits for a server that hangs shows nothing until the answer or the end of the connection, which can take minutes.
 - [ ] With 50,000 documents on the device (measured on the Mac of the owner in Chromium), an offline list takes 80 to 140 ms and the first search after a start 220 ms, all on the main thread. The next searches take 60 ms. A phone is slower, and was not measured.
 - [ ] The offline lists compare text with `toLowerCase` of JavaScript, and the server with `lower()` of PostgreSQL. For unusual letters (the Turkish İ, for example) the results can differ.

@@ -133,7 +133,7 @@ Settings are environment variables:
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `DATABASE_URL` | the development database | Address of the PostgreSQL database: `postgres://user:password@host:5432/name` |
+| `DATABASE_URL` | the development database | Address of the PostgreSQL database: `postgres://user:password@host:5432/name`. Use a direct connection. Behind a pooler in transaction mode, such as PgBouncer, changes on other devices show only after up to 30 seconds. |
 | `POSTGRES_HOST`, `_PORT`, `_USER`, `_PASSWORD`, `_DB` | not set | The same in parts. `DATABASE_URL` wins. |
 | `MARGIN_BIND` | `127.0.0.1:7878` | Address to listen on |
 | `MARGIN_DATA_DIR` | `data` | Folder for uploaded files |

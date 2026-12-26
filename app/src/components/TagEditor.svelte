@@ -24,7 +24,7 @@
 
   let draft = $state('');
   /** The offered tag that Enter takes, chosen with the arrow keys. */
-  let chosen = $state(-1);
+  let chosenName = $state('');
 
   const clean = (text: string) => text.trim().toLowerCase().replace(/^#/, '').trim();
 
@@ -35,9 +35,12 @@
     return [...fits.filter((t) => t.startsWith(typed)), ...fits.filter((t) => !t.startsWith(typed))].slice(0, OFFERED);
   });
 
+  /** By its name, because a sync can bring other tags while the field is open. */
+  const chosen = $derived(offered.indexOf(chosenName));
+
   function put(name: string) {
     draft = '';
-    chosen = -1;
+    chosenName = '';
     if (name && !tags.includes(name)) onchange([...tags, name]);
   }
 
@@ -61,7 +64,7 @@
       e.preventDefault();
       // One step more than there are tags: none of them.
       const n = offered.length + 1;
-      chosen = ((chosen + 1 + (e.key === 'ArrowDown' ? 1 : -1) + n) % n) - 1;
+      chosenName = offered[((chosen + 1 + (e.key === 'ArrowDown' ? 1 : -1) + n) % n) - 1] ?? '';
     }
   }
 
@@ -84,7 +87,7 @@
     bind:this={input}
     bind:value={draft}
     onkeydown={onKey}
-    oninput={() => (chosen = -1)}
+    oninput={() => (chosenName = '')}
     onblur={add}
     placeholder={tags.length ? '' : 'Add a tag…'}
     aria-label="Add a tag"

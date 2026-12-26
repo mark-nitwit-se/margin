@@ -8,6 +8,7 @@ import type { AccountLink, Counts, Digest, Doc, Feed, FeedFolder, HomeLayout, Im
 import { count } from './drafts';
 import { localName } from './local';
 import { StuckError } from './order';
+import { Reloads } from './reload';
 import { sync } from './sync.svelte';
 import type { Changed } from './syncrules';
 import { applyTheme, readTheme } from './theme';
@@ -24,6 +25,8 @@ const SIGN_OUT_TIMEOUT = 4000;
 
 /** How many documents a list loads at a time. */
 const PAGE = 200;
+/** After a key in a field, the user still types for this long. */
+const TYPES = 3000;
 /** The most documents that the server gives in one answer. */
 const MAX_ROWS = 1000;
 /** The next page starts this many rows before the end of the list, to see that the list on the server still continues there. */
@@ -299,15 +302,19 @@ class AppState {
   private pollTimer: ReturnType<typeof setTimeout> | undefined;
   private processing = 0;
   private feedsPending = 0;
+  /** When the user last typed in a field. */
+  private typedAt = 0;
+  private reloads = new Reloads(() => this.connected && this.refreshQuietly(), () => this.inUse);
 
   constructor() {
+    window.addEventListener('input', () => (this.typedAt = Date.now()), true);
     whenSessionEnds(() => this.sessionEnded());
     connection.onRefused = () => this.sayOffline();
     connection.onBack = () => this.back();
     sync.onChanged = (changed, lists) => {
       if (!this.connected) return;
       this.reader?.synced(changed);
-      if (lists) this.refreshAll();
+      if (lists) this.reloads.ask();
     };
     sync.onSent = (sent, refused) => {
       if (!this.connected) return;
@@ -562,11 +569,25 @@ class AppState {
    * Loads what is on the screen again. The focus stays on its document. The list of an open document stays as it is until the
    * reader closes: items of "Unseen" that were just read would leave it, and "Previous" could not go back to them.
    */
-  private refreshAll() {
+  private async refreshAll() {
+    this.reloads.done();
     this.revision++;
     this.justClosed = true;
-    if (!this.openDocId || !this.fromList) this.loadDocs(true);
-    this.refreshMeta();
+    if (this.openDocId && this.fromList) return this.refreshMeta();
+    await Promise.all([this.loadDocs(true), this.refreshMeta(true)]);
+    // The list can be from before the job ended, and the counts from after it.
+    if (!this.processing && !this.openDocId && this.docs.some((d) => d.status === 'processing')) this.reloads.ask();
+  }
+
+  /** The same because of a change elsewhere. Under an open document nothing loads: its end does that, and the sidebar is enough. */
+  private refreshQuietly() {
+    if (this.openDocId) this.refreshMeta(true);
+    else this.refreshAll();
+  }
+
+  /** The user types or has something open that new lists could disturb. */
+  private get inUse(): boolean {
+    return (this.dialogOpen && !this.menuOpen) || this.editingHome || Date.now() - this.typedAt < TYPES;
   }
 
   /** Starts the app after a sign-in, a setup or a link. Errors of `request` go to the form. */
@@ -688,6 +709,7 @@ class AppState {
     this.held = null;
     clearTimeout(this.pollTimer);
     this.pollTimer = undefined;
+    this.reloads.stop();
     this.processing = this.feedsPending = 0;
     this.loadSeq++;
     this.viewsSeq++;
@@ -731,13 +753,14 @@ class AppState {
 
   // ------------------------------------------------------------ data
 
-  async refreshMeta() {
+  /** `withLists`: they load at the same time, so what the counts say is no reason to load them again. */
+  async refreshMeta(withLists = false) {
     const { epoch } = this;
     try {
       const [counts, tags, feeds] = await Promise.all([api.counts(), api.tags(), api.feeds(), this.loadViews()]);
       if (epoch !== this.epoch) return;
       [this.counts, this.tags, this.feeds] = [counts, tags, feeds];
-      this.noteProcessing(this.counts);
+      this.noteProcessing(this.counts, withLists);
       // The folder of the list can be gone, for example after a rename on another device. An open document stays open.
       const v = this.view;
       if (v.kind === 'feed' && v.folder && !this.openDocId && !this.hasFolder(v.folder)) this.navigate({ kind: 'feed', unseenOnly: false });
@@ -777,22 +800,18 @@ class AppState {
    * Keeps the UI current while the server fetches pages, reads PDFs and fetches new feeds. The counts are
    * polled about every 2 seconds, only while there is such work. When the number drops, the list reloads.
    */
-  private noteProcessing(counts: Counts): boolean {
+  private noteProcessing(counts: Counts, withLists = false) {
     const n = counts.processing ?? 0;
     const feeds = counts.feeds_pending ?? 0;
     const dropped = n < this.processing;
     const feedsDone = feeds < this.feedsPending;
     this.processing = n;
     this.feedsPending = feeds;
-    if (dropped) {
-      this.revision++;
-      this.loadDocs(true);
-    }
+    if (dropped && !withLists) this.reloads.ask();
     if (feedsDone) api.feeds().then((f) => (this.feeds = f), () => {});
     if ((dropped || feedsDone) && this.view.kind === 'import' && !this.openDocId) this.loadImports();
-    // A large backlog, such as an import, is polled less often: each poll can reload the list.
+    // A large backlog, such as an import, is polled less often.
     if ((n > 0 || feeds > 0) && !this.pollTimer) this.pollTimer = setTimeout(() => this.poll(), n > 100 ? 5000 : 2000);
-    return dropped;
   }
 
   private async poll() {
@@ -802,12 +821,9 @@ class AppState {
     try {
       const counts = await api.counts();
       this.counts = counts;
-      if (this.noteProcessing(counts)) {
-        [this.tags] = await Promise.all([api.tags(), this.loadViews()]);
-      } else if (this.docs.some((d) => d.status === 'processing')) {
-        // The count can stay the same when one job ends as another document arrives.
-        this.loadDocs(true);
-      }
+      this.noteProcessing(counts);
+      // The count can stay the same when one job ends as another document arrives.
+      if (this.docs.some((d) => d.status === 'processing')) this.reloads.ask();
     } catch {
       // The server may be restarting. Try again a little later.
       if (epoch === this.epoch && !this.pollTimer) this.pollTimer = setTimeout(() => this.poll(), 5000);

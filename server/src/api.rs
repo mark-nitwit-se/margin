@@ -7,7 +7,7 @@
 use crate::auth::{self, Caller, User, UserId};
 use crate::error::{ApiResult, AppError};
 use crate::filter::{push, Arg};
-use crate::{accounts, address, blobs, bulk, content, db, digest, exports, feeds, filter, full_text, import, jobs, parser, sync, AppState};
+use crate::{accounts, address, blobs, bulk, content, db, digest, events, exports, feeds, filter, full_text, import, jobs, parser, sync, AppState};
 use axum::body::Body;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, State};
@@ -170,6 +170,7 @@ pub fn routes(state: &AppState) -> (Router<AppState>, Vec<Route>) {
         .add(User, GET, "/api/images/missing", count_missing_images)
         .add(User, POST, "/api/images/missing", copy_missing_images)
         .add(User, GET, "/api/sync", sync::sync)
+        .add(User, GET, "/api/events", events::events)
         .add(User, POST, "/api/sync/content", sync::content)
         .add(User, GET, "/api/settings", get_settings)
         .add(User, PUT, "/api/settings", put_settings)

@@ -59,6 +59,7 @@ export class Reach {
   private wait = FIRST_WAIT;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private waiting = new Set<() => void>();
+  private streams = new Set<() => void>();
   private epoch = 0;
 
   /** `state` is where the three values live. In the app it is a state of Svelte. */
@@ -87,6 +88,7 @@ export class Reach {
     this.epoch++;
     this.checking = null;
     this.waiting.clear();
+    this.streams.clear();
     this.stay();
   }
 
@@ -151,7 +153,7 @@ export class Reach {
     if (this.away) return;
     this.state.away = true;
     this.wait = FIRST_WAIT;
-    for (const tell of [...this.waiting]) tell();
+    for (const tell of [...this.waiting, ...this.streams]) tell();
   }
 
   /** A part of an answer came, of whatever. */
@@ -171,6 +173,12 @@ export class Reach {
   whenLost(tell: () => void): () => void {
     this.waiting.add(tell);
     return () => this.waiting.delete(tell);
+  }
+
+  /** The same for a stream that is open for long. Nobody waits for it, so it is no reason to ask the server if it is there. */
+  whenStreamLost(tell: () => void): () => void {
+    this.streams.add(tell);
+    return () => this.streams.delete(tell);
   }
 
   /**

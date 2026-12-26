@@ -1,4 +1,4 @@
-import { api, ApiError, isSessionError, whenChanged, whenNeeded, whenQuiet } from './api';
+import { api, ApiError, isSessionError, whenChanged, whenChangesLand, whenNeeded, whenQuiet } from './api';
 import { connection } from './connection.svelte';
 import { copy } from './copy';
 import { isConflict } from './drafts';
@@ -6,8 +6,10 @@ import { hasRoom, MAX_FILE, PDF, planFiles, type FilePlan, type Files } from './
 import { Filler } from './fill';
 import { isFull, type LocalStore } from './local';
 import type { Flush } from './order';
+import { Push } from './push';
 import { before, canGo, documentOf, nextSend, sendQueue, stuck, waiting, type Problem, type Queued, type Scope } from './queue';
 import { syncRound } from './round';
+import { INSTEAD, Schedule, type RoundEnd } from './schedule';
 import { isNews, pull, sendProgress, Superseded, type Changed, type Keep } from './syncrules';
 import type { Highlight, User } from './types';
 
@@ -29,12 +31,6 @@ const GB = 1024 * MB;
 /** The choices for the space of the files, in bytes. The first counts until the user chooses. */
 export const LIMITS: [number, string][] = [[250 * MB, '250 MB'], [GB, '1 GB'], [5 * GB, '5 GB'], [0, 'No limit']];
 
-const EVERY = 30_000;
-/** After a change by this client. */
-const SOON = 1000;
-/** After a new change that has to wait, although the last tries failed. */
-const SOON_AGAIN = 3000;
-const LONGEST_WAIT = 300_000;
 /** Settings does not wait longer than this for the numbers of the files. */
 const PLAN_WITHIN = 5000;
 
@@ -113,13 +109,9 @@ class Sync {
   private user: User | null = null;
   private server = '';
   private channel: BroadcastChannel | null = null;
-  private timer: ReturnType<typeof setTimeout> | undefined;
-  /** When the next round starts. */
-  private due = 0;
-  private again = false;
-  private failures = 0;
-  /** The time for a sync came while nobody saw the window. */
-  private slept = false;
+  /** When the rounds start. */
+  private schedule: Schedule;
+  private push: Push;
   /** Increases when the loop stops, so that a request that still hangs changes nothing here when it ends. */
   private turn = 0;
   /** Brings the texts and the files. */
@@ -154,30 +146,67 @@ class Sync {
       pause,
       now: Date.now,
     });
+    this.schedule = new Schedule({
+      now: Date.now,
+      round: () => this.round(),
+      ready: () => !!copy.store && !!this.user && !connection.away,
+      hidden: () => document.hidden,
+      hasWork: () => this.hasWork,
+      hasOwn: () => this.own.size > 0,
+      settled: whenChangesLand,
+      nextSend: () => nextSend(copy.queue, Date.now()),
+      synced: () => this.at,
+      after: () => void this.filler.run(),
+    });
+    this.push = new Push({
+      connect: api.events,
+      alone: async (run, signal) => {
+        const { store } = copy;
+        if (!store) return true;
+        if (!navigator.locks) return store.exclusive('push', run);
+        await navigator.locks.request(`${store.name}:push`, { signal }, run);
+        return true;
+      },
+      hasLocks: () => !!navigator.locks,
+      away: () => connection.away,
+      hidden: () => document.hidden,
+      onReady: async (rev) => {
+        const { turn } = this;
+        const cursor = await copy.store?.cursor().catch(() => null);
+        // Without a cursor, the first sync runs or comes.
+        if (turn === this.turn && typeof cursor === 'number' && cursor !== rev) this.serverChanged();
+      },
+      onChanged: () => this.serverChanged(),
+      onHeard: () => {
+        this.schedule.heard(true);
+        this.channel?.postMessage({ push: 'heard' });
+      },
+      onQuiet: () => void connection.check(),
+      onLost: () => {
+        this.schedule.heard(false);
+        this.channel?.postMessage({ push: 'lost' });
+      },
+    });
+    document.addEventListener('visibilitychange', () => this.push.look());
     whenNeeded((scope, how) => this.flush(scope, how));
     whenChanged((path) => {
       const one = /^\/api\/(?:documents\/(?!bulk|upload)([^/?]+)(?:\/highlights)?|highlights\/([^/?]+))$/.exec(path);
       this.own.add(one ? (one[1] ?? one[2]) : true);
-      if (!this.failures) this.schedule(SOON);
+      this.schedule.changed();
     });
     const look = () => {
       if (!this.user || document.hidden) return;
       if (connection.away) connection.nudge();
-      // The window gets the focus often, so not each time.
-      else if (this.slept || (!this.failures && Date.now() - (this.at ?? 0) > 5000)) this.schedule(0);
+      else this.schedule.look();
     };
     window.addEventListener('focus', look);
     document.addEventListener('visibilitychange', look);
     copy.onQueue = () => {
       this.showQueue();
       this.channel?.postMessage({ queue: true });
-      if (this.hasWork && !this.failures && !this.running) this.schedule(SOON);
+      this.schedule.queued();
     };
-    copy.onKept = () => {
-      // The user goes on, so the server can be fine again.
-      if (this.running) this.again = true;
-      else if (this.failures && this.due > Date.now() + SOON_AGAIN) this.schedule(SOON_AGAIN);
-    };
+    copy.onKept = () => this.schedule.kept();
     copy.onProblem = () => this.show();
     copy.onSqueezed = () => (this.filesFull = true);
     copy.onFilesDue = (soon) => {
@@ -276,22 +305,23 @@ class Sync {
     } catch {
       // The sync says what is wrong.
     }
-    this.schedule(0);
+    this.schedule.start();
+    this.push.start();
   }
 
   /** Stops the loop. The copy itself is deleted by `copy.forget`. */
   stop() {
-    clearTimeout(this.timer);
+    this.schedule.stop();
+    this.push.stop();
     this.turn++;
-    this.running = this.slept = false;
+    this.running = false;
     this.filler.stop();
     this.user = null;
     this.channel?.close();
     this.channel = null;
     this.at = null;
-    this.ready = this.again = false;
+    this.ready = false;
     this.problem = this.failed = this.trouble = '';
-    this.failures = 0;
     this.own.clear();
     this.changes = 0;
     this.problems = [];
@@ -357,19 +387,18 @@ class Sync {
 
   /** The connection is there again. */
   back() {
-    this.failures = 0;
     this.led = copy.leads;
     // While changes wait, the lists are still those of the copy.
     this.listsAreNew = !this.led;
-    this.schedule(0);
+    this.schedule.now();
+    this.push.wake();
   }
 
   /** The user asks for a sync. */
   async now() {
-    this.failures = 0;
     this.filler.ask();
     await copy.tryNow().catch(() => {});
-    this.schedule(0);
+    this.schedule.now();
   }
 
   /** Sends the queue now, because something has to go after what is in `scope`. See `Order.flush`. */
@@ -385,9 +414,7 @@ class Sync {
     if (turn !== this.turn) return 'waits';
     // The one that runs now can be past the queue already.
     const enough = this.rounds + (this.running ? 2 : 1);
-    this.failures = 0;
-    this.again = this.running;
-    if (!this.running) this.schedule(0);
+    this.schedule.next();
     while (left().length) {
       if (turn !== this.turn) return 'waits';
       if (connection.offline || this.rounds >= enough || Date.now() > until) return result();
@@ -403,54 +430,40 @@ class Sync {
     this.finish();
   }
 
-  private schedule(wait: number) {
-    clearTimeout(this.timer);
-    this.due = Date.now() + wait;
-    if (this.user) this.timer = setTimeout(() => this.round(), wait);
+  /** The stream of this tab says that something changed. */
+  private serverChanged() {
+    this.channel?.postMessage({ push: 'changed', seen: !document.hidden });
+    this.schedule.told();
   }
 
-  private async round() {
-    const [store, user] = [copy.store, this.user];
-    // `online`, the focus and the end of the connection problem start it again.
-    this.slept = document.hidden && !this.hasWork;
-    if (!store || !user || connection.away || this.slept) return;
-    if (this.running) {
-      this.again = true;
-      return;
-    }
-    this.running = true;
+  /** One round, for `schedule`. */
+  private async round(): Promise<RoundEnd> {
+    const store = copy.store!;
     const { turn } = this;
-    let wait = EVERY;
+    this.running = true;
+    let end: RoundEnd = 'done';
     try {
-      // Another tab that does it just now can have started before the last change here.
-      if (!(await store.exclusive('sync', () => this.sync(store)))) wait = 3000;
-      if (turn !== this.turn) return;
-      if (wait === EVERY) this.rounds++;
-      this.failures = 0;
+      if (!(await store.exclusive('sync', () => this.sync(store)))) end = 'busy';
+      if (turn !== this.turn) return 'over';
+      if (end === 'done') this.rounds++;
       this.failed = this.trouble = '';
       this.finish();
     } catch (e) {
-      if (turn !== this.turn || isSessionError(e)) return;
-      if (e instanceof Superseded) wait = SOON;
+      if (turn !== this.turn || isSessionError(e)) return 'over';
+      if (e instanceof Superseded) end = 'soon';
       else {
         this.rounds++;
         if (isFull(e)) this.full = true;
-        wait = Math.min(LONGEST_WAIT, 5000 * 2 ** this.failures++);
         this.failed = isFull(e) ? 'There is no space left on this device.' : (e as Error).message;
-        if (this.failures > 1 || isFull(e)) this.trouble = this.failed;
+        if (this.schedule.failures || isFull(e)) this.trouble = this.failed;
+        end = 'failed';
       }
       // What waited can be sent all the same. Then the lists come from the server again.
       this.finish();
     } finally {
-      if (turn === this.turn) {
-        this.running = false;
-        // The user can have changed something after the last look at the queue. What failed on its own waits for its time.
-        if (wait === EVERY) wait = Math.min(EVERY, nextSend(copy.queue, Date.now()) ?? EVERY);
-        this.schedule(!this.again ? wait : this.failures ? Math.min(wait, SOON_AGAIN) : 0);
-        this.again = false;
-      }
+      if (turn === this.turn) this.running = false;
     }
-    this.filler.run();
+    return end;
   }
 
   private async sync(store: LocalStore) {
@@ -484,6 +497,7 @@ class Sync {
     const sent = new Set(copy.queue.filter((e) => e.sent).map((e) => e.id));
     const listsAreNew = this.listsAreNew;
     const wasReady = copy.ready;
+    const began = Date.now();
     let changed: Changed;
     try {
       changed = await pull(store, api.sync, () => {
@@ -506,6 +520,7 @@ class Sync {
     });
     if (turn !== this.turn) return;
     this.at = at;
+    this.schedule.pulled(began);
     copy.ready = this.ready = true;
     const { deleted } = changed;
     const news = changed.everything || changed.other || changed.documents.length + changed.highlights.length + deleted.documents.length + deleted.highlights.length;
@@ -514,9 +529,9 @@ class Sync {
     if (turn !== this.turn) return;
     if (news) {
       this.filler.changed(changed.everything ? 'all' : changed.documents, deleted.documents.length > 0);
-      this.channel?.postMessage({ at, changed });
+      this.channel?.postMessage({ at, began, changed });
       this.tell(changed, own, wasReady && !listsAreNew);
-    } else this.channel?.postMessage({ at });
+    } else this.channel?.postMessage({ at, began });
   }
 
   /**
@@ -574,7 +589,7 @@ class Sync {
     const before = copy.queue;
     await copy.readAgain().catch(() => {});
     this.showQueue();
-    if (this.hasWork && !this.failures && !this.running) this.schedule(SOON);
+    this.schedule.queued();
     if (this.led && !copy.leads && !connection.away && !this.running) return this.finish();
     const ids = (queue: Queued[]) => new Set(queue.map((e) => e.id));
     const [old, now] = [ids(before), ids(copy.queue)];
@@ -595,13 +610,17 @@ class Sync {
   }
 
   /** Another tab brought the copy up to date. */
-  private heard({ at, changed, emptied, queue }: { at: number; changed?: Changed; emptied?: boolean; queue?: boolean }) {
+  private heard({ at, began, changed, emptied, queue, push, seen }: { at: number; began: number; changed?: Changed; emptied?: boolean; queue?: boolean; push?: 'heard' | 'lost' | 'changed'; seen?: boolean }) {
     if (!copy.store) return;
+    if (push) {
+      this.schedule.heard(push !== 'lost');
+      if (push === 'changed') this.schedule.told(seen ? INSTEAD : 0);
+      return;
+    }
     if (queue) return void this.heardQueue();
     if (emptied) return this.emptied();
     this.at = at;
-    // So one tab does the regular syncs for all. With a change of its own, this one still has something to fetch.
-    if (!this.own.size && !this.running) this.schedule(EVERY);
+    this.schedule.pulledElsewhere(began);
     const wasReady = copy.ready;
     copy.ready = this.ready = true;
     if (!changed) return;

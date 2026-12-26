@@ -47,6 +47,7 @@ const FILE_STOPS = 60_000;
 /** How long the background waits for the requests of the user, and how often it looks. */
 const QUIET_WITHIN = 5000;
 const LOOK_AGAIN = 100;
+const LANDS_WITHIN = 3000;
 
 /** What the requests need of the copy on this device. */
 export interface CopyState {
@@ -79,6 +80,8 @@ export class Requests {
   private active = 0;
   /** The uploads that run now. */
   private uploads = 0;
+  /** The other changes that run now. */
+  private changes = 0;
 
   constructor(fetcher: Promise<typeof fetch>, reach: Reach, copy: CopyState) {
     this.fetcher = fetcher;
@@ -118,6 +121,11 @@ export class Requests {
   /** Ends when no request runs for which the user waits, or after some seconds: one can hang. */
   async whenQuiet(): Promise<void> {
     for (let waited = 0; this.active && waited < QUIET_WITHIN; waited += LOOK_AGAIN) await new Promise((go) => setTimeout(go, LOOK_AGAIN));
+  }
+
+  /** Ends when no change of this client is on its way, or after some seconds. The server tells of a change before its answer is here. */
+  async whenChangesLand(): Promise<void> {
+    for (let waited = 0; this.changes && waited < LANDS_WITHIN; waited += LOOK_AGAIN) await new Promise((go) => setTimeout(go, LOOK_AGAIN));
   }
 
   /** Sends a request, and gives what `take` makes of a good answer. Every failure on the way is the same: no answer. */
@@ -270,6 +278,7 @@ export class Requests {
     const sent = this.token;
     const upload = body instanceof FormData;
     if (upload) this.uploads++;
+    else this.changes++;
     // What was sent can arrive, so nothing here gives up on it. A check only says early if the connection is gone.
     const slow = upload ? undefined : setTimeout(() => this.reach.check(), SLOW);
     try {
@@ -279,6 +288,7 @@ export class Requests {
     } finally {
       clearTimeout(slow);
       if (upload) this.uploads--;
+      else this.changes--;
       if (sent === this.token) this.onChange(path);
     }
   }
@@ -335,6 +345,43 @@ export class Requests {
       clearTimeout(clock);
       signal.removeEventListener('abort', end);
       done();
+    }
+  }
+
+  /**
+   * Reads a stream that stays open, and gives its text to `heard` as it comes. It ends when the server ends it or the connection
+   * breaks, which says nothing about the server: the next request does. It also ends when the app goes away, and with `signal`.
+   * It is no request that somebody waits for, so it counts nowhere.
+   */
+  async events(path: string, heard: (text: string) => void, signal: AbortSignal): Promise<void> {
+    if (this.reach.away || signal.aborted) throw noAnswer();
+    const sent = this.token;
+    const stop = new AbortController();
+    const end = () => stop.abort();
+    signal.addEventListener('abort', end);
+    const forget = this.reach.whenStreamLost(end);
+    // Not every client ends a request, or the body of one, with its signal.
+    const ended = new Promise<never>((_, reject) => stop.signal.addEventListener('abort', () => reject(noAnswer())));
+    try {
+      const request = this.exchange(path, { headers: this.headers(), signal: stop.signal, cache: 'no-store' }, sent, async (res) => {
+        const isStream = (res.headers.get('Content-Type') ?? '').startsWith('text/event-stream');
+        const reader = res.body?.getReader();
+        const decoder = new TextDecoder();
+        try {
+          while (isStream && reader) {
+            const { done, value } = await reader.read();
+            if (done || stop.signal.aborted || sent !== this.token) break;
+            heard(decoder.decode(value, { stream: true }));
+          }
+        } catch {
+          // It broke.
+        }
+        reader?.cancel().catch(() => {});
+      });
+      await Promise.race([request, ended]);
+    } finally {
+      signal.removeEventListener('abort', end);
+      forget();
     }
   }
 

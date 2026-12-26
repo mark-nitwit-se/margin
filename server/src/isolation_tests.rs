@@ -328,6 +328,8 @@ fn case(route: &Route, target: &Person) -> Case {
                 .to_vec(),
             true,
         ),
+        // Only the number of the own last change. Whose changes it tells is in `events_tests.rs`.
+        ("GET", "/api/events") => Whole(vec![(format!("?user_id={}", t.id.as_str()), Send::Nothing)], false),
         ("POST", "/api/sync/content") => Whole(post(json!({ "ids": t.docs(), "user_id": t.id.as_str() })), false),
         ("GET", "/api/settings") => Whole(plain(), true),
         ("PUT", "/api/settings") => Whole(post(json!({ "font": "x", "user_id": t.id.as_str() })), false),

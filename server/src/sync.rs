@@ -412,6 +412,8 @@ async fn restart_user(pool: &PgPool, user: &UserId) -> sqlx::Result<()> {
     let sql = "UPDATE sync_state s SET rev = n.rev, pruned_rev = n.rev
         FROM (SELECT greatest(rev + 1, (extract(epoch FROM clock_timestamp()) * 1000)::bigint) AS rev FROM sync_state WHERE user_id = $1) n WHERE s.user_id = $1";
     sqlx::query(sql).bind(user).execute(&mut *tx).await?;
+    // For the clients that listen. This does not go through `sync_next`.
+    sqlx::query("SELECT pg_notify('margin_changed', $1)").bind(user).execute(&mut *tx).await?;
     tx.commit().await
 }
 

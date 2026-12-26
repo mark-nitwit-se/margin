@@ -256,7 +256,8 @@ async fn an_invitation_works_once_and_not_for_ever() {
     assert_eq!(s.json(Some(&admin), "DELETE", &path, json!(null)).await.0, 404);
     assert_eq!(s.post(None, "/api/auth/accept-invite", accept(&link["token"], "d@example.com")).await.0, 400);
     let link = invite(json!({})).await;
-    assert_eq!(s.db.count("SELECT count(*) FROM account_links WHERE expires_at BETWEEN now() + interval '6 days 23 hours' AND now() + interval '7 days'").await, 1);
+    // The server made the time with its own clock, and the database in a container can be a little behind: a minute of room.
+    assert_eq!(s.db.count("SELECT count(*) FROM account_links WHERE expires_at BETWEEN now() + interval '6 days 23 hours' AND now() + interval '7 days 1 minute'").await, 1);
     s.db.run("UPDATE account_links SET expires_at = now()").await;
     assert_eq!(s.post(None, "/api/auth/accept-invite", accept(&link["token"], "d@example.com")).await.0, 400);
     assert_eq!(s.post(None, "/api/auth/link", json!({ "token": link["token"] })).await.0, 400);
@@ -289,7 +290,7 @@ async fn a_reset_link_sets_a_new_password() {
     let path = format!("/api/admin/users/{id}/reset-link");
     let old = s.ok(Some(&admin), "POST", &path, json!({})).await;
     let link = s.ok(Some(&admin), "POST", &path, json!({})).await;
-    assert_eq!(s.db.count("SELECT count(*) FROM account_links WHERE expires_at BETWEEN now() + interval '23 hours' AND now() + interval '24 hours'").await, 1);
+    assert_eq!(s.db.count("SELECT count(*) FROM account_links WHERE expires_at BETWEEN now() + interval '23 hours' AND now() + interval '24 hours 1 minute'").await, 1);
     // It is not in the list of invitations.
     assert_eq!(s.ok(Some(&admin), "GET", "/api/admin/invites", json!(null)).await, json!([]));
     let shown = s.ok(None, "POST", "/api/auth/link", json!({ "token": link["token"] })).await;

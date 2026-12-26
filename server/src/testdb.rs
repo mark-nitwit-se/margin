@@ -123,6 +123,7 @@ pub fn state(db: &TestDb) -> crate::AppState {
         importing: Default::default(),
         imports: Default::default(),
         opened: Default::default(),
+        live: Default::default(),
     }
 }
 
@@ -178,7 +179,13 @@ impl TestServer {
         let app = crate::api::routes(&self.state).0.with_state(self.state.clone());
         let res = app.oneshot(req).await.unwrap();
         let status = res.status().as_u16();
-        let bytes = axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
+        // This one has no end. Its first piece says enough.
+        let bytes = if path.starts_with("/api/events") {
+            use futures_util::StreamExt;
+            res.into_body().into_data_stream().next().await.transpose().unwrap().unwrap_or_default()
+        } else {
+            axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap()
+        };
         (status, String::from_utf8_lossy(&bytes).to_string())
     }
 
