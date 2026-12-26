@@ -5,7 +5,7 @@
   import type { PageAnchor } from '../lib/pdftext';
   import { app, LOCATION_LABEL } from '../lib/state.svelte';
   import type { Doc, Highlight, Location } from '../lib/types';
-  import { isTyping, openExternal, readingTime, relativeDate } from '../lib/util';
+  import { copyText, isTyping, openExternal, readingTime, relativeDate } from '../lib/util';
   import {
     Archive, ArrowLeft, ALargeSmall, Clock, Copy, Download, ExternalLink, Inbox, Info, LoaderCircle, Minus, NotebookPen, Plus, RotateCw, Star, Trash2,
     TriangleAlert, Heart, ZoomIn, ZoomOut,
@@ -140,13 +140,17 @@
   async function addHighlight(o: { start: number; end: number; page?: number; text?: string }) {
     // A new highlight that touches existing highlights merges with them.
     const page = o.page ?? null;
-    const touching = highlights.filter((h) => (h.page ?? null) === page && h.start_offset <= o.end && h.end_offset >= o.start);
+    const touching = highlights
+      .filter((h) => (h.page ?? null) === page && h.start_offset <= o.end && h.end_offset >= o.start)
+      .sort(byPosition);
     const start = Math.min(o.start, ...touching.map((h) => h.start_offset));
     const end = Math.max(o.end, ...touching.map((h) => h.end_offset));
     try {
       const note = touching.map((h) => h.note).filter(Boolean).join('\n') || undefined;
       const text = page === null ? fullText(start, end) : (pdfView?.pageText(page, start, end) ?? o.text ?? '');
-      const created = await api.addHighlight(id, { text, start_offset: start, end_offset: end, page: page ?? undefined, note });
+      const color = touching[0]?.color;
+      const tags = [...new Set(touching.flatMap((h) => h.tags))];
+      const created = await api.addHighlight(id, { text, start_offset: start, end_offset: end, page: page ?? undefined, note, color, tags });
       await Promise.all(touching.map((h) => api.removeHighlight(h.id)));
       highlights = [...highlights.filter((h) => !touching.includes(h)), created].sort(byPosition);
       return created;
@@ -388,9 +392,13 @@
     return doc ? notebookMarkdown(doc.title, doc.url, doc.note, highlights) : '';
   }
 
-  async function copyNotebook() {
-    await navigator.clipboard.writeText(markdown());
-    app.toast('Notebook copied as Markdown');
+  async function copy(text: string, done: string) {
+    if (await copyText(text)) app.toast(done);
+    else app.toast('Margin could not copy the text.', 'error');
+  }
+
+  function copyNotebook() {
+    return copy(markdown(), 'Notebook copied as Markdown');
   }
 
   function downloadNotebook() {
@@ -446,7 +454,7 @@
           <button class="dot hl-{c}" class:on={active.color === c} aria-label={c} onclick={() => patchHighlight(active!, { color: c })}></button>
         {/each}
         <span class="spacer"></span>
-        <button class="icon-btn" title="Copy" onclick={() => navigator.clipboard.writeText(active!.text).then(() => app.toast('Copied'))}><Copy size={14} /></button>
+        <button class="icon-btn" title="Copy" onclick={() => copy(active!.text, 'Copied')}><Copy size={14} /></button>
         <button class="icon-btn" title="Delete the highlight" onclick={() => removeHighlight(active!)}><Trash2 size={14} /></button>
       </div>
     </div>

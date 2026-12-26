@@ -151,7 +151,10 @@ export const api = {
   },
   highlights: (docId: string) => req<Highlight[]>('GET', `/api/documents/${docId}/highlights`),
   allHighlights: () => req<Highlight[]>('GET', '/api/highlights'),
-  addHighlight: (docId: string, h: { text: string; start_offset: number; end_offset: number; page?: number; note?: string }) =>
+  addHighlight: (
+    docId: string,
+    h: { text: string; start_offset: number; end_offset: number; page?: number; note?: string; color?: string; tags?: string[] },
+  ) =>
     req<Highlight>('POST', `/api/documents/${docId}/highlights`, h),
   updateHighlight: (id: string, patch: { note?: string; color?: string; tags?: string[] }) =>
     req<Highlight>('PATCH', `/api/highlights/${id}`, patch),

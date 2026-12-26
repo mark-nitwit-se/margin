@@ -342,7 +342,7 @@ pub const BUILT_IN_VIEWS: [(&str, &str, &str, &str, bool); 4] = [
     ("Quick reads", "☕", "feed:false AND words__gt:0 AND words__lt:1200", "saved", true),
     ("Long reads", "📚", "feed:false AND words__gt:4000", "saved", true),
     ("Continue reading", "📖", "feed:false AND progress__gt:0 AND progress__lt:98", "opened", false),
-    ("Recently highlighted", "🖍️", "highlights__gt:0", "updated", false),
+    ("Recently highlighted", "🖍️", "highlights__gt:0", "highlighted", false),
 ];
 
 /// The built-in views are ordinary filtered views. A new user starts with them.

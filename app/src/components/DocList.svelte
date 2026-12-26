@@ -24,6 +24,7 @@
     ['oldest', 'Oldest first'],
     ['updated', 'Recently changed'],
     ['opened', 'Recently opened'],
+    ['highlighted', 'Recently highlighted'],
     ['shortest', 'Shortest first'],
     ['longest', 'Longest first'],
   ];

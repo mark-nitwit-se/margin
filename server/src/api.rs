@@ -309,6 +309,7 @@ async fn list_documents(State(state): State<AppState>, user: User, Query(p): Que
     }
     let order = match p.sort.as_deref() {
         Some("updated") => "d.updated_at DESC",
+        Some("highlighted") => "(SELECT max(h.created_at) FROM highlights h WHERE h.doc_id = d.id) DESC NULLS LAST",
         Some("oldest") => "d.saved_at ASC",
         Some("opened") => "d.last_opened_at IS NULL, d.last_opened_at DESC, d.saved_at DESC",
         Some("longest") => "d.word_count DESC",
@@ -1636,6 +1637,25 @@ mod tests {
             }))
             .await;
         }
+    }
+
+    #[tokio::test]
+    async fn the_highlighted_sort_follows_the_newest_highlight() {
+        let api = Api::new().await;
+        for id in ["a", "b", "c"] {
+            api.doc(id, id, "").await;
+        }
+        // Explicit times: two highlights made through the API can have the same millisecond. A has the oldest and the second newest.
+        api.db.run("INSERT INTO highlights (id, doc_id, text, start_offset, end_offset, created_at, updated_at)
+            SELECT id, doc_id, 'x', 0, 1, at::timestamptz, at::timestamptz FROM (VALUES
+                ('1', 'a', '2026-01-01T10:00:00Z'), ('2', 'a', '2026-01-02T10:00:00Z'), ('3', 'b', '2026-01-03T10:00:00Z')) v (id, doc_id, at)").await;
+        // Saving the reading progress changes `updated_at`, and must not move the document.
+        api.db.run("UPDATE documents SET updated_at = '2026-01-04T10:00:00Z'").await;
+        api.ok("PATCH", "/api/documents/a", json!({ "reading_progress": 0.5 })).await;
+        assert_eq!(api.db.count("SELECT count(*) FROM documents WHERE updated_at > '2026-01-04T10:00:00Z'").await, 1);
+        let docs = api.ok("GET", "/api/documents?sort=highlighted", json!(null)).await;
+        let ids: Vec<&str> = docs.as_array().unwrap().iter().map(|d| d["id"].as_str().unwrap()).collect();
+        assert_eq!(ids, ["b", "a", "c"]);
     }
 
     #[tokio::test]
