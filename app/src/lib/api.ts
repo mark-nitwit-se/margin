@@ -103,6 +103,7 @@ export interface ListParams {
   filter?: string;
   sort?: string;
   limit?: number;
+  offset?: number;
 }
 
 /** The documents of a bulk action: all of a list, also those after the limit of a page, or these ids for an undo. */

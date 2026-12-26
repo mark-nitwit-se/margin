@@ -203,6 +203,22 @@ fn search_text(title: &str, author: &str, body: &str) -> SearchText {
     SearchText { text, partial_positions: count > MAX_POSITIONS }
 }
 
+/// The SQL of how well `documents d` matches a search, for `ORDER BY`. `config` and `query` are the placeholders of the search
+/// configuration and of `SearchQuery::exact`.
+///
+/// The index has the words of the title, the author and the text together, all with the lowest weight (0.1). This adds the
+/// title and the author again with the highest weight (1), as words in the same form as `words` gives them. A long text
+/// has more matches by its length alone, so the rank is divided by 1 + the logarithm of the length.
+pub fn relevance(config: &str, query: &str) -> String {
+    format!(
+        r"(SELECT ts_rank(
+            setweight(to_tsvector({config}::text::regconfig, regexp_replace(normalize(regexp_replace(
+                normalize(left(concat_ws(' ', d.title, d.author), 1000), NFD), '[\u0300-\u036f]+', '', 'g'), NFC), '[^[:alnum:]]+', ' ', 'g')), 'A') || s.tsv,
+            to_tsquery({config}::text::regconfig, {query}), 1)
+         FROM document_search s WHERE s.doc_id = d.id)"
+    )
+}
+
 /// Makes the search entry of a document, or replaces it.
 pub async fn index_doc(conn: &mut PgConnection, id: &str, title: &str, author: Option<&str>, body: &str) -> sqlx::Result<()> {
     let s = search_text(title, author.unwrap_or(""), body);

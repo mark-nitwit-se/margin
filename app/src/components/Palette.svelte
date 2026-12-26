@@ -25,6 +25,8 @@
     { label: 'Add a link', keys: app.keyOf('everywhere.add'), run: () => (app.addOpen = true) },
     { label: 'Upload a PDF', keys: app.keyOf('everywhere.upload'), run: onupload },
     ...(app.canEditMetadata(current) ? [{ label: 'Edit metadata', keys: app.keyOf(app.openDocId ? 'reading.metadata' : 'lists.metadata'), run: () => app.editMetadata(current) }] : []),
+    ...(app.hasNeighbour(1) ? [{ label: 'Next document', keys: app.keyOf('reading.nextDocument'), run: () => app.openNeighbour(1) }] : []),
+    ...(app.hasNeighbour(-1) ? [{ label: 'Previous document', keys: app.keyOf('reading.previousDocument'), run: () => app.openNeighbour(-1) }] : []),
     ...(app.canBulk ? [{ label: 'Bulk actions', keys: app.keyOf('lists.bulk'), run: () => app.openBulk() }] : []),
     { label: 'Go to Home', run: () => app.navigate({ kind: 'home' }) },
     { label: 'Edit Home', run: () => app.editHome() },

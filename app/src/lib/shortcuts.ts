@@ -42,6 +42,8 @@ const REGISTRY = [
 
   { id: 'reading.next', label: 'Next paragraph, or scroll a PDF down', keys: [], fixed: ['ArrowDown'] },
   { id: 'reading.previous', label: 'Previous paragraph, or scroll a PDF up', keys: [], fixed: ['ArrowUp'] },
+  { id: 'reading.nextDocument', label: 'Next document of the list', keys: ['shift+j'], fixed: [] },
+  { id: 'reading.previousDocument', label: 'Previous document of the list', keys: ['shift+k'], fixed: [] },
   { id: 'reading.highlight', label: 'Highlight the paragraph or selection', keys: ['h'], fixed: [] },
   { id: 'reading.note', label: 'Note on the highlight', keys: ['n'], fixed: [] },
   { id: 'reading.documentNote', label: 'Document note', keys: ['shift+n'], fixed: [] },

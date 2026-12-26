@@ -210,6 +210,7 @@ fn case(route: &Route, target: &Person) -> Case {
                 "category=pdf".into(),
                 "q=common".into(),
                 format!("q={}", t.mark),
+                "q=common&sort=relevance&limit=1&offset=1".into(),
                 "sort=continue".into(),
                 "sort=long".into(),
                 "limit=1000&offset=0".into(),
@@ -226,7 +227,13 @@ fn case(route: &Route, target: &Person) -> Case {
             Whole(all, true)
         }
         // The address that the other user has saved already. It makes a new document, and does not find theirs.
-        ("POST", "/api/documents") => Whole(post(json!({ "url": format!("https://{}.example.com/ready", t.mark), "user_id": t.id.as_str() })), false),
+        ("POST", "/api/documents") => Whole(
+            ["ready", "ready/?utm_source=x#top"]
+                .iter()
+                .flat_map(|path| post(json!({ "url": format!("https://{}.example.com/{path}", t.mark), "user_id": t.id.as_str() })))
+                .collect(),
+            false,
+        ),
         ("POST", "/api/documents/html") => Whole(
             // Also one that failed: the HTML must not become the text of their document.
             ["ready", "failed"]

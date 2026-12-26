@@ -73,6 +73,9 @@
   --accent-key-line: rgba(0, 0, 0, 0.25);
   --selection: rgba(43, 184, 242, 0.35);
 
+  /* The ring of a button with the keyboard focus. Only light and sepia use it: dark has the ring of the browser. */
+  --focus: var(--accent);
+
   --danger: #ff6b6b;
   --danger-hover: #ff8585;
   --danger-soft: rgba(255, 107, 107, 0.13);
@@ -173,6 +176,8 @@
   --accent-key-line: rgba(255, 255, 255, 0.35);
   --selection: rgba(43, 160, 220, 0.3);
 
+  --focus: #04658f;
+
   --danger: #b3261e;
   --danger-hover: #c93a31;
   --danger-soft: rgba(179, 38, 30, 0.1);
@@ -270,6 +275,8 @@
   --accent-key-line: rgba(255, 249, 236, 0.35);
   --selection: rgba(200, 130, 50, 0.32);
 
+  --focus: #8a430f;
+
   --danger: #a3221b;
   --danger-hover: #b8352d;
   --danger-soft: rgba(163, 34, 27, 0.11);
@@ -350,6 +357,12 @@ button {
   border: none;
   padding: 0;
   cursor: pointer;
+}
+
+/* The ring of the browser is too weak on a light page. `:where` lets a component keep a focus style of its own. */
+:where(:root[data-theme='light'], :root[data-theme='sepia']) :is(button, a):focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
 }
 
 input,

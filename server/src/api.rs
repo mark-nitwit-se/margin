@@ -7,7 +7,7 @@
 use crate::auth::{self, Caller, User, UserId};
 use crate::error::{ApiResult, AppError};
 use crate::filter::{push, Arg};
-use crate::{accounts, blobs, bulk, content, db, digest, feeds, filter, full_text, import, jobs, parser, AppState};
+use crate::{accounts, address, blobs, bulk, content, db, digest, feeds, filter, full_text, import, jobs, parser, AppState};
 use axum::body::Body;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, State};
@@ -322,8 +322,10 @@ pub struct ListParams {
     pub q: Option<String>,
     /// A query in the language of filtered views.
     pub filter: Option<String>,
-    /// saved | oldest | updated | opened | longest | shortest | continue | short | long
+    /// saved | oldest | updated | opened | highlighted | longest | shortest | continue | relevance. Without one, a search gives
+    /// the best matches first (see `RANKED`), and another list the newest.
     sort: Option<String>,
+    /// At most 1,000 documents, and 200 without a value. A client that wants to know if there are more asks for one more than it shows.
     limit: Option<i64>,
     offset: Option<i64>,
 }
@@ -378,6 +380,12 @@ pub fn list_condition(user: &UserId, p: &ListParams, args: &mut Vec<Arg>) -> Api
 }
 
 async fn list_documents(State(state): State<AppState>, user: User, Query(p): Query<ListParams>) -> ApiResult<Json<Vec<Doc>>> {
+    let (limit, offset) = (p.limit.unwrap_or(200).clamp(1, 1000), p.offset.unwrap_or(0).max(0));
+    if matches!(p.sort.as_deref(), None | Some("relevance")) {
+        if let Some(query) = p.q.as_deref().and_then(db::search_query) {
+            return Ok(Json(best_matches(&state.db, &user.id, &p, query, (limit, offset), RANKED).await?));
+        }
+    }
     let mut args: Vec<Arg> = vec![];
     let condition = list_condition(&user.id, &p, &mut args)?;
     let order = match p.sort.as_deref() {
@@ -390,12 +398,44 @@ async fn list_documents(State(state): State<AppState>, user: User, Query(p): Que
         Some("continue") => "d.last_opened_at DESC",
         _ => "d.saved_at DESC",
     };
-    let limit = push(&mut args, Arg::Int(p.limit.unwrap_or(200).clamp(1, 1000)));
-    let offset = push(&mut args, Arg::Int(p.offset.unwrap_or(0).max(0)));
-    // The id gives documents with the same value a fixed order.
+    let (limit, offset) = (push(&mut args, Arg::Int(limit)), push(&mut args, Arg::Int(offset)));
+    // The id gives documents with the same value a fixed order, so that pages do not overlap.
     let sql = format!("{SELECT_DOC} WHERE {condition} ORDER BY {order}, d.id DESC LIMIT {limit} OFFSET {offset}");
     let rows = filter::query(sql, args).fetch_all(&state.db).await?;
     Ok(Json(rows.iter().map(row_to_doc).collect::<sqlx::Result<_>>()?))
+}
+
+/// How many matches of a search get a rank. The rank reads the search entry of each one, so with a word like "the" in a large
+/// library it would take seconds.
+pub const RANKED: i64 = 2000;
+
+/// `limit` matches of a search from `offset` on: the newest `ranked` ones with the best first, and after them the older ones
+/// with the newest first. The first group is also the start of the list by date, so the second one goes on in that list.
+pub async fn best_matches(pool: &sqlx::PgPool, user: &UserId, p: &ListParams, query: db::SearchQuery, (limit, offset): (i64, i64), ranked: i64) -> ApiResult<Vec<Doc>> {
+    let mut docs: Vec<Doc> = vec![];
+    if offset < ranked {
+        let mut args: Vec<Arg> = vec![];
+        let condition = list_condition(user, p, &mut args)?;
+        let rank = db::relevance(&push(&mut args, Arg::Text(db::search_config().into())), &push(&mut args, Arg::Text(query.exact)));
+        let (newest, owner) = (push(&mut args, Arg::Int(ranked)), filter::owned_by(user, &mut args));
+        let (limit, offset) = (push(&mut args, Arg::Int(limit.min(ranked - offset))), push(&mut args, Arg::Int(offset)));
+        let sql = format!(
+            "{SELECT_DOC} WHERE {owner} AND d.id IN (SELECT d.id FROM documents d WHERE {condition} ORDER BY d.saved_at DESC, d.id DESC LIMIT {newest})
+             ORDER BY {rank} DESC NULLS LAST, d.saved_at DESC, d.id DESC LIMIT {limit} OFFSET {offset}"
+        );
+        docs = filter::query(sql, args).fetch_all(pool).await?.iter().map(row_to_doc).collect::<sqlx::Result<_>>()?;
+    }
+    if offset + limit > ranked {
+        let offset_by_date = offset.max(ranked);
+        let mut args: Vec<Arg> = vec![];
+        let condition = list_condition(user, p, &mut args)?;
+        let (limit, offset) = (push(&mut args, Arg::Int(offset + limit - offset_by_date)), push(&mut args, Arg::Int(offset_by_date)));
+        let sql = format!("{SELECT_DOC} WHERE {condition} ORDER BY d.saved_at DESC, d.id DESC LIMIT {limit} OFFSET {offset}");
+        for row in filter::query(sql, args).fetch_all(pool).await? {
+            docs.push(row_to_doc(&row)?);
+        }
+    }
+    Ok(docs)
 }
 
 async fn counts(State(state): State<AppState>, user: User) -> ApiResult<Json<Value>> {
@@ -450,6 +490,13 @@ pub fn valid_location(loc: &str) -> bool {
     matches!(loc, "inbox" | "later" | "shortlist" | "archive" | "feed")
 }
 
+/// The address that a user typed, which can be without its scheme.
+fn with_scheme(typed: &str) -> String {
+    let typed = typed.trim();
+    let scheme = typed.split("://").next().unwrap_or_default().to_ascii_lowercase();
+    if matches!(scheme.as_str(), "http" | "https") { typed.to_string() } else { format!("https://{typed}") }
+}
+
 async fn save_document(State(state): State<AppState>, caller: Caller, Json(body): Json<SaveBody>) -> ApiResult<Json<SaveAnswer>> {
     if let Some(token) = &caller.api_token {
         state.auth.attempt(&auth::TOKEN_SAVES, &token.id)?;
@@ -458,10 +505,7 @@ async fn save_document(State(state): State<AppState>, caller: Caller, Json(body)
             return Err(unknown_location());
         }
     }
-    let mut url = body.url.trim().to_string();
-    if !url.starts_with("http://") && !url.starts_with("https://") {
-        url = format!("https://{url}");
-    }
+    let url = with_scheme(&body.url);
     url::Url::parse(&url).map_err(|_| AppError::bad_request("this is not a valid address"))?;
     let again = if caller.api_token.is_some() { Again::Leave } else { Again::Bump };
     let saved = save_page(&state, &caller.id, &url, body.location, &body.tags, None, again).await?;
@@ -554,18 +598,18 @@ async fn save_page(
     // Two saves of the same address at the same time must not make two documents.
     db::lock(&mut tx, db::Lock::AddLinks, user).await?;
 
-    let existing: Option<(String, String, String)> = sqlx::query_as(
-        "SELECT id, status, category FROM documents WHERE url = $1 AND user_id = $2 AND deleted_at IS NULL AND location != 'feed'
-         ORDER BY saved_at DESC, id LIMIT 1 FOR NO KEY UPDATE",
-    )
-    .bind(url)
-    .bind(user)
-    .fetch_optional(&mut *tx)
-    .await?;
+    let key = address::key(url);
+    // An older library can have several documents for one page. The one with exactly this address comes first.
+    let existing = format!(
+        "SELECT id, status, category, url FROM documents d WHERE {} AND user_id = $2 AND deleted_at IS NULL AND location != 'feed'
+         ORDER BY url = $1 DESC, saved_at DESC, id LIMIT 1 FOR NO KEY UPDATE",
+        address::same("$3", "$1")
+    );
+    let existing: Option<(String, String, String, String)> = sqlx::query_as(AssertSqlSafe(existing)).bind(url).bind(user).bind(&key).fetch_optional(&mut *tx).await?;
     let now = db::now();
     // A PDF (from an import) is read from its file, never from the HTML around it.
-    let already_saved = existing.as_ref().is_some_and(|(_, status, category)| status != "failed" || category == "pdf");
-    let id = if let Some((id, status, _)) = existing {
+    let already_saved = existing.as_ref().is_some_and(|(_, status, category, _)| status != "failed" || category == "pdf");
+    let id = if let Some((id, status, _, stored_url)) = existing {
         if again == Again::Leave {
             return Ok(Saved { doc: load_doc(&mut tx, user, &id, false).await?, already_saved });
         }
@@ -573,7 +617,7 @@ async fn save_page(
         if status == "failed" {
             sqlx::query("UPDATE documents SET status = 'processing', error = NULL WHERE id = $1 AND user_id = $2").bind(&id).bind(user).execute(&mut *tx).await?;
             match page {
-                Some(page) if !already_saved => enqueue_supplied(&mut tx, user, &id, url, page).await?,
+                Some(page) if !already_saved => enqueue_supplied(&mut tx, user, &id, &stored_url, page).await?,
                 _ => enqueue_for(&mut tx, user, &id).await?,
             }
         }
@@ -583,8 +627,8 @@ async fn save_page(
         let id = uuid::Uuid::new_v4().to_string();
         let title = page.as_ref().and_then(|p| p.title.as_deref()).unwrap_or(url);
         sqlx::query(
-            "INSERT INTO documents (id, url, title, site_name, category, location, seen, status, saved_at, updated_at, user_id)
-             VALUES ($1, $2, $7, $3, 'article', $4, TRUE, 'processing', $5, $5, $6)",
+            "INSERT INTO documents (id, url, title, site_name, category, location, seen, status, saved_at, updated_at, user_id, url_key)
+             VALUES ($1, $2, $7, $3, 'article', $4, TRUE, 'processing', $5, $5, $6, $8)",
         )
         .bind(&id)
         .bind(url)
@@ -593,6 +637,7 @@ async fn save_page(
         .bind(now)
         .bind(user)
         .bind(title)
+        .bind(&key)
         .execute(&mut *tx)
         .await?;
         set_tags(&mut tx, &id, tags).await?;
@@ -1512,10 +1557,7 @@ struct FeedBody {
 
 async fn add_feed(State(state): State<AppState>, user: User, Json(body): Json<FeedBody>) -> ApiResult<Json<Vec<Value>>> {
     let folder = body.folder.map(typed_folder).transpose()?.flatten();
-    let mut url = body.url.trim().to_string();
-    if !url.starts_with("http://") && !url.starts_with("https://") {
-        url = format!("https://{url}");
-    }
+    let url = with_scheme(&body.url);
     let (final_url, feed) = feeds::fetch_feed(&state.http, &url)
         .await
         .map_err(|e| AppError::bad_request(feeds::error_text(&e)))?;
@@ -1659,14 +1701,13 @@ struct ImportPlan {
 
 async fn plan_import(conn: &mut PgConnection, user: &UserId, parsed: import::Parsed) -> sqlx::Result<ImportPlan> {
     let urls: Vec<&str> = parsed.items.iter().map(|i| i.url.as_str()).collect();
-    let known: Vec<String> = sqlx::query_scalar(
-        "SELECT u.url FROM unnest($1::text[]) AS u (url)
-         WHERE EXISTS (SELECT 1 FROM documents d WHERE d.url = u.url AND d.user_id = $2 AND d.deleted_at IS NULL AND d.location != 'feed')",
-    )
-    .bind(&urls)
-    .bind(user)
-    .fetch_all(&mut *conn)
-    .await?;
+    let keys: Vec<String> = urls.iter().map(|url| address::key(url)).collect();
+    let known = format!(
+        "SELECT u.url FROM unnest($1::text[], $3::text[]) AS u (url, key)
+         WHERE EXISTS (SELECT 1 FROM documents d WHERE {} AND d.user_id = $2 AND d.deleted_at IS NULL AND d.location != 'feed')",
+        address::same("u.key", "u.url")
+    );
+    let known: Vec<String> = sqlx::query_scalar(AssertSqlSafe(known)).bind(&urls).bind(user).bind(&keys).fetch_all(&mut *conn).await?;
     let known: HashSet<String> = known.into_iter().collect();
     let new_items: Vec<usize> = (0..parsed.items.len()).filter(|&i| !known.contains(&parsed.items[i].url)).collect();
 
@@ -1873,7 +1914,7 @@ async fn store_import(
     .await?;
     let now = db::now();
     for (batch, indexes) in plan.new_items.chunks(IMPORT_BATCH).enumerate() {
-        let (mut ids, mut urls, mut titles, mut sites) = (vec![], vec![], vec![], vec![]);
+        let (mut ids, mut urls, mut keys, mut titles, mut sites) = (vec![], vec![], vec![], vec![], vec![]);
         let (mut images, mut notes, mut locations, mut saved) = (vec![], vec![], vec![], vec![]);
         let (mut progress, mut seen) = (vec![], vec![]);
         // The documents whose content is in the ZIP, and those to fetch from the web.
@@ -1895,6 +1936,7 @@ async fn store_import(
             }
             titles.push(title.unwrap_or_else(|| it.url.clone()));
             urls.push(it.url.clone());
+            keys.push(address::key(&it.url));
             sites.push(parser::host_of(&it.url));
             images.push(it.image.clone().map(db::clean));
             notes.push(it.note.clone().map(db::clean));
@@ -1910,9 +1952,9 @@ async fn store_import(
             ids.push(id);
         }
         sqlx::query(
-            "INSERT INTO documents (id, url, title, site_name, image_url, note, location, saved_at, reading_progress, seen, category, status, updated_at, import_id, user_id)
+            "INSERT INTO documents (id, url, title, site_name, image_url, note, location, saved_at, reading_progress, seen, url_key, category, status, updated_at, import_id, user_id)
              SELECT n.*, 'article', 'processing', $1, $2, $13
-             FROM unnest($3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::text[], $9::text[], $10::timestamptz[], $11::float8[], $12::bool[]) AS n",
+             FROM unnest($3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::text[], $9::text[], $10::timestamptz[], $11::float8[], $12::bool[], $14::text[]) AS n",
         )
         .bind(now)
         .bind(import_id)
@@ -1927,6 +1969,7 @@ async fn store_import(
         .bind(&progress)
         .bind(&seen)
         .bind(user)
+        .bind(&keys)
         .execute(&mut *tx)
         .await?;
         sqlx::query("INSERT INTO doc_tags (doc_id, name) SELECT * FROM unnest($1::text[], $2::text[]) ON CONFLICT DO NOTHING")

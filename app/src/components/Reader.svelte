@@ -9,7 +9,7 @@
   import type { Doc, Highlight, Location } from '../lib/types';
   import { copyText, isTyping, openExternal, publishedInWords, readingTime, relativeDate } from '../lib/util';
   import {
-    Archive, ArrowLeft, ALargeSmall, Clock, Copy, Download, Ellipsis, ExternalLink, Highlighter, Inbox, Info, LoaderCircle, Minus, NotebookPen, Pencil, Plus, RotateCw, Star, Trash2,
+    Archive, ArrowDown, ArrowLeft, ArrowUp, ALargeSmall, Clock, Copy, Download, Ellipsis, ExternalLink, Highlighter, Inbox, Info, LoaderCircle, Minus, NotebookPen, Pencil, Plus, RotateCw, Star, Trash2,
     TriangleAlert, Heart, X, ZoomIn, ZoomOut,
   } from '@lucide/svelte';
   import TagEditor from './TagEditor.svelte';
@@ -405,13 +405,17 @@
 
   async function move(to: Location) {
     if (!doc || !app.locations.includes(to) || doc.location === to) return;
-    const i = app.docs.findIndex((d) => d.id === doc!.id);
-    const next = app.docs[i + 1] ?? app.docs[i - 1];
+    // `id` is the document that is open now, which can be another one after a request.
+    const moved = doc.id;
+    const i = app.docs.findIndex((d) => d.id === moved);
+    let next: Doc | undefined;
+    // At the end of the rows that are here, the list can go on.
+    if (s.afterMove === 'next' && i >= 0) next = app.docs[i + 1] ?? (await app.neighbour(1)) ?? app.docs[i - 1];
     await app.move(doc, to);
     doc.location = to;
-    const stillListed = app.docs.some((d) => d.id === id);
-    if (!stillListed && s.afterMove === 'next' && next && i >= 0) app.open(next);
-    else if (!stillListed) app.closeDoc();
+    if (app.openDocId !== moved || app.docs.some((d) => d.id === moved)) return;
+    if (next) app.open(next);
+    else app.closeDoc();
   }
 
   /** Runs an action of the menu of the short bar, and closes the menu. */
@@ -425,8 +429,10 @@
 
   async function remove() {
     if (!doc) return;
+    // The user can open the next document before the answer comes.
+    const removed = doc.id;
     await app.trash(doc);
-    app.closeDoc();
+    if (app.openDocId === removed) app.closeDoc();
   }
 
   async function favorite() {
@@ -436,13 +442,19 @@
   }
 
   function onKey(e: KeyboardEvent) {
-    if (app.dialogOpen || !doc) return;
+    if (app.dialogOpen) return;
     if (isTyping(e)) {
       if (e.key === 'Escape') (e.target as HTMLElement).blur();
       return;
     }
     const action = app.actionFor(e, 'reading');
-    if (!action) return;
+    // These two also work before the document is here, and after it did not open.
+    if (action === 'reading.nextDocument' || action === 'reading.previousDocument') {
+      e.preventDefault();
+      app.openNeighbour(action === 'reading.nextDocument' ? 1 : -1);
+      return;
+    }
+    if (!action || !doc) return;
     // Escape can also have a use outside the page, such as the end of full screen.
     if (e.key !== 'Escape') e.preventDefault();
     switch (action) {
@@ -634,6 +646,10 @@
 <!-- The buttons that the bar has no room for. -->
 {#snippet shortBarActions(doc: Doc)}
   <div class="more">
+    {#if app.hasNeighbours}
+      <button disabled={!app.hasNeighbour(1)} onclick={() => fromMenu(() => app.openNeighbour(1))}><ArrowDown size={16} /> Next document</button>
+      <button disabled={!app.hasNeighbour(-1)} onclick={() => fromMenu(() => app.openNeighbour(-1))}><ArrowUp size={16} /> Previous document</button>
+    {/if}
     <button onclick={() => fromMenu(favorite)}><Heart size={16} /> {doc.tags.includes('favorite') ? 'Remove from favorites' : 'Add to favorites'}</button>
     {#if doc.url}<button onclick={() => fromMenu(() => openExternal(doc.url!))}><ExternalLink size={16} /> Open the original</button>{/if}
     {#if !deleteInBar}<button onclick={() => fromMenu(remove)}><Trash2 size={16} /> Delete</button>{/if}
@@ -1416,6 +1432,10 @@
     gap: 10px;
     padding: 0 8px;
     text-align: left;
+  }
+  .more button:disabled {
+    opacity: 0.5;
+    cursor: default;
   }
   .more :global(svg) {
     color: var(--muted);

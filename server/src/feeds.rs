@@ -2,9 +2,10 @@
 
 use crate::auth::UserId;
 use crate::net::Fetcher;
-use crate::{db, import, net, parser, AppState};
+use crate::{address, db, import, net, parser, AppState};
 use anyhow::{anyhow, Context, Result};
 use feed_rs::model::Feed;
+use sqlx::{AssertSqlSafe, PgConnection};
 use std::collections::HashSet;
 
 /// Fetches a feed. If the URL is an HTML page, tries the feed link that the page declares.
@@ -96,18 +97,29 @@ fn read_entry(key: String, entry: &feed_rs::model::Entry) -> Entry {
     }
 }
 
+/// The items of a feed that are here already, of those with these addresses. As `address::item_key` gives them.
+async fn known_items(conn: &mut PgConnection, user: &UserId, feed_id: &str, addresses: &[String]) -> sqlx::Result<HashSet<String>> {
+    let keys: Vec<String> = addresses.iter().map(|a| address::key(a)).collect();
+    let known = format!(
+        "SELECT d.url FROM unnest($3::text[], $4::text[]) AS a (key, url) JOIN documents d ON {} WHERE d.user_id = $1 AND d.feed_id = $2",
+        address::same("a.key", "a.url")
+    );
+    let known: Vec<String> = sqlx::query_scalar(AssertSqlSafe(known)).bind(user).bind(feed_id).bind(keys).bind(addresses).fetch_all(conn).await?;
+    Ok(known.iter().map(|url| address::item_key(url)).collect())
+}
+
 /// Stores the entries of a feed that are not in the database yet, for the user who has the feed. Returns the number added.
 pub async fn store_entries(state: &AppState, feed_id: &str, feed_name: &str, feed: &Feed, limit: usize) -> Result<usize> {
-    const KNOWN: &str = "SELECT url FROM documents WHERE feed_id = $1 AND url = ANY($2)";
     let keys: Vec<String> = feed.entries.iter().take(limit).map(entry_key).collect();
-    let known: Vec<String> = sqlx::query_scalar(KNOWN).bind(feed_id).bind(&keys).fetch_all(&state.db).await?;
+    let owner: Option<UserId> = sqlx::query_scalar("SELECT user_id FROM feeds WHERE id = $1").bind(feed_id).fetch_optional(&state.db).await?;
+    let Some(owner) = owner else { return Ok(0) };
     // An entry can be in the feed twice.
-    let mut seen: HashSet<String> = known.into_iter().collect();
+    let mut seen = known_items(&mut *state.db.acquire().await?, &owner, feed_id, &keys).await?;
     let new: Vec<Entry> = feed
         .entries
         .iter()
         .zip(keys)
-        .filter(|(_, key)| seen.insert(key.clone()))
+        .filter(|(_, key)| seen.insert(address::item_key(key)))
         .map(|(entry, key)| read_entry(key, entry))
         .collect();
 
@@ -115,17 +127,17 @@ pub async fn store_entries(state: &AppState, feed_id: &str, feed_name: &str, fee
     // The lock on the feed keeps a second refresh of the same feed from adding the same entries.
     let owner: Option<UserId> = sqlx::query_scalar("SELECT user_id FROM feeds WHERE id = $1 FOR NO KEY UPDATE").bind(feed_id).fetch_optional(&mut *tx).await?;
     let Some(owner) = owner else { return Ok(0) };
-    let keys: Vec<&str> = new.iter().map(|e| e.key.as_str()).collect();
-    let known: Vec<String> = sqlx::query_scalar(KNOWN).bind(feed_id).bind(&keys).fetch_all(&mut *tx).await?;
+    let keys: Vec<String> = new.iter().map(|e| e.key.clone()).collect();
+    let known = known_items(&mut tx, &owner, feed_id, &keys).await?;
     let mut added = 0;
-    for e in new.iter().filter(|e| !known.contains(&e.key)) {
+    for e in new.iter().filter(|e| !known.contains(&address::item_key(&e.key))) {
         let id = uuid::Uuid::new_v4().to_string();
         let now = db::now();
         let published_time = e.published.as_deref().and_then(import::parse_date);
         sqlx::query(
             "INSERT INTO documents (id, url, title, author, site_name, excerpt, image_url, content_html, word_count,
-                category, location, feed_id, published_at, published_time, saved_at, updated_at, user_id)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'rss', 'feed', $10, $11, $12, $13, $14, $15)",
+                category, location, feed_id, published_at, published_time, saved_at, updated_at, user_id, url_key)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'rss', 'feed', $10, $11, $12, $13, $14, $15, $16)",
         )
         .bind(&id)
         .bind(&e.key)
@@ -142,6 +154,7 @@ pub async fn store_entries(state: &AppState, feed_id: &str, feed_name: &str, fee
         .bind(published_time.unwrap_or(now))
         .bind(now)
         .bind(&owner)
+        .bind(address::key(&e.key))
         .execute(&mut *tx)
         .await?;
         db::index_doc(&mut tx, &id, &e.title, e.author.as_deref(), &e.text).await?;

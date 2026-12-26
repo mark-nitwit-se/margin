@@ -1,4 +1,5 @@
 mod accounts;
+mod address;
 mod api;
 mod auth;
 mod blobs;
@@ -17,6 +18,8 @@ mod jobs;
 mod net;
 mod parser;
 mod pdf;
+#[cfg(test)]
+mod address_tests;
 #[cfg(test)]
 mod api_token_tests;
 #[cfg(test)]
@@ -247,6 +250,9 @@ async fn serve() -> anyhow::Result<()> {
     // After the clean-up, which deletes temporary files.
     let old = state.clone();
     tokio::spawn(async move { blobs::move_old_files_and_log(&old).await });
+
+    let pool = state.db.clone();
+    tokio::spawn(async move { address::fill_keys_and_log(&pool).await });
 
     // One worker runs the background jobs, one at a time.
     let (stop, stopped) = tokio::sync::watch::channel(false);

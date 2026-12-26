@@ -4,6 +4,7 @@
 //! links and feeds out, with no database and no network, so that each format can be tested on its own.
 //! A row that cannot be read is counted and skipped. One bad row never fails the whole file.
 
+use crate::address;
 use chrono::{DateTime, NaiveDate, NaiveDateTime, TimeZone, Utc};
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
@@ -131,7 +132,7 @@ impl Parsed {
             self.invalid += 1;
             return;
         };
-        if !seen.insert(url.clone()) {
+        if !seen.insert(address::key(&url)) {
             self.duplicates += 1;
             return;
         }

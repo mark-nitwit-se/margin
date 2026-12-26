@@ -594,7 +594,9 @@
     grid-auto-columns: 148px;
     gap: 12px;
     overflow-x: auto;
-    padding-bottom: 4px;
+    /* Room for the focus ring, which the edge would cut off. */
+    margin: -4px -4px 0;
+    padding: 4px;
   }
   .tile {
     display: grid;

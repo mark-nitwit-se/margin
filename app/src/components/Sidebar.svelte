@@ -224,8 +224,9 @@
     display: flex;
     flex-direction: column;
     gap: 1px;
-    margin: 0 -4px;
-    padding: 0 4px;
+    /* Room for the focus ring, which the edge would cut off. */
+    margin: -4px -4px 0;
+    padding: 4px 4px 0;
   }
   .eyebrow {
     display: flex;

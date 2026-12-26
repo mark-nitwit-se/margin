@@ -2,7 +2,7 @@
 //! empty library of one user. The file is only read, never changed.
 
 use crate::auth::UserId;
-use crate::{db, import, jobs};
+use crate::{address, db, import, jobs};
 use anyhow::{bail, Context, Result};
 use chrono::{DateTime, Utc};
 use rusqlite::{Connection, OpenFlags};
@@ -264,9 +264,9 @@ async fn copy(old: &Connection, tx: &mut PgConnection, user: &UserId) -> Result<
             let q = sqlx::query(
                 "INSERT INTO documents (id, url, title, author, site_name, excerpt, image_url, content_html, word_count, category, location,
                     seen, reading_progress, note, feed_id, file_path, published_at, published_time, saved_at, updated_at, last_opened_at,
-                    deleted_at, status, error, import_id, user_id)
+                    deleted_at, status, error, import_id, user_id, url_key)
                  VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, (SELECT id FROM feeds WHERE id = $15 AND user_id = $26), $16, $17, $18,
-                    $19, $20, $21, $22, $23, $24, (SELECT id FROM imports WHERE id = $25 AND user_id = $26), $26)",
+                    $19, $20, $21, $22, $23, $24, (SELECT id FROM imports WHERE id = $25 AND user_id = $26), $26, $27)",
             )
             .bind(o.need("id"))
             .bind(o.text("url"))
@@ -293,7 +293,8 @@ async fn copy(old: &Connection, tx: &mut PgConnection, user: &UserId) -> Result<
             .bind(o.text("status").unwrap_or_else(|| "ready".into()))
             .bind(o.text("error"))
             .bind(o.int("import_id").map(|id| id + first_import))
-            .bind(user);
+            .bind(user)
+            .bind(o.text("url").map(|url| address::key(&url)));
             Ok((title, author, file, q))
         })?;
         q.execute(&mut *tx).await.with_context(|| format!("document {id}"))?;

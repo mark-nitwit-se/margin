@@ -2,7 +2,7 @@
   import { app, isFilterQuery, LOCATION_LABEL } from '../lib/state.svelte';
   import type { Location } from '../lib/types';
   import { isTyping } from '../lib/util';
-  import { Archive, BookmarkPlus, CheckCheck, Clock, EllipsisVertical, Hash, Heart, House, Inbox, ListChecks, Pin, RefreshCw, RotateCw, Star, Trash2, Undo2 } from '@lucide/svelte';
+  import { Archive, ArrowUpToLine, BookmarkPlus, CheckCheck, CircleDot, Clock, EllipsisVertical, Hash, Heart, House, Inbox, ListChecks, LoaderCircle, Pencil, Pin, RefreshCw, RotateCw, Star, Trash2, Undo2 } from '@lucide/svelte';
   import { api } from '../lib/api';
   import DocRow from './DocRow.svelte';
 
@@ -16,6 +16,24 @@
   let nameInput = $state<HTMLInputElement>();
   /** The document whose actions are open. Without a mouse, a button in its row opens them. */
   let actionsOf = $state('');
+  let rowsEl = $state<HTMLElement>();
+  /** Loads the next page when about 40 rows are left: a key that is held down needs some time ahead. The focus of the keyboard scrolls the list too. */
+  function loadNearEnd() {
+    if (rowsEl && rowsEl.scrollHeight - rowsEl.scrollTop - rowsEl.clientHeight < 3000) app.loadMore();
+  }
+  // Another list starts at the top, also when its first document is the same. The first run is the return from the reader.
+  let shown = app.listNumber;
+  $effect(() => {
+    if (app.listNumber === shown) return;
+    shown = app.listNumber;
+    if (rowsEl) rowsEl.scrollTop = 0;
+  });
+  // The page that came can be too short to scroll, and a load of the whole list can have stopped that of a page.
+  $effect(() => {
+    void app.docs.length;
+    if (app.more && !app.loading && !app.loadingMore) loadNearEnd();
+  });
+
   /** The strip of the last visible row opens below the edge of the list. */
   function showOpen(node: HTMLElement, open: boolean) {
     if (open) node.scrollIntoView({ block: 'nearest' });
@@ -118,7 +136,7 @@
       return;
     }
     // Enter presses these buttons. It does not open the document that has the focus in the list.
-    if (e.key === 'Enter' && (e.target as HTMLElement).closest('.more, .menu, .bulk')) return;
+    if (e.key === 'Enter' && (e.target as HTMLElement).closest('.more, .menu, .bulk, .end')) return;
     const action = app.actionFor(e, 'lists');
     if (!action) return;
     e.preventDefault();
@@ -227,7 +245,7 @@
     {#if app.canBulk}
       <button class="icon-btn bulk" title={app.withKey('Bulk actions', 'lists.bulk')} aria-label="Bulk actions" onclick={() => app.openBulk()}><ListChecks size={16} /></button>
     {/if}
-    <span class="n">{app.docs.length}</span>
+    <span class="n" title={app.more ? 'There are more. They load when you scroll down.' : undefined}>{app.docs.length}{app.more ? '+' : ''}</span>
   </header>
 
   {#if saved}
@@ -264,7 +282,7 @@
     {/if}
   {/if}
 
-  <div class="rows">
+  <div class="rows" bind:this={rowsEl} onscroll={loadNearEnd}>
     {#each app.docs as doc, i (doc.id)}
       <div class="wrap">
         <DocRow {doc} focused={i === app.focusIndex} onopen={() => app.open(doc)} onfocus={() => (app.focusIndex = i)} />
@@ -293,6 +311,19 @@
                 <button class={['icon-btn', doc.tags.includes('favorite') && 'active']} aria-pressed={doc.tags.includes('favorite')} onclick={() => app.toggleFavorite(doc)}><Heart size={15} /><span>Favorite</span></button>
               {/if}
             {/if}
+            {#if actionsOf === doc.id && !doc.deleted_at}
+              <button
+                class="icon-btn"
+                onclick={() => {
+                  actionsOf = '';
+                  app.bump(doc);
+                }}><ArrowUpToLine size={15} /><span>Bump to top</span></button
+              >
+              <button class="icon-btn" onclick={() => app.toggleSeen(doc)}><CircleDot size={15} /><span>Toggle seen</span></button>
+              {#if app.canEditMetadata(doc)}
+                <button class="icon-btn" onclick={() => app.editMetadata(doc)}><Pencil size={15} /><span>Edit metadata</span></button>
+              {/if}
+            {/if}
             <button class="icon-btn" title={app.withKey('Delete', 'lists.delete')} onclick={() => app.trash(doc)}><Trash2 size={15} /><span>Delete</span></button>
           </div>
         {/if}
@@ -303,6 +334,12 @@
           <strong>This query has a problem</strong>
           <span class="qerr">{app.listError}</span>
           <button class="btn" onclick={() => app.navigate({ kind: 'views' })}>See the query reference</button>
+        </div>
+      {:else if app.loadError}
+        <div class="empty" role="status">
+          <strong>Margin could not load this list</strong>
+          <span>{app.loadError}</span>
+          <button class="btn" onclick={() => app.loadDocs()}>Try again</button>
         </div>
       {:else if !app.loading}
         <div class="empty">
@@ -325,6 +362,14 @@
         </div>
       {/if}
     {/each}
+    {#if app.loadingMore}
+      <div class="end" role="status"><LoaderCircle size={14} class="spin" /> Loading more</div>
+    {:else if app.moreError}
+      <div class="end" role="status">
+        <span>Margin could not load more documents. {app.moreError}</span>
+        <button class="btn" onclick={() => app.loadMore(true)}>Try again</button>
+      </div>
+    {/if}
   </div>
 </div>
 
@@ -457,6 +502,25 @@
   .wrap {
     position: relative;
   }
+  .end {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 8px 12px;
+    padding: 14px;
+    color: var(--muted);
+    text-align: center;
+  }
+  .end :global(.spin) {
+    color: var(--accent);
+    animation: spin 1.1s linear infinite;
+  }
+  @keyframes spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
   .actions {
     position: absolute;
     right: 10px;
@@ -559,6 +623,12 @@
     }
     .rows {
       padding: 6px;
+    }
+  }
+  /* Room for a count like 1000+ beside the categories. */
+  @media (max-width: 359px) {
+    .seg button {
+      padding: 0 7px;
     }
   }
 </style>

@@ -7,6 +7,13 @@ import { documents, parseAccountLink, today } from './util';
 
 const CONN_KEY = 'margin.connection';
 
+/** How many documents a list loads at a time. */
+const PAGE = 200;
+/** The most documents that the server gives in one answer. */
+const MAX_ROWS = 1000;
+/** The next page starts this many rows before the end of the list, to see that the list on the server still continues there. */
+const OVERLAP = 10;
+
 export const MODES: Record<LibraryMode, { label: string; locations: Location[]; blurb: string }> = {
   triage: { label: 'Triage', locations: ['inbox', 'later', 'archive'], blurb: 'Inbox, then Later, then Archive' },
   shortlist: { label: 'Shortlist', locations: ['later', 'shortlist', 'archive'], blurb: 'Later, then Shortlist, then Archive' },
@@ -54,6 +61,16 @@ function reuseUnchanged(old: Doc[], fresh: Doc[]): Doc[] {
     const o = byId.get(d.id);
     return o && rowKey(o) === rowKey(d) ? o : d;
   });
+}
+
+/** The same list, whatever part of it. */
+function sameList(a: ListParams | null, b: ListParams | null): boolean {
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
+/** The documents without repeats. A list can move between two requests, and then the second answer has a row of the first again. */
+function unique(docs: Doc[]): Doc[] {
+  return [...new Map(docs.map((d) => [d.id, d])).values()];
 }
 
 /** The views with those in `ids` first, in that order. The server puts views in order in the same way. */
@@ -126,8 +143,29 @@ class AppState {
   category = $state<string>('');
   docs = $state<Doc[]>([]);
   loading = $state(false);
+  /** The list has more documents than `docs`. */
+  more = $state(false);
+  loadingMore = $state(false);
+  /** Why the next page did not load. The list waits for the user then. */
+  moreError = $state('');
+  /** The load of the next page that runs now. */
+  private nextPage: Promise<void> | null = null;
+  /** Increases when `docs` becomes another list, which starts at its top. */
+  listNumber = $state(0);
+  /** The list that `docs` is a part of. The view can be another one already, while its first documents load. */
+  private loaded: ListParams | null = null;
+  /** The list that the last load asked for. */
+  private asked: ListParams | null = null;
+  /** Why the documents of this list did not load. `docs` is empty then. */
+  loadError = $state('');
+  /** The reader closed, and no refresh of the list has come since. */
+  private justClosed = false;
   focusIndex = $state(0);
   openDocId = $state<string | null>(null);
+  /** The open document was opened from `docs`, so it has a next and a previous one. */
+  private fromList = $state(false);
+  /** Where the open document was in `docs`, for when it is not in there any more: the row that took its place. */
+  private place = $state(0);
 
   counts = $state<Counts>({});
   tags = $state<Tag[]>([]);
@@ -441,8 +479,12 @@ class AppState {
     this.view = { kind: 'home' };
     this.category = this.splitTab = this.listError = '';
     this.docs = [];
-    this.loading = false;
-    this.focusIndex = 0;
+    this.loading = this.more = this.loadingMore = this.fromList = false;
+    this.moreError = this.loadError = '';
+    this.nextPage = null;
+    this.loaded = this.asked = null;
+    this.justClosed = false;
+    this.focusIndex = this.place = 0;
     this.openDocId = null;
     this.counts = {};
     this.tags = [];
@@ -577,34 +619,145 @@ class AppState {
     }
   }
 
+  /** `count` rows of a list, and whether there are more after them. */
+  private async fetchRows(params: ListParams, offset: number, count: number): Promise<{ docs: Doc[]; more: boolean }> {
+    const docs: Doc[] = [];
+    // One row more than is asked for says if the list goes on.
+    while (docs.length <= count) {
+      const limit = Math.min(MAX_ROWS, count + 1 - docs.length);
+      const page = await api.docs({ ...params, limit, offset: offset + docs.length });
+      docs.push(...page);
+      if (page.length < limit) break;
+    }
+    return { docs: unique(docs.slice(0, count)), more: docs.length > count };
+  }
+
+  /**
+   * Loads the list. With `keepFocus` it is the same list again: it keeps as many rows as it had, so that the user stays at
+   * the same place in it.
+   */
   async loadDocs(keepFocus = false) {
     const params = this.listParams();
     const seq = ++this.loadSeq;
-    this.listError = '';
+    this.asked = params;
+    this.listError = this.moreError = this.loadError = '';
+    this.loadingMore = false;
+    this.nextPage = null;
     if (!params) {
-      this.docs = [];
+      this.clearList();
+      this.loading = false;
       return;
     }
+    // A refresh can overtake the first load of a new list. Then it is that first load.
+    const same = keepFocus && sameList(params, this.loaded);
     this.loading = true;
     try {
-      const docs = await api.docs(params);
+      const { docs, more } = await this.fetchRows(params, 0, same ? Math.max(PAGE, this.docs.length) : PAGE);
       if (seq !== this.loadSeq) return;
-      this.docs = keepFocus ? reuseUnchanged(this.docs, docs) : docs;
-      this.focusIndex = keepFocus ? Math.min(this.focusIndex, Math.max(0, docs.length - 1)) : 0;
+      // What is open and what has the focus can have changed since the request.
+      const open = this.fromList ? this.openDocId : null;
+      let focus = same ? this.focusIndex : 0;
+      if (open) {
+        focus = same ? this.placeIn(docs, open) : docs.findIndex((d) => d.id === open);
+        this.fromList = focus >= 0;
+        this.place = focus = Math.max(0, focus);
+      } else if (same && this.justClosed && this.focused) {
+        // The rows before it can be gone, for example items of "Unseen" that were read. The focus stays on its document.
+        focus = this.placeIn(docs, this.focused.id);
+      }
+      this.justClosed = false;
+      this.docs = same ? reuseUnchanged(this.docs, docs) : docs;
+      this.more = more;
+      this.loaded = params;
+      if (!same) this.listNumber++;
+      this.focusIndex = Math.min(focus, Math.max(0, docs.length - 1));
     } catch (e) {
       if (seq !== this.loadSeq) return;
       if (e instanceof ApiError && e.status === 400) {
         this.listError = e.message;
-        this.docs = [];
-      } else this.error(e);
+        this.clearList();
+      } else if (sameList(params, this.loaded) || isSessionError(e)) {
+        this.error(e);
+      } else {
+        // The rows of another list must not stay under the name of this one.
+        this.loadError = (e as Error).message || 'Something went wrong.';
+        this.clearList();
+      }
     } finally {
       if (seq === this.loadSeq) this.loading = false;
+    }
+  }
+
+  private clearList() {
+    this.docs = [];
+    this.more = this.fromList = false;
+    this.loaded = null;
+    this.focusIndex = 0;
+  }
+
+  /** Where a document of the list is in a newer list. If it left the list: the first row after it that is still there. */
+  private placeIn(fresh: Doc[], open: string): number {
+    const places = new Map(fresh.map((d, i) => [d.id, i]));
+    const at = this.docs.findIndex((d) => d.id === open);
+    for (const d of this.docs.slice(at < 0 ? this.place : at)) {
+      const i = places.get(d.id);
+      if (i !== undefined) return i;
+    }
+    return fresh.length;
+  }
+
+  /** Loads the next page of the list. After a failure only the user starts it again, with `again`. */
+  loadMore(again = false): Promise<void> {
+    if (this.nextPage) return this.nextPage;
+    const params = this.loaded;
+    // The view can change before the load of its list starts, for example while the user types a search.
+    if (!params || !sameList(params, this.listParams()) || !this.more || this.loading || (this.moreError && !again)) return Promise.resolve();
+    this.moreError = '';
+    this.loadingMore = true;
+    const seq = this.loadSeq;
+    const load = this.addRows(params, seq)
+      .catch((e) => {
+        if (seq === this.loadSeq && !isSessionError(e)) this.moreError = (e as Error).message;
+      })
+      .finally(() => {
+        // A newer load of the list has put its own state here.
+        if (seq !== this.loadSeq) return;
+        this.nextPage = null;
+        this.loadingMore = false;
+      });
+    this.nextPage = load;
+    return load;
+  }
+
+  private async addRows(params: ListParams, seq: number) {
+    let offset = Math.max(0, this.docs.length - OVERLAP);
+    let count = PAGE + OVERLAP;
+    let checked = offset === 0;
+    for (;;) {
+      const { docs, more } = await this.fetchRows(params, offset, count);
+      if (seq !== this.loadSeq) return;
+      const known = new Set(this.docs.map((d) => d.id));
+      const fresh = docs.filter((d) => !known.has(d.id));
+      if (!checked && fresh.length === docs.length) {
+        // The list on the server is shorter than here, for example because items of "Unseen" were opened. There can be
+        // rows before this page that are not here, so look at all of it.
+        [offset, count, checked] = [0, this.docs.length + PAGE, true];
+        continue;
+      }
+      checked = true;
+      this.docs.push(...fresh);
+      this.more = more;
+      // Many new documents at the top can push a whole page of known ones down.
+      if (fresh.length || !more) return;
+      offset += count;
+      count = PAGE;
     }
   }
 
   navigate(view: View) {
     this.view = view;
     this.openDocId = null;
+    this.fromList = this.justClosed = false;
     this.menuOpen = false;
     this.category = '';
     this.splitTab = '';
@@ -614,8 +767,9 @@ class AppState {
 
   open(doc: Doc) {
     const i = this.docs.findIndex((d) => d.id === doc.id);
+    this.fromList = i >= 0;
     if (i >= 0) {
-      this.focusIndex = i;
+      this.focusIndex = this.place = i;
       this.docs[i].seen = true;
     }
     this.openDocId = doc.id;
@@ -623,9 +777,51 @@ class AppState {
 
   closeDoc() {
     this.openDocId = null;
+    this.justClosed = true;
     this.revision++;
     this.loadDocs(true);
     this.refreshMeta();
+  }
+
+  /** The index in the list of the document after (1) or before (-1) the open one. It can be outside the list. */
+  private neighbourIndex(by: 1 | -1): number {
+    const i = this.docs.findIndex((d) => d.id === this.openDocId);
+    if (i >= 0) return i + by;
+    return by === 1 ? this.place : this.place - 1;
+  }
+
+  /** The open document has a list, so there can be a next and a previous one. */
+  get hasNeighbours(): boolean {
+    return !!this.openDocId && this.fromList;
+  }
+
+  hasNeighbour(by: 1 | -1): boolean {
+    const i = this.neighbourIndex(by);
+    return this.hasNeighbours && i >= 0 && (i < this.docs.length || this.more);
+  }
+
+  /** The document after or before the open one. Loads the next page of the list if it is there. */
+  async neighbour(by: 1 | -1): Promise<Doc | undefined> {
+    const open = this.openDocId;
+    if (!this.hasNeighbours) return;
+    if (this.neighbourIndex(by) >= this.docs.length && this.more) {
+      await this.loadMore(true);
+      if (this.openDocId !== open) return;
+    }
+    return this.docs[this.neighbourIndex(by)];
+  }
+
+  /** Opens the document after or before the open one, in the order of the list. */
+  async openNeighbour(by: 1 | -1) {
+    const open = this.openDocId;
+    if (!this.hasNeighbours) return this.toast('This document was not opened from a list');
+    const doc = await this.neighbour(by);
+    if (this.openDocId !== open) return;
+    if (doc) this.open(doc);
+    else if (this.moreError) this.toast(this.moreError, 'error');
+    // A refresh of the list runs just now.
+    else if (this.hasNeighbour(by)) this.toast('The list is still loading. Try again.');
+    else this.toast(by === 1 ? 'This is the last document of the list' : 'This is the first document of the list');
   }
 
   /** Replaces a document in the current list after the server changed it. */
@@ -637,7 +833,10 @@ class AppState {
   private dropLocal(id: string) {
     const i = this.docs.findIndex((d) => d.id === id);
     if (i < 0) return;
+    if (id === this.openDocId) this.place = i;
+    else if (i < this.place) this.place--;
     this.docs.splice(i, 1);
+    if (i < this.focusIndex) this.focusIndex--;
     this.focusIndex = Math.min(this.focusIndex, Math.max(0, this.docs.length - 1));
   }
 
@@ -769,7 +968,7 @@ class AppState {
    * words to search for, such as `???`: only the server knows what a word is, so it refuses the count and the dialog says why.
    */
   get canBulk(): boolean {
-    return !this.openDocId && !this.listError && !!this.listParams();
+    return !this.openDocId && !this.listError && !this.loadError && !!this.listParams();
   }
 
   /** Opens the dialog for the current list, after a change of its view that still runs: a click on the button ends an edit of the query. */
@@ -857,7 +1056,10 @@ class AppState {
     const seq = this.viewsSeq;
     const views = await api.views();
     // The answer to a change that ended in the meantime is newer.
-    if (seq === this.viewsSeq) this.savedViews = views;
+    if (seq !== this.viewsSeq) return;
+    this.savedViews = views;
+    // Another device can have changed the query or the sort of the open view.
+    if (this.view.kind === 'view' && !sameList(this.asked, this.listParams())) this.loadDocs(true);
   }
 
   /** Sends one change at a time, so that the last one wins on the server and here. Null means that there is nothing to send. */

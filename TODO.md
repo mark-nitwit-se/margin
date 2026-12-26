@@ -94,6 +94,9 @@ No agent can see the app window, so a person must check these.
 - [ ] The single-key shortcuts work in the macOS WebKit engine, also `?`. In Settings, Keyboard, a changed key works at once and after a restart, and `⌘K` during "Press a key" does not open the palette.
 - [ ] `Shift+B` opens "Bulk actions" in a list. The arrow keys, Enter and Escape work in each step, the tag field suggests tags, Enter held down does not also confirm, and Undo (`Z`) brings everything back.
 - [ ] Each theme (Settings, General) in the app: the area behind the traffic light buttons, the scrollbars, the date picker and the menus of fields fit the theme, and Automatic follows the system. At the start the window is dark for a moment, because `backgroundColor` in `tauri.conf.json` is fixed.
+- [ ] A long list (more than 200 documents) loads on while you scroll with a trackpad and while `J` is held down, and does not jump.
+- [ ] `Shift+J` and `Shift+K` open the next and the previous document in the reader.
+- [ ] In light and sepia, the ring of a button after Tab shows in the macOS WebKit engine.
 
 ### To check by hand in Chrome
 
@@ -117,6 +120,8 @@ The phone layout was only seen in a browser pane of 375 and 320 px that emulates
 - [ ] The menu: open it, scroll it, and close it with a tap beside it. The screen behind it must not scroll.
 - [ ] The Shortcut from "Save from an iPhone" in the README works from Safari on the owner's iPhone. Not tried: sharing from another app.
 - [ ] Scroll a list, the pinned views and a wide table with a finger, and zoom in with two fingers.
+- [ ] Scroll fast through a list of more than 200 documents with a finger: it loads on and does not jump.
+- [ ] "Next document" and "Previous document" in the "More" menu of the reader, and "Bump to top", "Toggle seen" and "Edit metadata" in the menu of a row.
 
 ### Server
 
@@ -133,7 +138,6 @@ The phone layout was only seen in a browser pane of 375 and 320 px that emulates
 - [ ] A backup that runs while the server moves old PDFs to `blobs` (once, after the update) can have a document without its file. Make it after the log says that the move is done.
 - [ ] No memory limit on the PDF extraction child process. Only the time limit applies.
 - [ ] Feed polling and the Subscribe button do not use the job queue.
-- [ ] Duplicate detection is an exact URL match. Tracking parameters (`utm_*`) and a trailing slash make a second copy.
 - [ ] "Retry failed" on an import runs at low priority, so it can wait a long time behind a backlog.
 - [ ] Import format details not confirmed against real exports: the newer Instapaper `Tags` column, the Raindrop menu path in the help text.
 - [ ] Documents from the content ZIP of an import have no author and no publication date. The export does not have them.
@@ -142,7 +146,6 @@ The phone layout was only seen in a browser pane of 375 and 320 px that emulates
 - [ ] The last word of a PDF page and the first word of the next become one word when both are on the same height of the page, for example with one line on each page.
 - [ ] No request log. Add a trace layer for debugging.
 - [ ] Only one server can use a database. A second one could take jobs safely, but at its start it also queues the running jobs of the first again (`jobs::reset_running`).
-- [ ] Search results are in the order of the list, not by relevance.
 - [ ] In documents of more than 16,000 words, a search for joined words such as `read-later` finds the words anywhere in the text.
 - [ ] `scripts/backup.sh` and `scripts/restore.sh` were tested on macOS with Docker Desktop only. Try both once on a Linux server, and run `shellcheck`.
 - [ ] Registration and invitations say when an email address has an account already. That cannot change without email.
@@ -151,7 +154,12 @@ The phone layout was only seen in a browser pane of 375 and 320 px that emulates
 - [ ] No limit on the size of a fetched page or feed.
 - [ ] The address of a feed item is stored without a check that it is http or https (`feeds::entry_key`). No attack is known; the safety is in the clients.
 - [ ] `/api/highlights` returns at most 500 highlights and has no paging.
-- [ ] Document lists return at most 1,000 rows and the UI asks for 200, with no paging or infinite scroll.
+- [ ] Two pages of a site that differ only after the `#` count as one address, except when that part starts with `/` or `!` (the pages of a single-page app), and except for the items of a feed. A single-page app with another form, such as `#page=2`, can have only one document.
+- [ ] An import with two rows for one page (also with other tracking parameters or another fragment) keeps the first row only. The tags and the note of the second row are lost.
+- [ ] A search with more than 2,000 matches ranks only the newest 2,000 (`api::RANKED`). The older ones follow by date, so an old document with the word in its title can be far down.
+- [ ] In languages with combining vowel signs, such as Hindi, a word of the title does not count more than a word of the text in a search. It is still found.
+- [ ] `http` and `https`, and an address with and without `www.`, are still two documents.
+- [ ] Copies of one page from before the address key stay two documents. Nothing finds or merges them.
 
 ### UI
 
@@ -172,25 +180,27 @@ The phone layout was only seen in a browser pane of 375 and 320 px that emulates
 - [ ] A save sends all settings, so a window that was open before a change on another device puts the old settings back (also the layout of Home, the changed keys and the theme) when something is changed in it.
 - [ ] Imported feeds have no live progress in the import history.
 - [ ] Keyboard paragraph focus (arrow keys, then `H`) does not work in PDFs.
-- [ ] The reading view has no "next document" and "previous document" keys.
 - [ ] A phone on its side is wider than 760 px, so it gets the sidebar and the wide layout, with little height left for the text.
 - [ ] A touch tablet from 900 px has the panel of the reader beside the text and buttons for a finger, so the bar of the reader wraps to two or three rows. Only seen with changed media rules, not on a tablet.
-- [ ] On a touch screen, "Bump to top", "Toggle seen" and "Edit metadata" of a row in a list have no button.
 - [ ] In a list, Enter on a button that has the focus (from Tab) opens the document instead of pressing the button. Only the menu button, "Bulk actions" and the actions button of a row are right.
 - [ ] The setting "Highlight on selection" does nothing for a finger: a finger selection always waits for the "Highlight" button.
 - [ ] The cover image of some documents is a low quality site logo. Prefer an image from the article.
-
-- [ ] The focus ring of a button (after Tab) is the one of the browser. On light and sepia its contrast with the panel is about 2:1. A ring in the accent colour would fix it, added so that dark does not change.
 - [ ] In light and sepia, the yellow dot and bar of a highlight are a brownish gold, so that they can be seen on paper. They do not look like the yellow of the highlight itself.
 - [ ] The default letters do not work on a keyboard layout without Latin letters, such as Russian or Greek. A user can give each action a key of that layout in Settings. A fallback to the place of the key (`e.code`) would fix it.
 - [ ] A sign that needs AltGr or Option, such as `]` or `#` on some layouts, is not seen as a key on macOS and Windows, because it comes with Alt. The user has to choose another key.
 - [ ] A save of changed keys or of the theme that fails says nothing. The next save of any setting sends them again. Without one, the old keys and the old theme are back at the next start.
 - [ ] Undo of an edit that was made before a retry, or before the full article of a feed item came, puts back the values from before that. The title can be the address again.
 - [ ] A row stays where it is after an edit of its metadata, also when it does not match the view or the search any more. The next load of the list moves it.
+- [ ] A row that is archived while a refresh of the list is still running can show again until the next refresh, because the older answer has it. Seen in the code only.
 - [ ] A change whose answer is lost (the connection breaks after the server did it) has no undo.
 - [ ] The undo of a bulk action skips documents that were deleted for good in the meantime, and still says "Undone". It also moves back documents that were moved again after the action.
 - [ ] The undo of a move of one document does not make it unseen again. The undo of a bulk move does.
 - [ ] A publication date that is not a date (any text from a page) shows as an empty field in "Edit metadata". To remove it, save a date and then clear it.
+- [ ] A list keeps every loaded row in the page, and a refresh loads all of them again. With many thousands of rows this gets slow.
+- [ ] On a touch tablet, which has the wide bar of the reader, "Next document" and "Previous document" have no button.
+- [ ] The keys for "Bump to top" and "Toggle seen" also work in the Trash, where they have no use. The buttons are not there.
+- [ ] "Bump to top" and "Toggle seen" say nothing when they fail. "Toggle seen" shows only the dot of the row.
+- [ ] A document that was opened from Home or Highlights has no next and previous one.
 
 ### Project
 
