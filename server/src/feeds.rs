@@ -113,7 +113,13 @@ pub fn store_entries(state: &AppState, feed_id: &str, feed_name: &str, feed: &Fe
 pub async fn refresh_all(state: &AppState) -> usize {
     let feeds: Vec<(String, String, String)> = {
         let conn = state.db.lock().unwrap();
-        let mut stmt = conn.prepare("SELECT id, url, title FROM feeds").unwrap();
+        // A feed that waits for its first fetch in the job queue is left to that job.
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, url, title FROM feeds f
+                 WHERE NOT EXISTS (SELECT 1 FROM jobs j WHERE j.feed_id = f.id AND j.status IN ('queued', 'running'))",
+            )
+            .unwrap();
         let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
         rows.filter_map(|r| r.ok()).collect()
     };

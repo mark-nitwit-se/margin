@@ -1,5 +1,5 @@
 import { api, ApiError, configure, type ListParams } from './api';
-import type { Counts, Doc, Feed, LibraryMode, Location, SavedView, Settings, Tag, View } from './types';
+import type { Counts, Doc, Feed, ImportRecord, LibraryMode, Location, SavedView, Settings, Tag, View } from './types';
 
 const CONN_KEY = 'margin.connection';
 
@@ -30,6 +30,22 @@ const DEFAULT_SETTINGS: Settings = {
 /** A search that has a field, such as `tag:favorite`, is a query in the language of filtered views. */
 export function isFilterQuery(q: string): boolean {
   return /(^|[\s(])[a-z_]+:/i.test(q);
+}
+
+/** The fields of a document that its row shows. */
+const rowKey = (d: Doc) =>
+  [d.updated_at, d.status, d.title, d.location, d.seen, d.reading_progress, d.highlight_count, d.tags.join(','), d.deleted_at, d.saved_at, d.image_url, d.word_count].join('\u001f');
+
+/**
+ * Keeps the objects of documents that did not change, so that a reload while documents are processing
+ * renders only the rows that changed, not the whole list.
+ */
+function reuseUnchanged(old: Doc[], fresh: Doc[]): Doc[] {
+  const byId = new Map(old.map((d) => [d.id, d]));
+  return fresh.map((d) => {
+    const o = byId.get(d.id);
+    return o && rowKey(o) === rowKey(d) ? o : d;
+  });
 }
 
 interface Toast {
@@ -65,6 +81,11 @@ class AppState {
   /** Increases when data changes outside the current list, so that Home reloads. */
   revision = $state(0);
 
+  /** Past imports, with live progress. Loaded by the Import screen and kept current by the processing poll. */
+  imports = $state<ImportRecord[]>([]);
+  /** A file that was dropped on the window, for the Import screen to read. */
+  importFile = $state<File | null>(null);
+
   addOpen = $state(false);
   paletteOpen = $state(false);
   helpOpen = $state(false);
@@ -77,6 +98,7 @@ class AppState {
   /** Polls the counts while the server processes documents. */
   private pollTimer: ReturnType<typeof setTimeout> | undefined;
   private processing = 0;
+  private feedsPending = 0;
 
   get locations(): Location[] {
     return MODES[this.settings.libraryMode].locations;
@@ -133,26 +155,47 @@ class AppState {
   async refreshMeta() {
     try {
       [this.counts, this.tags, this.feeds, this.views] = await Promise.all([api.counts(), api.tags(), api.feeds(), api.views()]);
-      this.noteProcessing(this.counts.processing ?? 0);
+      this.noteProcessing(this.counts);
     } catch (e) {
       this.error(e);
     }
   }
 
+  async loadImports() {
+    try {
+      this.imports = await api.imports();
+    } catch (e) {
+      this.error(e);
+    }
+  }
+
+  /** Opens the Import screen. A file given here goes straight to the review step. */
+  openImport(file?: File) {
+    this.importFile = file ?? null;
+    if (this.view.kind !== 'import' || this.openDocId) this.navigate({ kind: 'import' });
+  }
+
   // ------------------------------------------------------------ background processing
 
   /**
-   * Keeps the UI current while the server fetches pages and reads PDFs. The counts are polled about every
-   * 2 seconds, only while some documents are processing. When the number drops, the list reloads.
+   * Keeps the UI current while the server fetches pages, reads PDFs and fetches new feeds. The counts are
+   * polled about every 2 seconds, only while there is such work. When the number drops, the list reloads.
    */
-  private noteProcessing(n: number): boolean {
+  private noteProcessing(counts: Counts): boolean {
+    const n = counts.processing ?? 0;
+    const feeds = counts.feeds_pending ?? 0;
     const dropped = n < this.processing;
+    const feedsDone = feeds < this.feedsPending;
     this.processing = n;
+    this.feedsPending = feeds;
     if (dropped) {
       this.revision++;
       this.loadDocs(true);
     }
-    if (n > 0 && !this.pollTimer) this.pollTimer = setTimeout(() => this.poll(), 2000);
+    if (feedsDone) api.feeds().then((f) => (this.feeds = f), () => {});
+    if ((dropped || feedsDone) && this.view.kind === 'import' && !this.openDocId) this.loadImports();
+    // A large backlog, such as an import, is polled less often: each poll can reload the list.
+    if ((n > 0 || feeds > 0) && !this.pollTimer) this.pollTimer = setTimeout(() => this.poll(), n > 100 ? 5000 : 2000);
     return dropped;
   }
 
@@ -162,7 +205,7 @@ class AppState {
     try {
       const counts = await api.counts();
       this.counts = counts;
-      if (this.noteProcessing(counts.processing ?? 0)) {
+      if (this.noteProcessing(counts)) {
         [this.tags, this.views] = await Promise.all([api.tags(), api.views()]);
       } else if (this.docs.some((d) => d.status === 'processing')) {
         // The count can stay the same when one job ends as another document arrives.
@@ -228,7 +271,7 @@ class AppState {
     try {
       const docs = await api.docs(params);
       if (seq !== this.loadSeq) return;
-      this.docs = docs;
+      this.docs = keepFocus ? reuseUnchanged(this.docs, docs) : docs;
       this.focusIndex = keepFocus ? Math.min(this.focusIndex, Math.max(0, docs.length - 1)) : 0;
     } catch (e) {
       if (seq !== this.loadSeq) return;

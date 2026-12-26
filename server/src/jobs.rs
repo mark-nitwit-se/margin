@@ -1,13 +1,13 @@
 //! The background job queue.
 //!
 //! Slow work (fetching a page, reading the text of a PDF) does not run in the request. A handler inserts a
-//! row in `jobs` and wakes the worker. One worker runs one job at a time, oldest first, so the server stays
-//! light on a small machine. A job that fails for a reason that can pass (a network error, HTTP 5xx or 429)
+//! row in `jobs` and wakes the worker. One worker runs one job at a time, so the server stays light on a small
+//! machine. Jobs run by priority, then oldest first: a link saved by hand runs before the backlog of an import. A job that fails for a reason that can pass (a network error, HTTP 5xx or 429)
 //! goes back to the queue with a growing delay in `run_after`, up to `MAX_ATTEMPTS` attempts.
 //!
 //! The queue functions take a `&Connection` and do no I/O, so that they can be tested on their own.
 
-use crate::{db, parser, pdf, AppState};
+use crate::{db, feeds, parser, pdf, AppState};
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
@@ -15,6 +15,15 @@ use std::time::Duration as StdDuration;
 
 pub const FETCH_ARTICLE: &str = "fetch_article";
 pub const EXTRACT_PDF: &str = "extract_pdf";
+/// Fetches one feed and stores its newest entries. Used for subscriptions that come from an import.
+pub const REFRESH_FEED: &str = "refresh_feed";
+
+/// Jobs with a lower number run first.
+pub const PRIORITY_NORMAL: i64 = 0;
+/// The first fetch of an imported feed: one request each, so it goes before the links of an import.
+pub const PRIORITY_FEED: i64 = 5;
+/// Background work that must not hold up what the user does by hand, such as the links of an import.
+pub const PRIORITY_LOW: i64 = 10;
 
 /// How many times a job runs before a failure that can pass becomes final.
 pub const MAX_ATTEMPTS: i64 = 3;
@@ -26,7 +35,9 @@ pub const MAX_PDF_TEXT: usize = 5 * 1024 * 1024;
 pub struct Job {
     pub id: i64,
     pub kind: String,
-    pub doc_id: String,
+    /// The document of the job. Feed jobs have a feed instead.
+    pub doc_id: Option<String>,
+    pub feed_id: Option<String>,
     /// Includes the current run.
     pub attempts: i64,
     pub payload: Option<String>,
@@ -36,24 +47,49 @@ fn ts(t: DateTime<Utc>) -> String {
     t.to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
-/// Adds a job to the queue. It can run at once.
+/// What a job works on.
+#[derive(Debug, Clone, Copy)]
+pub enum Target<'a> {
+    Doc(&'a str),
+    Feed(&'a str),
+}
+
+/// Adds a job for a document, with normal priority. It can run at once.
 pub fn enqueue(conn: &Connection, kind: &str, doc_id: &str, payload: Option<&Value>, now: DateTime<Utc>) -> rusqlite::Result<i64> {
-    conn.execute(
-        "INSERT INTO jobs (kind, doc_id, status, attempts, payload, run_after, created_at) VALUES (?1, ?2, 'queued', 0, ?3, ?4, ?4)",
-        params![kind, doc_id, payload.map(|p| p.to_string()), ts(now)],
+    enqueue_with(conn, kind, Target::Doc(doc_id), payload, PRIORITY_NORMAL, now)
+}
+
+/// Adds a job to the queue. It can run at once.
+pub fn enqueue_with(
+    conn: &Connection,
+    kind: &str,
+    target: Target,
+    payload: Option<&Value>,
+    priority: i64,
+    now: DateTime<Utc>,
+) -> rusqlite::Result<i64> {
+    let (doc_id, feed_id) = match target {
+        Target::Doc(d) => (Some(d), None),
+        Target::Feed(f) => (None, Some(f)),
+    };
+    let mut stmt = conn.prepare_cached(
+        "INSERT INTO jobs (kind, doc_id, feed_id, priority, status, attempts, payload, run_after, created_at)
+         VALUES (?1, ?2, ?3, ?4, 'queued', 0, ?5, ?6, ?6)",
     )?;
+    stmt.execute(params![kind, doc_id, feed_id, priority, payload.map(|p| p.to_string()), ts(now)])?;
     Ok(conn.last_insert_rowid())
 }
 
-/// Takes the oldest job that can run now and marks it `running`. One statement, so a job is never taken twice.
+/// Takes the job that can run now with the best priority, oldest first, and marks it `running`.
+/// One statement, so a job is never taken twice.
 pub fn claim_next(conn: &Connection, now: DateTime<Utc>) -> rusqlite::Result<Option<Job>> {
     let now = ts(now);
     conn.query_row(
         "UPDATE jobs SET status = 'running', attempts = attempts + 1, started_at = ?1, finished_at = NULL
-         WHERE id = (SELECT id FROM jobs WHERE status = 'queued' AND run_after <= ?1 ORDER BY id LIMIT 1)
-         RETURNING id, kind, doc_id, attempts, payload",
+         WHERE id = (SELECT id FROM jobs WHERE status = 'queued' AND run_after <= ?1 ORDER BY priority, id LIMIT 1)
+         RETURNING id, kind, doc_id, feed_id, attempts, payload",
         [&now],
-        |r| Ok(Job { id: r.get(0)?, kind: r.get(1)?, doc_id: r.get(2)?, attempts: r.get(3)?, payload: r.get(4)? }),
+        |r| Ok(Job { id: r.get(0)?, kind: r.get(1)?, doc_id: r.get(2)?, feed_id: r.get(3)?, attempts: r.get(4)?, payload: r.get(5)? }),
     )
     .optional()
 }
@@ -198,7 +234,7 @@ pub async fn run_worker(state: AppState, config: Config) {
         let outcome = match tokio::spawn(async move { run_job(&st, &cfg, &j).await }).await {
             Ok(o) => o,
             Err(e) => {
-                tracing::error!("jobs: {} for {} stopped unexpectedly: {e}", job.kind, job.doc_id);
+                tracing::error!("jobs: {} for {} stopped unexpectedly: {e}", job.kind, job.target());
                 Outcome::Fail("Margin had an internal problem with this document.".into())
             }
         };
@@ -209,12 +245,29 @@ pub async fn run_worker(state: AppState, config: Config) {
     }
 }
 
+impl Job {
+    /// The document or feed id, for the log.
+    fn target(&self) -> &str {
+        self.doc_id.as_deref().or(self.feed_id.as_deref()).unwrap_or("?")
+    }
+
+    /// The document id. Document jobs always have one.
+    fn doc(&self) -> &str {
+        self.doc_id.as_deref().unwrap_or("")
+    }
+
+    /// The title in the payload: the title the document had when the job was added.
+    fn first_title(&self) -> Option<String> {
+        self.payload.as_deref().and_then(|p| serde_json::from_str::<Value>(p).ok()).and_then(|v| v["title"].as_str().map(String::from))
+    }
+}
+
 fn record(state: &AppState, job: &Job, outcome: Outcome, ms: u128) -> rusqlite::Result<()> {
     let conn = state.db.lock().unwrap();
     let now = Utc::now();
     match outcome {
         Outcome::Done(note) => {
-            tracing::info!("jobs: {} for {} done in {ms} ms", job.kind, job.doc_id);
+            tracing::info!("jobs: {} for {} done in {ms} ms", job.kind, job.target());
             complete(&conn, job.id, note.as_deref(), now)
         }
         Outcome::Retry(msg) => finish_failure(&conn, job, &msg, true, now),
@@ -225,14 +278,17 @@ fn record(state: &AppState, job: &Job, outcome: Outcome, ms: u128) -> rusqlite::
 fn finish_failure(conn: &Connection, job: &Job, msg: &str, retryable: bool, now: DateTime<Utc>) -> rusqlite::Result<()> {
     match fail(conn, job.id, msg, retryable, now)? {
         FailOutcome::Retry(at) => {
-            tracing::warn!("jobs: {} for {} failed (attempt {}): {msg} Next attempt at {at}", job.kind, job.doc_id, job.attempts);
+            tracing::warn!("jobs: {} for {} failed (attempt {}): {msg} Next attempt at {at}", job.kind, job.target(), job.attempts);
         }
         FailOutcome::Failed => {
-            tracing::warn!("jobs: {} for {} failed: {msg}", job.kind, job.doc_id);
-            conn.execute(
-                "UPDATE documents SET status = 'failed', error = ?1, updated_at = ?2 WHERE id = ?3",
-                params![msg, db::now(), job.doc_id],
-            )?;
+            tracing::warn!("jobs: {} for {} failed: {msg}", job.kind, job.target());
+            // A feed keeps its row. Its `last_error` was set when the fetch failed.
+            if let Some(doc_id) = &job.doc_id {
+                conn.execute(
+                    "UPDATE documents SET status = 'failed', error = ?1, updated_at = ?2 WHERE id = ?3",
+                    params![msg, db::now(), doc_id],
+                )?;
+            }
         }
     }
     Ok(())
@@ -242,6 +298,7 @@ async fn run_job(state: &AppState, config: &Config, job: &Job) -> Outcome {
     match job.kind.as_str() {
         FETCH_ARTICLE => fetch_article(state, job).await,
         EXTRACT_PDF => extract_pdf(state, config, job).await,
+        REFRESH_FEED => refresh_feed(state, job).await,
         other => Outcome::Fail(format!("Margin does not know the job \"{other}\".")),
     }
 }
@@ -280,7 +337,7 @@ fn classify_fetch_error(e: &anyhow::Error) -> (String, bool) {
 }
 
 async fn fetch_article(state: &AppState, job: &Job) -> Outcome {
-    let Some(url) = live_doc(state, &job.doc_id, "url", |r| r.get::<_, Option<String>>(0)) else {
+    let Some(url) = live_doc(state, job.doc(), "url", |r| r.get::<_, Option<String>>(0)) else {
         return Outcome::Done(Some("the document was deleted".into()));
     };
     let Some(url) = url else { return Outcome::Fail("This document has no address.".into()) };
@@ -294,6 +351,7 @@ async fn fetch_article(state: &AppState, job: &Job) -> Outcome {
         }
     };
     // Article extraction is CPU work. It runs off the async threads.
+    let page_url = final_url.clone();
     let parsed = match tokio::task::spawn_blocking(move || parser::parse_article(&html, &final_url)).await {
         Ok(Ok(p)) => p,
         Ok(Err(e)) => {
@@ -309,13 +367,14 @@ async fn fetch_article(state: &AppState, job: &Job) -> Outcome {
     let conn = state.db.lock().unwrap();
     // The document may have been deleted for good while the page was loading.
     let current: Option<String> =
-        conn.query_row("SELECT title FROM documents WHERE id = ?1", [&job.doc_id], |r| r.get(0)).optional().unwrap_or(None);
+        conn.query_row("SELECT title FROM documents WHERE id = ?1", [job.doc()], |r| r.get(0)).optional().unwrap_or(None);
     let Some(title) = current else { return Outcome::Done(Some("the document was deleted".into())) };
-    // A title that the user changed in the meantime stays.
-    let title = if title == url { parsed.title.clone() } else { title };
+    // The parser gives the address as the title of a page that has none.
+    let page_title = if parsed.title == page_url { "" } else { parsed.title.as_str() };
+    let title = article_title(&title, &url, job.first_title().as_deref(), page_title);
     let res = conn
         .execute(
-            "UPDATE documents SET title = ?1, author = ?2, site_name = ?3, excerpt = ?4, image_url = ?5, published_at = ?6,
+            "UPDATE documents SET title = ?1, author = ?2, site_name = ?3, excerpt = ?4, image_url = coalesce(?5, image_url), published_at = ?6,
                 content_html = ?7, word_count = ?8, status = 'ready', error = NULL, updated_at = ?9
              WHERE id = ?10",
             params![
@@ -328,13 +387,67 @@ async fn fetch_article(state: &AppState, job: &Job) -> Outcome {
                 parsed.content_html,
                 parsed.word_count,
                 db::now(),
-                job.doc_id
+                job.doc()
             ],
         )
-        .and_then(|_| db::index_doc(&conn, &job.doc_id, &title, parsed.author.as_deref(), &parsed.content_text));
+        .and_then(|_| db::index_doc(&conn, job.doc(), &title, parsed.author.as_deref(), &parsed.content_text));
     match res {
         Ok(()) => Outcome::Done(None),
         Err(e) => Outcome::Retry(format!("Margin could not store the page ({e}).")),
+    }
+}
+
+/// The title of a document after its page was read. The title of the page replaces a provisional title: the
+/// address, or the title that the job started with (an imported title). A title that the user changed in the
+/// meantime stays, and so does the current title when the page has none.
+pub fn article_title(current: &str, url: &str, first: Option<&str>, parsed: &str) -> String {
+    let provisional = current == url || first.is_some_and(|f| f == current);
+    if provisional && !parsed.trim().is_empty() {
+        parsed.to_string()
+    } else {
+        current.to_string()
+    }
+}
+
+/// The payload of a `fetch_article` job for a document with a provisional title, such as an imported one.
+pub fn article_payload(title: &str) -> Value {
+    json!({ "title": title })
+}
+
+/// Fetches one feed and stores its newest entries. A failure is kept in `last_error`, as the periodic refresh does.
+async fn refresh_feed(state: &AppState, job: &Job) -> Outcome {
+    let Some(feed_id) = job.feed_id.as_deref() else { return Outcome::Fail("This job has no feed.".into()) };
+    let row: Option<(String, String)> = {
+        let conn = state.db.lock().unwrap();
+        conn.query_row("SELECT url, title FROM feeds WHERE id = ?1", [feed_id], |r| Ok((r.get(0)?, r.get(1)?))).optional().ok().flatten()
+    };
+    let Some((url, title)) = row else { return Outcome::Done(Some("the feed was removed".into())) };
+    match feeds::fetch_feed(&state.http, &url).await {
+        Ok((final_url, feed)) => {
+            {
+                let conn = state.db.lock().unwrap();
+                // The address that answered is kept, unless another subscription has it already.
+                let _ = conn.execute("UPDATE OR IGNORE feeds SET url = ?1 WHERE id = ?2", params![final_url, feed_id]);
+                let _ = conn.execute(
+                    "UPDATE feeds SET site_url = coalesce(site_url, ?1) WHERE id = ?2",
+                    params![feeds::feed_site_url(&feed), feed_id],
+                );
+            }
+            // A new subscription starts with its 20 most recent items.
+            match feeds::store_entries(state, feed_id, &title, &feed, 20) {
+                Ok(n) => Outcome::Done(Some(format!("{n} items"))),
+                Err(e) => Outcome::Retry(format!("Margin could not store the feed ({e:#}).")),
+            }
+        }
+        Err(e) => {
+            tracing::debug!("feed {url}: {e:#}");
+            {
+                let conn = state.db.lock().unwrap();
+                let _ = conn.execute("UPDATE feeds SET last_error = ?1 WHERE id = ?2", params![format!("{e:#}"), feed_id]);
+            }
+            let (msg, retry) = classify_fetch_error(&e);
+            if retry { Outcome::Retry(msg) } else { Outcome::Fail(format!("{e:#}")) }
+        }
     }
 }
 
@@ -381,7 +494,7 @@ pub fn cap_text(mut text: String, max: usize) -> String {
 }
 
 async fn extract_pdf(state: &AppState, config: &Config, job: &Job) -> Outcome {
-    let Some((rel, title)) = live_doc(state, &job.doc_id, "file_path, title", |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, String>(1)?)))
+    let Some((rel, title)) = live_doc(state, job.doc(), "file_path, title", |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, String>(1)?)))
     else {
         return Outcome::Done(Some("the document was deleted".into()));
     };
@@ -390,7 +503,7 @@ async fn extract_pdf(state: &AppState, config: &Config, job: &Job) -> Outcome {
     if !path.exists() {
         return Outcome::Fail("The file of this document is missing.".into());
     }
-    let first_title = job.payload.as_deref().and_then(|p| serde_json::from_str::<Value>(p).ok()).and_then(|v| v["title"].as_str().map(String::from));
+    let first_title = job.first_title();
 
     let exe = match std::env::current_exe() {
         Ok(e) => e,
@@ -432,7 +545,7 @@ async fn extract_pdf(state: &AppState, config: &Config, job: &Job) -> Outcome {
     let text = pdf::PdfText { title: parsed.title, text: cap_text(parsed.text, MAX_PDF_TEXT) };
 
     let conn = state.db.lock().unwrap();
-    let current: Option<String> = conn.query_row("SELECT title FROM documents WHERE id = ?1", [&job.doc_id], |r| r.get(0)).optional().unwrap_or(None);
+    let current: Option<String> = conn.query_row("SELECT title FROM documents WHERE id = ?1", [job.doc()], |r| r.get(0)).optional().unwrap_or(None);
     let Some(current) = current else { return Outcome::Done(Some("the document was deleted".into())) };
     // The title from the PDF replaces the file name, but not a title that the user changed.
     let unchanged = first_title.as_deref().map_or(current == title, |f| f == current);
@@ -443,9 +556,9 @@ async fn extract_pdf(state: &AppState, config: &Config, job: &Job) -> Outcome {
     let res = conn
         .execute(
             "UPDATE documents SET title = ?1, excerpt = ?2, word_count = ?3, status = 'ready', error = NULL, updated_at = ?4 WHERE id = ?5",
-            params![new_title, text.excerpt(), text.word_count(), db::now(), job.doc_id],
+            params![new_title, text.excerpt(), text.word_count(), db::now(), job.doc()],
         )
-        .and_then(|_| db::index_doc(&conn, &job.doc_id, &new_title, None, &text.text));
+        .and_then(|_| db::index_doc(&conn, job.doc(), &new_title, None, &text.text));
     match res {
         Ok(()) => Outcome::Done(None),
         Err(e) => Outcome::Retry(format!("Margin could not store the text ({e}).")),
@@ -457,7 +570,7 @@ fn pdf_without_text(state: &AppState, job: &Job, note: &str) -> Outcome {
     let conn = state.db.lock().unwrap();
     let res = conn.execute(
         "UPDATE documents SET status = 'ready', error = NULL, updated_at = ?1 WHERE id = ?2",
-        params![db::now(), job.doc_id],
+        params![db::now(), job.doc()],
     );
     match res {
         Ok(_) => Outcome::Done(Some(note.to_string())),
@@ -503,7 +616,7 @@ mod tests {
         let c = enqueue(&conn, FETCH_ARTICLE, "c", None, t0()).unwrap();
         let now = t0() + Duration::seconds(1);
         let first = claim_next(&conn, now).unwrap().unwrap();
-        assert_eq!((first.id, first.doc_id.as_str(), first.attempts), (a, "a", 1));
+        assert_eq!((first.id, first.doc_id.as_deref(), first.attempts), (a, Some("a"), 1));
         assert_eq!(status(&conn, a), "running");
         let second = claim_next(&conn, now).unwrap().unwrap();
         assert_eq!((second.id, second.kind.as_str()), (b, EXTRACT_PDF));
@@ -587,7 +700,7 @@ mod tests {
         let n: i64 = conn.query_row("SELECT count(*) FROM jobs", [], |r| r.get(0)).unwrap();
         assert_eq!(n, 1);
         assert!(!has_active_job(&conn, "a").unwrap());
-        assert_eq!(claim_next(&conn, t0()).unwrap().unwrap().doc_id, "b");
+        assert_eq!(claim_next(&conn, t0()).unwrap().unwrap().doc_id.as_deref(), Some("b"));
     }
 
     #[test]
@@ -600,6 +713,51 @@ mod tests {
         assert_eq!(prune(&conn, 30, t0() + Duration::days(31)).unwrap(), 1);
         let n: i64 = conn.query_row("SELECT count(*) FROM jobs", [], |r| r.get(0)).unwrap();
         assert_eq!(n, 1);
+    }
+
+    #[test]
+    fn a_normal_job_runs_before_older_low_priority_jobs() {
+        let conn = conn();
+        let low1 = enqueue_with(&conn, FETCH_ARTICLE, Target::Doc("a"), None, PRIORITY_LOW, t0()).unwrap();
+        let low2 = enqueue_with(&conn, FETCH_ARTICLE, Target::Doc("b"), None, PRIORITY_LOW, t0()).unwrap();
+        let normal = enqueue(&conn, FETCH_ARTICLE, "c", None, t0() + Duration::seconds(5)).unwrap();
+        let now = t0() + Duration::seconds(10);
+        assert_eq!(claim_next(&conn, now).unwrap().unwrap().id, normal);
+        assert_eq!(claim_next(&conn, now).unwrap().unwrap().id, low1);
+        // A normal job that waits for a retry does not block the low ones.
+        let id = enqueue(&conn, FETCH_ARTICLE, "c", None, now).unwrap();
+        conn.execute("UPDATE jobs SET run_after = ?1 WHERE id = ?2", params![ts(now + Duration::seconds(60)), id]).unwrap();
+        assert_eq!(claim_next(&conn, now).unwrap().unwrap().id, low2);
+        assert_eq!(claim_next(&conn, now + Duration::seconds(60)).unwrap().unwrap().id, id);
+    }
+
+    #[test]
+    fn feed_jobs_belong_to_a_feed_and_go_away_with_it() {
+        let conn = conn();
+        conn.execute("INSERT INTO feeds (id, url, title, created_at) VALUES ('f', 'https://f.example.com/rss', 'F', '2026-01-01')", []).unwrap();
+        let link = enqueue_with(&conn, FETCH_ARTICLE, Target::Doc("a"), None, PRIORITY_LOW, t0()).unwrap();
+        let id = enqueue_with(&conn, REFRESH_FEED, Target::Feed("f"), None, PRIORITY_FEED, t0()).unwrap();
+        // An imported feed goes before the older links of an import.
+        let job = claim_next(&conn, t0()).unwrap().unwrap();
+        assert_eq!((job.id, job.doc_id, job.feed_id.as_deref()), (id, None, Some("f")));
+        conn.execute("DELETE FROM feeds WHERE id = 'f'", []).unwrap();
+        let n: i64 = conn.query_row("SELECT count(*) FROM jobs WHERE feed_id IS NOT NULL", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 0);
+        assert_eq!(claim_next(&conn, t0()).unwrap().unwrap().id, link);
+    }
+
+    #[test]
+    fn the_page_title_replaces_only_a_provisional_title() {
+        let url = "https://x.example.com/a";
+        // A normal save: the title is the address until the page is read.
+        assert_eq!(article_title(url, url, None, "Page"), "Page");
+        // The user renamed the document while it loaded.
+        assert_eq!(article_title("Mine", url, None, "Page"), "Mine");
+        // An import: the title from the file is provisional.
+        assert_eq!(article_title("From file", url, Some("From file"), "Page"), "Page");
+        assert_eq!(article_title("Renamed", url, Some("From file"), "Page"), "Renamed");
+        // A page with no title keeps what the document has.
+        assert_eq!(article_title("From file", url, Some("From file"), "  "), "From file");
     }
 
     #[test]

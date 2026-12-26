@@ -1,0 +1,975 @@
+//! Reads the export files of other read-later apps and feed readers.
+//!
+//! The format is found from the content, not only from the file name. Parsing is pure: bytes in, a list of
+//! links and feeds out, with no database and no network, so that each format can be tested on its own.
+//! A row that cannot be read is counted and skipped. One bad row never fails the whole file.
+
+use chrono::{DateTime, NaiveDate, NaiveDateTime, TimeZone, Utc};
+use std::collections::HashSet;
+use std::io::Read;
+
+/// The largest file that the server accepts.
+pub const MAX_FILE: usize = 50 * 1024 * 1024;
+/// The most entries of a ZIP file that are looked at, and the most bytes read from all of them.
+const MAX_ZIP_ENTRIES: usize = 1000;
+const MAX_ZIP_TOTAL: u64 = 200 * 1024 * 1024;
+
+pub const SUPPORTED: &str =
+    "OPML (feeds), Pocket (ZIP, CSV or HTML), Instapaper CSV, Raindrop.io CSV, Readwise Reader CSV, a CSV with a url column, browser bookmarks (HTML), or a text file with one link per line";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Format {
+    Opml,
+    Pocket,
+    Instapaper,
+    Raindrop,
+    Readwise,
+    Csv,
+    Bookmarks,
+    Text,
+}
+
+impl Format {
+    pub fn id(self) -> &'static str {
+        match self {
+            Format::Opml => "opml",
+            Format::Pocket => "pocket",
+            Format::Instapaper => "instapaper",
+            Format::Raindrop => "raindrop",
+            Format::Readwise => "readwise",
+            Format::Csv => "csv",
+            Format::Bookmarks => "bookmarks",
+            Format::Text => "text",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Format::Opml => "OPML",
+            Format::Pocket => "Pocket",
+            Format::Instapaper => "Instapaper",
+            Format::Raindrop => "Raindrop.io",
+            Format::Readwise => "Readwise Reader",
+            Format::Csv => "CSV",
+            Format::Bookmarks => "Browser bookmarks",
+            Format::Text => "List of links",
+        }
+    }
+}
+
+/// Where a link goes. `Unread` goes to the location that the user chooses for the import.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    Unread,
+    Inbox,
+    Later,
+    Shortlist,
+    Archive,
+}
+
+impl Place {
+    pub fn location(self) -> Option<&'static str> {
+        match self {
+            Place::Unread => None,
+            Place::Inbox => Some("inbox"),
+            Place::Later => Some("later"),
+            Place::Shortlist => Some("shortlist"),
+            Place::Archive => Some("archive"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Item {
+    pub url: String,
+    pub title: Option<String>,
+    pub tags: Vec<String>,
+    pub note: Option<String>,
+    pub saved_at: Option<DateTime<Utc>>,
+    pub place: Place,
+    pub image: Option<String>,
+}
+
+impl Item {
+    fn new(url: String) -> Self {
+        Item { url, title: None, tags: vec![], note: None, saved_at: None, place: Place::Unread, image: None }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct FeedItem {
+    pub url: String,
+    pub title: Option<String>,
+    pub folder: Option<String>,
+}
+
+#[derive(Debug, Default)]
+pub struct Parsed {
+    pub format: Option<Format>,
+    pub items: Vec<Item>,
+    pub feeds: Vec<FeedItem>,
+    /// Rows with no address that Margin can save.
+    pub invalid: usize,
+    /// Rows whose address came earlier in the same file.
+    pub duplicates: usize,
+    /// Rows that are not saved links, such as the feed items of a Readwise Reader export.
+    pub ignored: usize,
+}
+
+impl Parsed {
+    fn push_item(&mut self, seen: &mut HashSet<String>, raw_url: &str, f: impl FnOnce(&mut Item)) {
+        let Some(url) = clean_url(raw_url) else {
+            self.invalid += 1;
+            return;
+        };
+        if !seen.insert(url.clone()) {
+            self.duplicates += 1;
+            return;
+        }
+        let mut item = Item::new(url);
+        f(&mut item);
+        item.title = item.title.map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+        item.note = item.note.map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+        item.image = item.image.and_then(|i| clean_url(&i));
+        let mut tags: Vec<String> = vec![];
+        for t in item.tags.drain(..) {
+            let t = t.trim().to_lowercase();
+            if !t.is_empty() && !tags.contains(&t) {
+                tags.push(t);
+            }
+        }
+        item.tags = tags;
+        self.items.push(item);
+    }
+}
+
+/// An absolute http(s) address, or nothing.
+fn clean_url(raw: &str) -> Option<String> {
+    let s = raw.trim().trim_matches('"').trim();
+    if !(s.starts_with("http://") || s.starts_with("https://") || s.starts_with("HTTP://") || s.starts_with("HTTPS://")) {
+        return None;
+    }
+    let u = url::Url::parse(s).ok()?;
+    u.host_str()?;
+    // The text as the user saved it, so that it matches a document saved by hand.
+    Some(s.to_string())
+}
+
+/// Reads an export file. Fails only when the file is in no format that Margin knows.
+pub fn parse(bytes: &[u8], filename: &str) -> Result<Parsed, String> {
+    if bytes.starts_with(b"PK\x03\x04") {
+        return parse_zip(bytes, MAX_ZIP_TOTAL);
+    }
+    let text = decode(bytes);
+    let mut out = Parsed::default();
+    let mut seen = HashSet::new();
+    let format = parse_text(&text, filename, &mut out, &mut seen)?;
+    out.format = Some(format);
+    Ok(out)
+}
+
+fn decode(bytes: &[u8]) -> String {
+    let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+fn unknown() -> String {
+    format!("Margin does not know the format of this file. Use one of these: {SUPPORTED}.")
+}
+
+fn parse_text(text: &str, filename: &str, out: &mut Parsed, seen: &mut HashSet<String>) -> Result<Format, String> {
+    let head: String = text.chars().take(4096).collect::<String>().to_lowercase();
+    let name = filename.to_lowercase();
+    if head.contains("<opml") || (name.ends_with(".opml") && head.contains("<outline")) {
+        parse_opml(text, out);
+        return Ok(Format::Opml);
+    }
+    if head.trim_start().starts_with('<') && (head.contains("<html") || head.contains("<!doctype") || head.contains("<a ") || head.contains("<dl")) {
+        let pocket = head.contains("pocket export") || head.contains("time_added");
+        let n = parse_html_links(text, out, seen);
+        if n == 0 && out.invalid == 0 {
+            return Err(unknown());
+        }
+        return Ok(if pocket { Format::Pocket } else { Format::Bookmarks });
+    }
+    if let Some(format) = parse_csv(text, out, seen) {
+        return Ok(format);
+    }
+    if parse_lines(text, out, seen) {
+        return Ok(Format::Text);
+    }
+    Err(unknown())
+}
+
+// ---------------------------------------------------------------- ZIP (Pocket)
+
+fn parse_zip(bytes: &[u8], max_total: u64) -> Result<Parsed, String> {
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|_| "Margin could not open this ZIP file.".to_string())?;
+    let mut out = Parsed::default();
+    let mut seen = HashSet::new();
+    let mut total: u64 = 0;
+    let mut formats = vec![];
+    for i in 0..zip.len().min(MAX_ZIP_ENTRIES) {
+        let Ok(entry) = zip.by_index(i) else { continue };
+        if entry.is_dir() {
+            continue;
+        }
+        let Ok(name) = entry.name().map(|n| n.to_lowercase()) else { continue };
+        // Pocket puts the highlights in annotations/*.json. Margin reads only the lists of links.
+        if !(name.ends_with(".csv") || name.ends_with(".html") || name.ends_with(".htm") || name.ends_with(".opml") || name.ends_with(".txt")) {
+            continue;
+        }
+        if name.starts_with("__macosx/") || name.rsplit('/').next().is_some_and(|n| n.starts_with("._")) {
+            continue;
+        }
+        // Read at most what is left of the budget, whatever size the entry claims, so that a ZIP bomb stops early.
+        let left = max_total.saturating_sub(total);
+        if left == 0 {
+            break;
+        }
+        let mut data = vec![];
+        if entry.take(left + 1).read_to_end(&mut data).is_err() {
+            continue;
+        }
+        total += data.len() as u64;
+        if total > max_total {
+            return Err("The files in this ZIP file are too large.".into());
+        }
+        let text = decode(&data);
+        if let Ok(f) = parse_text(&text, &name, &mut out, &mut seen) {
+            formats.push(f);
+        }
+    }
+    if formats.is_empty() {
+        return Err(unknown());
+    }
+    // Pocket CSV files have no mark of their own beyond their columns, so the first format found names the file.
+    out.format = Some(if formats.contains(&Format::Pocket) { Format::Pocket } else { formats[0] });
+    Ok(out)
+}
+
+// ---------------------------------------------------------------- CSV
+
+fn norm_header(h: &str) -> String {
+    h.trim().trim_start_matches('\u{feff}').to_lowercase().replace(['_', '-'], " ")
+}
+
+struct Cols {
+    names: Vec<String>,
+}
+
+impl Cols {
+    fn find(&self, names: &[&str]) -> Option<usize> {
+        names.iter().find_map(|n| self.names.iter().position(|h| h == n))
+    }
+    fn has(&self, name: &str) -> bool {
+        self.names.iter().any(|h| h == name)
+    }
+}
+
+fn get<'a>(rec: &'a csv::StringRecord, i: Option<usize>) -> &'a str {
+    i.and_then(|i| rec.get(i)).map(str::trim).unwrap_or("")
+}
+
+fn opt(s: &str) -> Option<String> {
+    Some(s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+/// Reads a CSV file with a column of addresses. Returns `None` when the text is not such a file.
+fn parse_csv(text: &str, out: &mut Parsed, seen: &mut HashSet<String>) -> Option<Format> {
+    let first = text.lines().find(|l| !l.trim().is_empty())?;
+    let delim = if first.matches('\t').count() > first.matches(',').count() { b'\t' } else if first.matches(';').count() > first.matches(',').count() { b';' } else { b',' };
+    let mut rdr = csv::ReaderBuilder::new().delimiter(delim).flexible(true).has_headers(true).from_reader(text.as_bytes());
+    let cols = Cols { names: rdr.headers().ok()?.iter().map(norm_header).collect() };
+    let url = cols.find(&["url", "link", "href", "address", "uri"])?;
+
+    let format = if cols.has("time added") && cols.has("title") && (cols.has("status") || cols.has("tags")) {
+        Format::Pocket
+    } else if cols.has("selection") && cols.has("folder") {
+        Format::Instapaper
+    } else if cols.has("excerpt") && cols.has("folder") && (cols.has("cover") || cols.has("highlights")) {
+        Format::Raindrop
+    } else if cols.has("document tags") || (cols.has("saved date") && cols.has("location")) {
+        Format::Readwise
+    } else {
+        Format::Csv
+    };
+
+    let title = cols.find(&["title", "name"]);
+    let tags = cols.find(&["tags", "document tags", "tag", "labels"]);
+    let note = cols.find(&["note", "notes", "description", "comment"]);
+    let date = cols.find(&["time added", "saved date", "saved", "saved at", "created", "created at", "date", "timestamp", "added", "date added"]);
+    let place = cols.find(&["location", "status", "folder", "state"]);
+    let image = cols.find(&["cover", "image", "image url"]);
+    let selection = cols.find(&["selection"]);
+    let folder = cols.find(&["folder"]);
+    let favorite = cols.find(&["favorite", "starred", "favourite"]);
+
+    for rec in rdr.records() {
+        let Ok(rec) = rec else {
+            out.invalid += 1;
+            continue;
+        };
+        if rec.iter().all(|f| f.trim().is_empty()) {
+            continue;
+        }
+        let raw_url = get(&rec, Some(url)).to_string();
+        let mut row_tags: Vec<String> = split_tags(get(&rec, tags), if format == Format::Pocket { "|" } else { ",|;" });
+        let mut row_place = Place::Unread;
+        let mut row_note = opt(get(&rec, note));
+        let mut skip = false;
+        match format {
+            Format::Pocket => {
+                row_place = if get(&rec, cols.find(&["status"])).eq_ignore_ascii_case("archive") { Place::Archive } else { Place::Unread };
+            }
+            Format::Instapaper => {
+                let f = get(&rec, folder);
+                match f.to_lowercase().as_str() {
+                    "" | "unread" => {}
+                    "archive" => row_place = Place::Archive,
+                    "starred" => row_tags.push("favorite".into()),
+                    _ => row_tags.push(f.to_string()),
+                }
+                row_note = opt(get(&rec, selection));
+            }
+            Format::Raindrop => {
+                let f = get(&rec, folder);
+                if !f.is_empty() && !f.eq_ignore_ascii_case("unsorted") {
+                    row_tags.push(f.to_string());
+                }
+                if get(&rec, favorite).eq_ignore_ascii_case("true") {
+                    row_tags.push("favorite".into());
+                }
+            }
+            Format::Readwise | Format::Csv => {
+                match place_of(get(&rec, place)) {
+                    Some(p) => row_place = p,
+                    None => skip = true,
+                }
+                if matches!(get(&rec, favorite).to_lowercase().as_str(), "true" | "yes" | "1") {
+                    row_tags.push("favorite".into());
+                }
+            }
+            _ => {}
+        }
+        if skip {
+            out.ignored += 1;
+            continue;
+        }
+        let row_title = opt(get(&rec, title));
+        let row_date = parse_date(get(&rec, date));
+        let row_image = opt(get(&rec, image));
+        out.push_item(seen, &raw_url, |it| {
+            it.title = row_title;
+            it.tags = row_tags;
+            it.note = row_note;
+            it.saved_at = row_date;
+            it.place = row_place;
+            it.image = row_image;
+        });
+    }
+    Some(format)
+}
+
+/// The place for a location or status word. `None` means a row to leave out, such as a feed item.
+fn place_of(v: &str) -> Option<Place> {
+    Some(match v.trim().to_lowercase().as_str() {
+        "inbox" => Place::Inbox,
+        "later" => Place::Later,
+        "shortlist" => Place::Shortlist,
+        "archive" | "archived" | "read" | "done" => Place::Archive,
+        "feed" => return None,
+        _ => Place::Unread,
+    })
+}
+
+/// Splits a list of tags. Accepts `a|b`, `a, b`, `a;b`, and lists such as `["a", "b"]` or `['a', 'b']`.
+fn split_tags(v: &str, seps: &str) -> Vec<String> {
+    let v = v.trim();
+    if v.is_empty() {
+        return vec![];
+    }
+    let (inner, seps) = match v.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        Some(inner) => (inner, ","),
+        None => (v, seps),
+    };
+    inner
+        .split(|c| seps.contains(c))
+        .map(|t| t.trim().trim_matches(|c| c == '"' || c == '\'').trim().to_string())
+        .filter(|t| !t.is_empty())
+        .collect()
+}
+
+/// Reads a date: Unix seconds or milliseconds, RFC 3339, or common forms such as `2024-01-31 10:00:00`.
+pub fn parse_date(v: &str) -> Option<DateTime<Utc>> {
+    let v = v.trim();
+    if v.is_empty() {
+        return None;
+    }
+    if let Ok(n) = v.parse::<f64>() {
+        if n <= 0.0 {
+            return None;
+        }
+        let secs = if n > 1e11 { n / 1000.0 } else { n };
+        return Utc.timestamp_opt(secs as i64, 0).single();
+    }
+    if let Ok(d) = DateTime::parse_from_rfc3339(v) {
+        return Some(d.with_timezone(&Utc));
+    }
+    for f in ["%Y-%m-%d %H:%M:%S%.f%:z", "%Y-%m-%d %H:%M:%S%:z", "%Y-%m-%d %H:%M:%S%#z", "%Y-%m-%dT%H:%M:%S%.f%#z"] {
+        if let Ok(d) = DateTime::parse_from_str(v, f) {
+            return Some(d.with_timezone(&Utc));
+        }
+    }
+    if let Ok(d) = DateTime::parse_from_rfc2822(v) {
+        return Some(d.with_timezone(&Utc));
+    }
+    for f in ["%Y-%m-%d %H:%M:%S%.f", "%Y-%m-%dT%H:%M:%S%.f", "%Y-%m-%d %H:%M", "%Y/%m/%d %H:%M:%S"] {
+        if let Ok(d) = NaiveDateTime::parse_from_str(v, f) {
+            return Some(Utc.from_utc_datetime(&d));
+        }
+    }
+    for f in ["%Y-%m-%d", "%Y/%m/%d"] {
+        if let Ok(d) = NaiveDate::parse_from_str(v, f) {
+            return Some(Utc.from_utc_datetime(&d.and_hms_opt(0, 0, 0)?));
+        }
+    }
+    None
+}
+
+// ---------------------------------------------------------------- plain text
+
+/// One address per line. Returns false when no line is an address, so that the file is not a list of links.
+fn parse_lines(text: &str, out: &mut Parsed, seen: &mut HashSet<String>) -> bool {
+    let before = (out.items.len(), out.duplicates);
+    let mut invalid = 0;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if clean_url(line).is_some() {
+            out.push_item(seen, line, |_| {});
+        } else {
+            invalid += 1;
+        }
+    }
+    if (out.items.len(), out.duplicates) == before {
+        return false;
+    }
+    out.invalid += invalid;
+    true
+}
+
+// ---------------------------------------------------------------- tags of XML and HTML
+
+/// A small, forgiving reader of tags. OPML files and HTML exports in the wild are often not well formed
+/// (a bare `&`, a tag that is not closed), and a strict XML parser would refuse them.
+#[derive(Debug, PartialEq)]
+enum Tok {
+    Open { name: String, attrs: Vec<(String, String)>, closed: bool },
+    Close(String),
+    Text(String),
+}
+
+fn tokens(s: &str) -> Vec<Tok> {
+    let mut out = vec![];
+    let mut rest = s;
+    while !rest.is_empty() {
+        let Some(lt) = rest.find('<') else {
+            out.push(Tok::Text(rest.to_string()));
+            break;
+        };
+        if lt > 0 {
+            out.push(Tok::Text(rest[..lt].to_string()));
+        }
+        rest = &rest[lt..];
+        if let Some(r) = rest.strip_prefix("<!--") {
+            rest = r.find("-->").map(|i| &r[i + 3..]).unwrap_or("");
+            continue;
+        }
+        if rest.starts_with("<!") || rest.starts_with("<?") {
+            rest = rest.find('>').map(|i| &rest[i + 1..]).unwrap_or("");
+            continue;
+        }
+        let Some(end) = tag_end(rest) else {
+            out.push(Tok::Text(rest.to_string()));
+            break;
+        };
+        let inner = &rest[1..end];
+        rest = &rest[end + 1..];
+        if let Some(name) = inner.strip_prefix('/') {
+            out.push(Tok::Close(name.trim().to_lowercase()));
+            continue;
+        }
+        let closed = inner.trim_end().ends_with('/');
+        let inner = inner.trim_end().trim_end_matches('/');
+        let name_end = inner.find(|c: char| c.is_whitespace()).unwrap_or(inner.len());
+        let name = inner[..name_end].to_lowercase();
+        if name.is_empty() || !name.chars().next().is_some_and(|c| c.is_ascii_alphabetic()) {
+            out.push(Tok::Text(format!("<{inner}>")));
+            continue;
+        }
+        out.push(Tok::Open { name, attrs: attrs(&inner[name_end..]), closed });
+    }
+    out
+}
+
+/// The index of the `>` that ends the tag at the start of `s`, outside quoted values.
+fn tag_end(s: &str) -> Option<usize> {
+    let mut quote: Option<char> = None;
+    for (i, c) in s.char_indices().skip(1) {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => {}
+            None if c == '"' || c == '\'' => quote = Some(c),
+            None if c == '>' => return Some(i),
+            None => {}
+        }
+    }
+    None
+}
+
+fn attrs(s: &str) -> Vec<(String, String)> {
+    let chars: Vec<char> = s.chars().collect();
+    let mut out = vec![];
+    let mut i = 0;
+    while i < chars.len() {
+        while i < chars.len() && (chars[i].is_whitespace() || chars[i] == '/') {
+            i += 1;
+        }
+        let start = i;
+        while i < chars.len() && !chars[i].is_whitespace() && chars[i] != '=' {
+            i += 1;
+        }
+        let name: String = chars[start..i].iter().collect::<String>().to_lowercase();
+        while i < chars.len() && chars[i].is_whitespace() {
+            i += 1;
+        }
+        let mut value = String::new();
+        if i < chars.len() && chars[i] == '=' {
+            i += 1;
+            while i < chars.len() && chars[i].is_whitespace() {
+                i += 1;
+            }
+            if i < chars.len() && (chars[i] == '"' || chars[i] == '\'') {
+                let q = chars[i];
+                i += 1;
+                let vs = i;
+                while i < chars.len() && chars[i] != q {
+                    i += 1;
+                }
+                value = chars[vs..i.min(chars.len())].iter().collect();
+                i += 1;
+            } else {
+                let vs = i;
+                while i < chars.len() && !chars[i].is_whitespace() {
+                    i += 1;
+                }
+                value = chars[vs..i].iter().collect();
+            }
+        }
+        if !name.is_empty() {
+            out.push((name, unescape(&value)));
+        }
+    }
+    out
+}
+
+fn attr<'a>(attrs: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    attrs.iter().find(|(n, _)| n == name).map(|(_, v)| v.as_str())
+}
+
+/// Decodes the character references that exports use. A bare `&` stays as it is.
+fn unescape(s: &str) -> String {
+    if !s.contains('&') {
+        return s.to_string();
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(i) = rest.find('&') {
+        out.push_str(&rest[..i]);
+        rest = &rest[i..];
+        let end = rest.find(';').filter(|e| *e <= 10);
+        let decoded = end.and_then(|e| {
+            let name = &rest[1..e];
+            let c = match name {
+                "amp" => Some('&'),
+                "lt" => Some('<'),
+                "gt" => Some('>'),
+                "quot" => Some('"'),
+                "apos" => Some('\''),
+                "nbsp" => Some(' '),
+                _ if name.starts_with("#x") || name.starts_with("#X") => u32::from_str_radix(&name[2..], 16).ok().and_then(char::from_u32),
+                _ if name.starts_with('#') => name[1..].parse().ok().and_then(char::from_u32),
+                _ => None,
+            };
+            c.map(|c| (c, e))
+        });
+        match decoded {
+            Some((c, e)) => {
+                out.push(c);
+                rest = &rest[e + 1..];
+            }
+            None => {
+                out.push('&');
+                rest = &rest[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn text_of(s: &str) -> String {
+    unescape(s).split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+// ---------------------------------------------------------------- OPML
+
+fn parse_opml(text: &str, out: &mut Parsed) {
+    let mut seen = HashSet::new();
+    // The titles of the outlines that are open. A feed goes in the folder of the nearest one.
+    let mut stack: Vec<Option<String>> = vec![];
+    for tok in tokens(text) {
+        match tok {
+            Tok::Open { name, attrs, closed } if name == "outline" => {
+                let title = attr(&attrs, "title").or(attr(&attrs, "text")).map(text_of).filter(|t| !t.is_empty());
+                if let Some(raw) = attr(&attrs, "xmlurl") {
+                    let raw = raw.trim();
+                    let raw = raw.strip_prefix("feed://").map(|r| format!("http://{r}")).unwrap_or_else(|| raw.to_string());
+                    match clean_url(&raw) {
+                        Some(url) if seen.insert(url.clone()) => {
+                            let folder = stack.iter().rev().flatten().next().cloned();
+                            out.feeds.push(FeedItem { url, title: title.clone(), folder });
+                        }
+                        Some(_) => out.duplicates += 1,
+                        None => out.invalid += 1,
+                    }
+                    if !closed {
+                        stack.push(None);
+                    }
+                } else if !closed {
+                    stack.push(title);
+                }
+            }
+            Tok::Close(name) if name == "outline" => {
+                stack.pop();
+            }
+            _ => {}
+        }
+    }
+}
+
+// ---------------------------------------------------------------- HTML (Pocket and browser bookmarks)
+
+/// Reads the links of an HTML export: Pocket's `ril_export.html` (lists under the headings "Unread" and
+/// "Read Archive") or a browser bookmarks file (`<DT><A HREF ADD_DATE TAGS>`). Returns the number of links.
+fn parse_html_links(text: &str, out: &mut Parsed, seen: &mut HashSet<String>) -> usize {
+    let before = out.items.len() + out.duplicates;
+    let mut archive = false;
+    let mut heading: Option<String> = None;
+    let mut link: Option<Vec<(String, String)>> = None;
+    let mut link_text = String::new();
+    for tok in tokens(text) {
+        match tok {
+            Tok::Open { name, .. } if matches!(name.as_str(), "h1" | "h2" | "h3") => heading = Some(String::new()),
+            Tok::Close(name) if matches!(name.as_str(), "h1" | "h2" | "h3") => {
+                if let Some(h) = heading.take() {
+                    let h = h.trim().to_lowercase();
+                    archive = h.contains("archive") || h == "read";
+                }
+            }
+            Tok::Open { name, attrs, closed } if name == "a" => {
+                if closed {
+                    continue;
+                }
+                link = Some(attrs);
+                link_text.clear();
+            }
+            Tok::Close(name) if name == "a" => {
+                let Some(attrs) = link.take() else { continue };
+                let Some(href) = attr(&attrs, "href") else { continue };
+                if href.starts_with('#') || href.starts_with("javascript:") || href.starts_with("place:") {
+                    continue;
+                }
+                let title = text_of(&link_text);
+                let date = attr(&attrs, "time_added").or(attr(&attrs, "add_date")).and_then(parse_date);
+                let tags = split_tags(attr(&attrs, "tags").unwrap_or(""), ",");
+                let place = if archive { Place::Archive } else { Place::Unread };
+                out.push_item(seen, href, |it| {
+                    it.title = Some(title).filter(|t| t != href);
+                    it.saved_at = date;
+                    it.tags = tags;
+                    it.place = place;
+                });
+            }
+            Tok::Text(t) => {
+                if let Some(h) = heading.as_mut() {
+                    h.push_str(&t);
+                }
+                if link.is_some() {
+                    link_text.push_str(&t);
+                }
+            }
+            _ => {}
+        }
+    }
+    out.items.len() + out.duplicates - before
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn p(s: &str, name: &str) -> Parsed {
+        parse(s.as_bytes(), name).unwrap_or_else(|e| panic!("{name}: {e}"))
+    }
+
+    fn urls(p: &Parsed) -> Vec<&str> {
+        p.items.iter().map(|i| i.url.as_str()).collect()
+    }
+
+    #[test]
+    fn opml_with_folders_and_broken_markup() {
+        let s = r#"<?xml version="1.0" encoding="UTF-8"?>
+<opml version="2.0"><head><title>Subscriptions & more</title></head>
+<body>
+  <outline text="Tech" title="Tech">
+    <outline type="rss" text="Rust Blog" title="Rust Blog" xmlUrl="https://blog.rust-lang.org/feed.xml" htmlUrl="https://blog.rust-lang.org/"/>
+    <outline text="Nested"><outline text="Deep &amp; feed" xmlUrl="https://deep.example.com/rss?a=1&b=2"/></outline>
+  </outline>
+  <outline text="No folder" xmlurl='http://plain.example.org/atom'/>
+  <outline text="Again" xmlUrl="https://blog.rust-lang.org/feed.xml"/>
+  <outline text="Bad" xmlUrl="not a url"/>
+  <outline text="Podcast" xmlUrl="feed://pod.example.com/feed">
+  </outline>
+</body></opml>"#;
+        let r = p(s, "subs.xml");
+        assert_eq!(r.format, Some(Format::Opml));
+        let feeds: Vec<(&str, Option<&str>, Option<&str>)> =
+            r.feeds.iter().map(|f| (f.url.as_str(), f.title.as_deref(), f.folder.as_deref())).collect();
+        assert_eq!(
+            feeds,
+            vec![
+                ("https://blog.rust-lang.org/feed.xml", Some("Rust Blog"), Some("Tech")),
+                ("https://deep.example.com/rss?a=1&b=2", Some("Deep & feed"), Some("Nested")),
+                ("http://plain.example.org/atom", Some("No folder"), None),
+                ("http://pod.example.com/feed", Some("Podcast"), None),
+            ]
+        );
+        assert_eq!((r.duplicates, r.invalid), (1, 1));
+        assert!(r.items.is_empty());
+    }
+
+    #[test]
+    fn pocket_csv_with_bom_crlf_and_extra_column() {
+        let s = "\u{feff}title,url,time_added,cursor,tags,status\r\n\
+                 \"Hello, world\",https://a.example.com/1,1700000000,x,rust|Machine Learning,unread\r\n\
+                 Old one,https://a.example.com/2,1600000000,x,,archive\r\n\
+                 \r\n\
+                 Dup,https://a.example.com/1,1700000001,x,,unread\r\n\
+                 No url,,1700000000,x,,unread\r\n\
+                 Ftp,ftp://files.example.com/x,1700000000,x,,unread\r\n";
+        let r = p(s, "part_000000.csv");
+        assert_eq!(r.format, Some(Format::Pocket));
+        assert_eq!(urls(&r), vec!["https://a.example.com/1", "https://a.example.com/2"]);
+        let a = &r.items[0];
+        assert_eq!(a.title.as_deref(), Some("Hello, world"));
+        assert_eq!(a.tags, vec!["rust", "machine learning"]);
+        assert_eq!(a.place, Place::Unread);
+        assert_eq!(a.saved_at, Utc.timestamp_opt(1_700_000_000, 0).single());
+        assert_eq!(r.items[1].place, Place::Archive);
+        assert_eq!((r.duplicates, r.invalid), (1, 2));
+    }
+
+    #[test]
+    fn pocket_zip_reads_every_csv_and_skips_other_files() {
+        use std::io::Write;
+        let mut buf = std::io::Cursor::new(vec![]);
+        {
+            let mut z = zip::ZipWriter::new(&mut buf);
+            let o: zip::write::SimpleFileOptions = Default::default();
+            z.start_file("part_000000.csv", o).unwrap();
+            z.write_all(b"title,url,time_added,tags,status\nA,https://z.example.com/a,1700000000,,unread\n").unwrap();
+            z.start_file("part_000001.csv", o).unwrap();
+            z.write_all(b"title,url,time_added,tags,status\nB,https://z.example.com/b,1700000000,x,archive\nA,https://z.example.com/a,1,,unread\n").unwrap();
+            z.start_file("annotations/part_000000.json", o).unwrap();
+            z.write_all(b"[]").unwrap();
+            z.start_file("__MACOSX/._part_000000.csv", o).unwrap();
+            z.write_all(b"\0\0junk").unwrap();
+            z.finish().unwrap();
+        }
+        let r = parse(buf.get_ref(), "pocket.zip").unwrap();
+        assert_eq!(r.format, Some(Format::Pocket));
+        assert_eq!(urls(&r), vec!["https://z.example.com/a", "https://z.example.com/b"]);
+        assert_eq!(r.items[1].place, Place::Archive);
+        assert_eq!(r.duplicates, 1);
+    }
+
+    #[test]
+    fn a_zip_bomb_is_refused() {
+        use std::io::Write;
+        let mut buf = std::io::Cursor::new(vec![]);
+        {
+            let mut z = zip::ZipWriter::new(&mut buf);
+            let o: zip::write::SimpleFileOptions = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+            z.start_file("big.csv", o).unwrap();
+            let chunk = vec![b'a'; 1024 * 1024];
+            for _ in 0..4 {
+                z.write_all(&chunk).unwrap();
+            }
+            z.finish().unwrap();
+        }
+        assert!(buf.get_ref().len() < 64 * 1024, "the test ZIP is small");
+        // The same rule as the real limit, with a smaller budget so that the test stays fast.
+        assert!(parse_zip(buf.get_ref(), 3 * 1024 * 1024).is_err());
+        assert!(parse_zip(buf.get_ref(), 5 * 1024 * 1024).is_err_and(|e| !e.contains("too large")));
+    }
+
+    #[test]
+    fn pocket_html() {
+        let s = r#"<!DOCTYPE html><html><head><title>Pocket Export</title></head><body>
+<h1>Unread</h1>
+<ul>
+<li><a href="https://p.example.com/1" time_added="1500000000" tags="news,long read">First &amp; best</a></li>
+<li><a href="https://p.example.com/2" time_added="1500000001" tags="">https://p.example.com/2</a></li>
+</ul>
+<h1>Read Archive</h1>
+<ul>
+<li><a href="https://p.example.com/3" time_added="1400000000" tags="old">Third</a></li>
+</ul></body></html>"#;
+        let r = p(s, "ril_export.html");
+        assert_eq!(r.format, Some(Format::Pocket));
+        assert_eq!(urls(&r).len(), 3);
+        assert_eq!(r.items[0].title.as_deref(), Some("First & best"));
+        assert_eq!(r.items[0].tags, vec!["news", "long read"]);
+        assert_eq!(r.items[1].title, None);
+        assert_eq!((r.items[0].place, r.items[2].place), (Place::Unread, Place::Archive));
+        assert_eq!(r.items[2].saved_at, Utc.timestamp_opt(1_400_000_000, 0).single());
+    }
+
+    #[test]
+    fn browser_bookmarks() {
+        let s = r#"<!DOCTYPE NETSCAPE-Bookmark-file-1>
+<META HTTP-EQUIV="Content-Type" CONTENT="text/html; charset=UTF-8">
+<TITLE>Bookmarks</TITLE><H1>Bookmarks</H1>
+<DL><p>
+<DT><H3>Folder</H3>
+<DL><p><DT><A HREF="https://b.example.com/" ADD_DATE="1600000000" TAGS="x">B site</A>
+</DL><p>
+<DT><A HREF="javascript:void(0)">Bookmarklet</A>
+</DL>"#;
+        let r = p(s, "bookmarks.html");
+        assert_eq!(r.format, Some(Format::Bookmarks));
+        assert_eq!(urls(&r), vec!["https://b.example.com/"]);
+        assert_eq!(r.items[0].tags, vec!["x"]);
+    }
+
+    #[test]
+    fn instapaper_csv_both_variants() {
+        let old = "URL,Title,Selection,Folder,Timestamp\n\
+                   https://i.example.com/1,One,,Unread,1650000000\n\
+                   https://i.example.com/2,Two,\"A quote, with a comma\",Archive,1650000001\n\
+                   https://i.example.com/3,Three,,Starred,1650000002\n\
+                   https://i.example.com/4,Four,,Cooking,1650000003\n\
+                   instapaper-private://email/abc,Private,,Unread,1650000004\n";
+        let r = p(old, "instapaper-export.csv");
+        assert_eq!(r.format, Some(Format::Instapaper));
+        assert_eq!(urls(&r).len(), 4);
+        assert_eq!(r.invalid, 1);
+        assert_eq!(r.items[0].place, Place::Unread);
+        assert_eq!(r.items[1].place, Place::Archive);
+        assert_eq!(r.items[1].note.as_deref(), Some("A quote, with a comma"));
+        assert_eq!(r.items[2].tags, vec!["favorite"]);
+        assert_eq!(r.items[3].tags, vec!["cooking"]);
+
+        let new = "URL,Title,Selection,Folder,Timestamp,Tags\n\
+                   https://i.example.com/5,Five,,Unread,1650000005,\"[\"\"web dev\"\", \"\"css\"\"]\"\n\
+                   https://i.example.com/6,Six,,Archive,1650000006,\n";
+        let r = p(new, "instapaper-export.csv");
+        assert_eq!(r.format, Some(Format::Instapaper));
+        assert_eq!(r.items[0].tags, vec!["web dev", "css"]);
+        assert_eq!(r.items[1].place, Place::Archive);
+    }
+
+    #[test]
+    fn raindrop_csv() {
+        let s = "id,title,note,excerpt,url,folder,tags,created,cover,highlights,favorite\n\
+                 1,Rain,My note,An excerpt,https://r.example.com/1,Reading,\"design, ux\",2023-05-01T10:20:30.000Z,https://r.example.com/c.jpg,,true\n\
+                 2,Drop,,,https://r.example.com/2,Unsorted,,2023-05-02T00:00:00Z,,,false\n";
+        let r = p(s, "export.csv");
+        assert_eq!(r.format, Some(Format::Raindrop));
+        let a = &r.items[0];
+        assert_eq!(a.note.as_deref(), Some("My note"));
+        assert_eq!(a.tags, vec!["design", "ux", "reading", "favorite"]);
+        assert_eq!(a.image.as_deref(), Some("https://r.example.com/c.jpg"));
+        assert_eq!(a.saved_at.unwrap().to_rfc3339(), "2023-05-01T10:20:30+00:00");
+        assert!(r.items[1].tags.is_empty());
+    }
+
+    #[test]
+    fn readwise_reader_csv() {
+        let s = "Title,URL,ID,Document tags,Saved date,Reading progress,Location,Seen\n\
+                 A,https://rw.example.com/a,1,\"['ai', 'long read']\",2024-02-03 04:05:06+00:00,0.5,later,True\n\
+                 B,https://rw.example.com/b,2,,2024-02-03 04:05:06+00:00,0,new,False\n\
+                 C,https://rw.example.com/c,3,,2024-02-03 04:05:06+00:00,1,archive,True\n\
+                 D,https://rw.example.com/d,4,,2024-02-03 04:05:06+00:00,0,feed,False\n";
+        let r = p(s, "reader.csv");
+        assert_eq!(r.format, Some(Format::Readwise));
+        assert_eq!(urls(&r).len(), 3);
+        assert_eq!(r.ignored, 1);
+        assert_eq!(r.items[0].tags, vec!["ai", "long read"]);
+        assert_eq!(r.items[0].place, Place::Later);
+        assert_eq!(r.items[1].place, Place::Unread);
+        assert_eq!(r.items[2].place, Place::Archive);
+        assert_eq!(r.items[0].saved_at.unwrap().to_rfc3339(), "2024-02-03T04:05:06+00:00");
+    }
+
+    #[test]
+    fn generic_csv_with_other_names_and_dates() {
+        let s = "Link;Name;Notes;Date;Status;Tags\n\
+                 https://g.example.com/1;One;a note;1700000000000;read;x;\n\
+                 https://g.example.com/2;Two;;2024-01-31;unread;\n\
+                 https://g.example.com/3;Three;;garbage;Archived;\n";
+        let r = p(s, "links.csv");
+        assert_eq!(r.format, Some(Format::Csv));
+        assert_eq!(urls(&r).len(), 3);
+        assert_eq!(r.items[0].saved_at, Utc.timestamp_opt(1_700_000_000, 0).single());
+        assert_eq!(r.items[0].place, Place::Archive);
+        assert_eq!(r.items[0].note.as_deref(), Some("a note"));
+        assert_eq!(r.items[1].saved_at.unwrap().to_rfc3339(), "2024-01-31T00:00:00+00:00");
+        assert_eq!(r.items[1].place, Place::Unread);
+        assert_eq!(r.items[2].saved_at, None);
+        assert_eq!(r.items[2].place, Place::Archive);
+    }
+
+    #[test]
+    fn plain_text() {
+        let s = "https://t.example.com/1\n\n  https://t.example.com/2  \nnot a link\nhttps://t.example.com/1\nmailto:a@b.c\n";
+        let r = p(s, "links.txt");
+        assert_eq!(r.format, Some(Format::Text));
+        assert_eq!(urls(&r), vec!["https://t.example.com/1", "https://t.example.com/2"]);
+        assert_eq!((r.invalid, r.duplicates), (2, 1));
+    }
+
+    #[test]
+    fn unknown_files_are_refused() {
+        assert!(parse(b"just some words\nand more", "notes.txt").is_err());
+        assert!(parse(b"name,age\nbob,3\n", "people.csv").is_err());
+        assert!(parse(b"%PDF-1.4 ...", "x.pdf").is_err());
+        let e = parse(b"", "empty.txt").unwrap_err();
+        assert!(e.contains("OPML"), "{e}");
+    }
+
+    #[test]
+    fn dates() {
+        assert_eq!(parse_date("1700000000"), Utc.timestamp_opt(1_700_000_000, 0).single());
+        assert_eq!(parse_date("1700000000123"), Utc.timestamp_opt(1_700_000_000, 0).single());
+        assert!(parse_date("2024-01-31T10:00:00+02:00").is_some());
+        assert!(parse_date("2024-01-31 10:00:00").is_some());
+        assert!(parse_date("Wed, 31 Jan 2024 10:00:00 +0000").is_some());
+        assert_eq!(parse_date("0"), None);
+        assert_eq!(parse_date("soon"), None);
+    }
+}

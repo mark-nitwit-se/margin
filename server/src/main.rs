@@ -3,6 +3,7 @@ mod db;
 mod error;
 mod feeds;
 mod filter;
+mod import;
 mod jobs;
 mod parser;
 mod pdf;

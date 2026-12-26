@@ -28,6 +28,7 @@
     { label: 'Go to Highlights', run: () => app.navigate({ kind: 'highlights' }) },
     { label: 'Go to Trash', run: () => app.navigate({ kind: 'trash' }) },
     { label: 'Manage feeds', run: () => app.navigate({ kind: 'feeds' }) },
+    { label: 'Import from another app', run: () => app.openImport() },
     { label: 'Open Settings', run: () => app.navigate({ kind: 'settings' }) },
     { label: 'Undo', keys: 'Z', run: () => app.undo() },
     { label: 'Show keyboard shortcuts', keys: '?', run: () => (app.helpOpen = true) },

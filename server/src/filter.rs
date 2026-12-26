@@ -276,6 +276,18 @@ impl Parser {
                 self.arg(parse_date(value)?);
                 Ok(format!("({col} {cmp} ?)"))
             }
+            "import" => match op {
+                "exists" => {
+                    let want = parse_bool(value).ok_or("\"import__exists\" must be true or false")?;
+                    Ok(format!("(d.import_id IS {}NULL)", if want { "NOT " } else { "" }))
+                }
+                "eq" | "not" => {
+                    let n: i64 = value.parse().map_err(|_| format!("\"{value}\" is not the number of an import"))?;
+                    self.arg(n);
+                    Ok(if op == "eq" { "(d.import_id = ?)".into() } else { "(d.import_id IS NULL OR d.import_id != ?)".into() })
+                }
+                _ => Err(bad_op()),
+            },
             _ => Err(format!("\"{field}\" is not a field")),
         }
     }
@@ -398,6 +410,8 @@ mod tests {
         conn.execute("INSERT INTO doc_tags VALUES ('a', 'favorite'), ('b', 'food')", []).unwrap();
         conn.execute("UPDATE documents SET status = 'failed', error = 'not found' WHERE id = 'b'", []).unwrap();
         conn.execute("UPDATE documents SET status = 'processing' WHERE id = 'd'", []).unwrap();
+        conn.execute("INSERT INTO imports (id, format, created_at) VALUES (7, 'pocket', 'now')", []).unwrap();
+        conn.execute("UPDATE documents SET import_id = 7 WHERE id IN ('a', 'b')", []).unwrap();
         conn
     }
 
@@ -435,11 +449,16 @@ mod tests {
         assert_eq!(ids(&conn, "status:Processing"), "d");
         assert_eq!(ids(&conn, "status:ready"), "ac");
         assert_eq!(ids(&conn, "status__not:ready"), "bd");
+        assert_eq!(ids(&conn, "import__exists:true"), "ab");
+        assert_eq!(ids(&conn, "import__exists:false"), "cd");
+        assert_eq!(ids(&conn, "import:7"), "ab");
+        assert_eq!(ids(&conn, "import:8"), "");
+        assert_eq!(ids(&conn, "import__not:7"), "cd");
     }
 
     #[test]
     fn errors() {
-        for q in ["", "tag:", "(tag:a", "tag:a)", "AND tag:a", "tag:a OR", "colour:red", "words__gt:many", "title__gt:a", "location:nowhere", "status:broken", "status__gt:ready", r#"title:"open"#] {
+        for q in ["", "tag:", "(tag:a", "tag:a)", "AND tag:a", "tag:a OR", "colour:red", "words__gt:many", "title__gt:a", "location:nowhere", "status:broken", "status__gt:ready", "import:x", "import__exists:maybe", "import__gt:1", r#"title:"open"#] {
             assert!(compile(q).is_err(), "{q} must fail");
         }
     }

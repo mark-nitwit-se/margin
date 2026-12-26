@@ -38,6 +38,7 @@
   <form onsubmit={add}>
     <input class="input" bind:value={url} placeholder="Feed or site address, for example https://example.com" spellcheck="false" />
     <button class="btn primary" disabled={busy || !url.trim()}>{busy ? 'Looking…' : 'Subscribe'}</button>
+    <button type="button" class="btn" title="Import the subscriptions of another feed reader" onclick={() => app.openImport()}>Import OPML</button>
   </form>
   <div class="rows">
     {#each app.feeds as feed (feed.id)}

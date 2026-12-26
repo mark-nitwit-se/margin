@@ -1,4 +1,4 @@
-import type { Counts, Doc, Feed, Highlight, SavedView, Settings, Tag } from './types';
+import type { Counts, Doc, Feed, Highlight, ImportRecord, ImportSummary, SavedView, Settings, Tag } from './types';
 
 export const isTauri = '__TAURI_INTERNALS__' in window;
 
@@ -107,6 +107,17 @@ export const api = {
   removeFeed: (id: string) => req<Feed[]>('DELETE', `/api/feeds/${id}`),
   refreshFeeds: () => req<{ added: number }>('POST', '/api/feeds/refresh'),
   markFeedSeen: (feed_id?: string) => req<unknown>('POST', '/api/feed/mark-seen', { feed_id }),
+  importFile: (file: File, opts: { location: string; locations: string[]; dryRun: boolean }) => {
+    const form = new FormData();
+    form.append('location', opts.location);
+    form.append('locations', opts.locations.join(','));
+    form.append('dry_run', String(opts.dryRun));
+    form.append('file', file);
+    return req<ImportSummary>('POST', '/api/import', form);
+  },
+  imports: () => req<ImportRecord[]>('GET', '/api/imports'),
+  retryImportFailed: (id: number) => req<{ retried: number }>('POST', `/api/imports/${id}/retry-failed`),
+  deleteImportFailed: (id: number) => req<{ deleted: number }>('DELETE', `/api/imports/${id}/failed`),
   settings: () => req<Partial<Settings>>('GET', '/api/settings'),
   saveSettings: (s: Settings) => req<Settings>('PUT', '/api/settings', s),
 };

@@ -15,6 +15,7 @@
   import HighlightsView from './components/HighlightsView.svelte';
   import SettingsView from './components/SettingsView.svelte';
   import ViewsScreen from './components/ViewsScreen.svelte';
+  import ImportView from './components/ImportView.svelte';
 
   let ready = $state(false);
   let fileInput: HTMLInputElement;
@@ -56,7 +57,7 @@
     }
   }
 
-  async function uploadFiles(files: FileList | null) {
+  async function uploadFiles(files: FileList | File[] | null) {
     for (const file of Array.from(files ?? [])) {
       try {
         await app.upload(file);
@@ -66,12 +67,20 @@
     }
   }
 
+  const isPdf = (f: File) => f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf');
+
   function onDrop(e: DragEvent) {
     e.preventDefault();
     dragging = false;
     const url = e.dataTransfer?.getData('text/uri-list') || '';
-    if (e.dataTransfer?.files.length) uploadFiles(e.dataTransfer.files);
-    else if (url.startsWith('http')) app.save(url).catch((err) => app.error(err));
+    const files = Array.from(e.dataTransfer?.files ?? []);
+    if (files.length) {
+      // PDFs are saved. Any other file is an export of another app: the Import screen reads it.
+      const pdfs = files.filter(isPdf);
+      const other = files.find((f) => !isPdf(f));
+      if (pdfs.length) uploadFiles(pdfs);
+      if (other) app.openImport(other);
+    } else if (url.startsWith('http')) app.save(url).catch((err) => app.error(err));
   }
 </script>
 
@@ -116,12 +125,14 @@
         <ViewsScreen />
       {:else if app.view.kind === 'settings'}
         <SettingsView />
+      {:else if app.view.kind === 'import'}
+        <ImportView />
       {:else}
         <DocList />
       {/if}
     </main>
     {#if dragging}
-      <div class="drop">Drop a PDF or a link to save it</div>
+      <div class="drop">Drop a PDF or a link to save it, or an export file to import it</div>
     {/if}
   </div>
   <input bind:this={fileInput} type="file" accept="application/pdf" multiple hidden onchange={(e) => uploadFiles(e.currentTarget.files)} />

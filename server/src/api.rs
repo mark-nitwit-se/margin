@@ -1,5 +1,5 @@
 use crate::error::{ApiResult, AppError};
-use crate::{db, feeds, filter, jobs, parser, AppState};
+use crate::{db, feeds, filter, import, jobs, parser, AppState};
 use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, State};
 use axum::http::header;
@@ -34,6 +34,10 @@ pub fn router() -> Router<AppState> {
         .route("/api/feed/mark-seen", post(mark_feed_seen))
         .route("/api/settings", get(get_settings).put(put_settings))
         .route("/api/trash/empty", post(empty_trash))
+        .route("/api/import", post(import_file))
+        .route("/api/imports", get(list_imports))
+        .route("/api/imports/{id}/retry-failed", post(retry_import_failed))
+        .route("/api/imports/{id}/failed", axum::routing::delete(delete_import_failed))
         .layer(DefaultBodyLimit::max(500 * 1024 * 1024))
 }
 
@@ -250,6 +254,13 @@ async fn counts(State(state): State<AppState>) -> ApiResult<Json<Value>> {
         [],
         |r| r.get(0),
     )?;
+    // Feeds that wait for their first fetch in the job queue, such as those of an OPML import.
+    let feeds_pending: i64 = conn.query_row(
+        "SELECT count(*) FROM jobs WHERE feed_id IS NOT NULL AND status IN ('queued', 'running')",
+        [],
+        |r| r.get(0),
+    )?;
+    out.insert("feeds_pending".into(), json!(feeds_pending));
     out.insert("feed_unseen".into(), json!(unseen));
     out.insert("processing".into(), json!(processing));
     out.insert("trash".into(), json!(trash));
@@ -494,9 +505,13 @@ async fn restore_document(State(state): State<AppState>, Path(id): Path<String>)
 
 fn enqueue_for(state: &AppState, conn: &Connection, id: &str, category: &str) -> rusqlite::Result<()> {
     let kind = jobs::kind_for(category);
+    let (title, imported): (String, bool) =
+        conn.query_row("SELECT title, import_id IS NOT NULL FROM documents WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?)))?;
     let payload = if kind == jobs::EXTRACT_PDF {
-        let title: String = conn.query_row("SELECT title FROM documents WHERE id = ?1", [id], |r| r.get(0))?;
         Some(jobs::pdf_payload(&title))
+    } else if imported {
+        // The title from the import file is still provisional: the title of the page replaces it.
+        Some(jobs::article_payload(&title))
     } else {
         None
     };
@@ -953,4 +968,310 @@ async fn put_settings(State(state): State<AppState>, Json(body): Json<Value>) ->
         [body.to_string()],
     )?;
     Ok(Json(body))
+}
+
+// ---------------------------------------------------------------- imports
+
+/// The links and feeds of a parsed file that are not in Margin yet.
+struct ImportPlan {
+    parsed: import::Parsed,
+    /// Indexes into `parsed.items` of the links to add.
+    new_items: Vec<usize>,
+    new_feeds: Vec<usize>,
+    existing_links: usize,
+    existing_feeds: usize,
+}
+
+fn plan_import(conn: &Connection, parsed: import::Parsed) -> rusqlite::Result<ImportPlan> {
+    let mut new_items = vec![];
+    let mut existing_links = 0;
+    {
+        let mut stmt = conn.prepare_cached(
+            "SELECT EXISTS (SELECT 1 FROM documents WHERE url = ?1 AND deleted_at IS NULL AND location != 'feed')",
+        )?;
+        for (i, item) in parsed.items.iter().enumerate() {
+            if stmt.query_row([&item.url], |r| r.get::<_, bool>(0))? {
+                existing_links += 1;
+            } else {
+                new_items.push(i);
+            }
+        }
+    }
+    let mut new_feeds = vec![];
+    let mut existing_feeds = 0;
+    {
+        let mut stmt = conn.prepare_cached("SELECT EXISTS (SELECT 1 FROM feeds WHERE url = ?1)")?;
+        for (i, feed) in parsed.feeds.iter().enumerate() {
+            if stmt.query_row([&feed.url], |r| r.get::<_, bool>(0))? {
+                existing_feeds += 1;
+            } else {
+                new_feeds.push(i);
+            }
+        }
+    }
+    Ok(ImportPlan { parsed, new_items, new_feeds, existing_links, existing_feeds })
+}
+
+/// Where a link goes: the place from the file if the user's library has it, otherwise the chosen location.
+fn import_location<'a>(place: import::Place, unread: &'a str, allowed: &[String]) -> &'a str {
+    match place.location() {
+        Some(loc) if allowed.is_empty() || allowed.iter().any(|a| a == loc) => loc,
+        _ => unread,
+    }
+}
+
+fn plan_summary(plan: &ImportPlan, filename: &str, unread: &str, allowed: &[String]) -> Value {
+    let p = &plan.parsed;
+    let format = p.format.unwrap_or(import::Format::Csv);
+    let sample: Vec<Value> = plan
+        .new_items
+        .iter()
+        .take(5)
+        .map(|&i| {
+            let it = &p.items[i];
+            json!({
+                "url": it.url, "title": it.title, "tags": it.tags,
+                "location": import_location(it.place, unread, allowed),
+                "saved_at": it.saved_at.map(|d| d.to_rfc3339()),
+            })
+        })
+        .collect();
+    let sample_feeds: Vec<Value> = plan
+        .new_feeds
+        .iter()
+        .take(5)
+        .map(|&i| json!({ "url": p.feeds[i].url, "title": p.feeds[i].title, "folder": p.feeds[i].folder }))
+        .collect();
+    let archived = plan.new_items.iter().filter(|&&i| import_location(p.items[i].place, unread, allowed) == "archive").count();
+    json!({
+        "format": format.id(),
+        "label": format.label(),
+        "filename": filename,
+        "links": plan.new_items.len(),
+        "archived": archived,
+        "feeds": plan.new_feeds.len(),
+        "existing_links": plan.existing_links,
+        "existing_feeds": plan.existing_feeds,
+        "invalid": p.invalid,
+        "duplicates": p.duplicates,
+        "ignored": p.ignored,
+        "sample": sample,
+        "sample_feeds": sample_feeds,
+    })
+}
+
+/// Reads an export of another app. With `dry_run=true` it only says what an import would add. Otherwise it
+/// adds the links as placeholders and the feeds as subscriptions, in one transaction, and the job queue
+/// fetches them afterwards with low priority.
+async fn import_file(State(state): State<AppState>, mut multipart: Multipart) -> ApiResult<Json<Value>> {
+    let mut file: Option<(String, Vec<u8>)> = None;
+    let mut unread = "inbox".to_string();
+    let mut allowed: Vec<String> = vec![];
+    let mut dry_run = false;
+    while let Some(mut field) = multipart.next_field().await.map_err(|e| AppError::bad_request(e.to_string()))? {
+        match field.name() {
+            Some("file") => {
+                let name = field.file_name().unwrap_or("import").to_string();
+                let mut bytes = Vec::new();
+                while let Some(chunk) = field.chunk().await.map_err(|e| AppError::bad_request(e.to_string()))? {
+                    bytes.extend_from_slice(&chunk);
+                    if bytes.len() > import::MAX_FILE {
+                        return Err(AppError::bad_request(format!(
+                            "This file is too large. Margin imports files up to {} MB.",
+                            import::MAX_FILE / (1024 * 1024)
+                        )));
+                    }
+                }
+                file = Some((name, bytes));
+            }
+            Some("location") => unread = field.text().await.unwrap_or_default().trim().to_string(),
+            Some("locations") => {
+                allowed = field.text().await.unwrap_or_default().split(',').map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect()
+            }
+            Some("dry_run") => dry_run = matches!(field.text().await.unwrap_or_default().trim(), "true" | "1"),
+            _ => {}
+        }
+    }
+    let Some((filename, bytes)) = file else { return Err(AppError::bad_request("the request has no file")) };
+    if !valid_location(&unread) || unread == "feed" {
+        return Err(AppError::bad_request("unknown location"));
+    }
+    if allowed.iter().any(|l| !valid_location(l)) {
+        return Err(AppError::bad_request("unknown location"));
+    }
+    if bytes.is_empty() {
+        return Err(AppError::bad_request("The file is empty."));
+    }
+
+    // Parsing is CPU work. It runs off the async threads.
+    let name = filename.clone();
+    let parsed = tokio::task::spawn_blocking(move || import::parse(&bytes, &name))
+        .await
+        .map_err(|e| anyhow::anyhow!("the import parser failed: {e}"))?
+        .map_err(AppError::bad_request)?;
+    if parsed.items.is_empty() && parsed.feeds.is_empty() && parsed.invalid == 0 && parsed.duplicates == 0 && parsed.ignored == 0 {
+        return Err(AppError::bad_request("Margin found no links or feeds in this file."));
+    }
+
+    let mut conn = state.db.lock().unwrap();
+    let plan = plan_import(&conn, parsed)?;
+    let mut summary = plan_summary(&plan, &filename, &unread, &allowed);
+    // A file with nothing new leaves no import behind.
+    if dry_run || (plan.new_items.is_empty() && plan.new_feeds.is_empty()) {
+        return Ok(Json(summary));
+    }
+
+    let tx = conn.transaction()?;
+    let format = plan.parsed.format.unwrap_or(import::Format::Csv);
+    tx.execute(
+        "INSERT INTO imports (format, filename, created_at, links, feeds, existing, invalid, duplicates) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![
+            format.id(),
+            filename,
+            db::now(),
+            plan.new_items.len() as i64,
+            plan.new_feeds.len() as i64,
+            (plan.existing_links + plan.existing_feeds) as i64,
+            plan.parsed.invalid as i64,
+            plan.parsed.duplicates as i64
+        ],
+    )?;
+    let import_id = tx.last_insert_rowid();
+    let now = chrono::Utc::now();
+    {
+        let mut insert_doc = tx.prepare_cached(
+            "INSERT INTO documents (id, url, title, site_name, image_url, note, category, location, seen, status, saved_at, updated_at, import_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'article', ?7, 1, 'processing', ?8, ?9, ?10)",
+        )?;
+        let mut insert_tag = tx.prepare_cached("INSERT OR IGNORE INTO doc_tags (doc_id, name) VALUES (?1, ?2)")?;
+        // A new document has no row in the index yet, so there is nothing to delete first.
+        let mut insert_fts = tx.prepare_cached("INSERT INTO docs_fts (doc_id, title, author, body) VALUES (?1, ?2, '', '')")?;
+        let updated = db::now();
+        for (n, &i) in plan.new_items.iter().enumerate() {
+            let it = &plan.parsed.items[i];
+            let id = uuid::Uuid::new_v4().to_string();
+            let title = it.title.clone().unwrap_or_else(|| it.url.clone());
+            // A link with no date keeps its place in the file: the first line is the newest.
+            let saved = it.saved_at.unwrap_or_else(|| now - chrono::Duration::milliseconds(n as i64));
+            let saved = saved.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+            let location = import_location(it.place, &unread, &allowed);
+            insert_doc.execute(params![
+                id,
+                it.url,
+                title,
+                parser::host_of(&it.url),
+                it.image,
+                it.note,
+                location,
+                saved,
+                updated,
+                import_id
+            ])?;
+            for tag in &it.tags {
+                insert_tag.execute(params![id, tag])?;
+            }
+            insert_fts.execute(params![id, title])?;
+            let payload = it.title.as_deref().map(jobs::article_payload);
+            jobs::enqueue_with(&tx, jobs::FETCH_ARTICLE, jobs::Target::Doc(&id), payload.as_ref(), jobs::PRIORITY_LOW, now)?;
+        }
+        let mut insert_feed =
+            tx.prepare_cached("INSERT OR IGNORE INTO feeds (id, url, title, folder, created_at) VALUES (?1, ?2, ?3, ?4, ?5)")?;
+        for &i in &plan.new_feeds {
+            let f = &plan.parsed.feeds[i];
+            let id = uuid::Uuid::new_v4().to_string();
+            let title = f.title.clone().or_else(|| parser::host_of(&f.url)).unwrap_or_else(|| f.url.clone());
+            if insert_feed.execute(params![id, f.url, title, f.folder, updated])? == 1 {
+                jobs::enqueue_with(&tx, jobs::REFRESH_FEED, jobs::Target::Feed(&id), None, jobs::PRIORITY_FEED, now)?;
+            }
+        }
+    }
+    tx.commit()?;
+    drop(conn);
+    state.jobs.notify_one();
+    summary["import_id"] = json!(import_id);
+    Ok(Json(summary))
+}
+
+async fn list_imports(State(state): State<AppState>) -> ApiResult<Json<Vec<Value>>> {
+    let conn = state.db.lock().unwrap();
+    let mut live: std::collections::HashMap<i64, (i64, i64, i64)> = std::collections::HashMap::new();
+    {
+        let mut stmt = conn.prepare(
+            "SELECT import_id, status, count(*) FROM documents WHERE import_id IS NOT NULL AND deleted_at IS NULL GROUP BY import_id, status",
+        )?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?)))?;
+        for row in rows {
+            let (id, status, n) = row?;
+            let e = live.entry(id).or_default();
+            match status.as_str() {
+                "ready" => e.0 += n,
+                "processing" => e.1 += n,
+                _ => e.2 += n,
+            }
+        }
+    }
+    let mut stmt = conn.prepare(
+        "SELECT id, format, filename, created_at, links, feeds, existing, invalid, duplicates FROM imports ORDER BY id DESC LIMIT 50",
+    )?;
+    let rows = stmt
+        .query_map([], |r| {
+            let id: i64 = r.get(0)?;
+            let format: String = r.get(1)?;
+            let (ready, processing, failed) = live.get(&id).copied().unwrap_or_default();
+            let label = match format.as_str() {
+                "opml" => "OPML",
+                "pocket" => "Pocket",
+                "instapaper" => "Instapaper",
+                "raindrop" => "Raindrop.io",
+                "readwise" => "Readwise Reader",
+                "bookmarks" => "Browser bookmarks",
+                "text" => "List of links",
+                _ => "CSV",
+            };
+            Ok(json!({
+                "id": id, "format": format, "label": label, "filename": r.get::<_, Option<String>>(2)?,
+                "created_at": r.get::<_, String>(3)?, "links": r.get::<_, i64>(4)?, "feeds": r.get::<_, i64>(5)?,
+                "existing": r.get::<_, i64>(6)?, "invalid": r.get::<_, i64>(7)?, "duplicates": r.get::<_, i64>(8)?,
+                "ready": ready, "processing": processing, "failed": failed,
+            }))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(Json(rows))
+}
+
+/// Queues the failed documents of an import again, with low priority.
+async fn retry_import_failed(State(state): State<AppState>, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
+    let mut conn = state.db.lock().unwrap();
+    let tx = conn.transaction()?;
+    let docs: Vec<(String, String)> = {
+        let mut stmt = tx.prepare(
+            "SELECT id, title FROM documents WHERE import_id = ?1 AND status = 'failed' AND deleted_at IS NULL AND category = 'article'",
+        )?;
+        let rows = stmt.query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    let now = chrono::Utc::now();
+    let updated = db::now();
+    for (doc_id, title) in &docs {
+        tx.execute("UPDATE documents SET status = 'processing', error = NULL, updated_at = ?1 WHERE id = ?2", params![updated, doc_id])?;
+        let payload = jobs::article_payload(title);
+        jobs::enqueue_with(&tx, jobs::FETCH_ARTICLE, jobs::Target::Doc(doc_id), Some(&payload), jobs::PRIORITY_LOW, now)?;
+    }
+    tx.commit()?;
+    drop(conn);
+    state.jobs.notify_one();
+    Ok(Json(json!({ "retried": docs.len() })))
+}
+
+/// Deletes the failed documents of an import for good. Dead links are common in an old library.
+async fn delete_import_failed(State(state): State<AppState>, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
+    let mut conn = state.db.lock().unwrap();
+    let tx = conn.transaction()?;
+    tx.execute(
+        "DELETE FROM docs_fts WHERE doc_id IN (SELECT id FROM documents WHERE import_id = ?1 AND status = 'failed' AND file_path IS NULL)",
+        [id],
+    )?;
+    let n = tx.execute("DELETE FROM documents WHERE import_id = ?1 AND status = 'failed' AND file_path IS NULL", [id])?;
+    tx.commit()?;
+    Ok(Json(json!({ "deleted": n })))
 }

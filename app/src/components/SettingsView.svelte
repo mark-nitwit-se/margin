@@ -42,6 +42,12 @@
     </section>
 
     <section>
+      <div class="eyebrow">Import</div>
+      <p>Bring your saved links and feeds from Pocket, Instapaper, Raindrop.io, Readwise Reader, a feed reader or a CSV file.</p>
+      <div><button class="btn" onclick={() => app.openImport()}>Import from another app</button></div>
+    </section>
+
+    <section>
       <div class="eyebrow">Server</div>
       <div class="server">
         <code>{app.server}</code>

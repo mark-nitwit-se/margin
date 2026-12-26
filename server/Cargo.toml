@@ -27,3 +27,5 @@ ammonia = "4"
 feed-rs = "2"
 url = "2"
 pdf-extract = "0.12.1"
+csv = "1.4.0"
+zip = { version = "9.10.0", default-features = false, features = ["deflate-flate2"] }

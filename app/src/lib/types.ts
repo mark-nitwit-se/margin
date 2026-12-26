@@ -76,7 +76,42 @@ export interface SavedView {
   count: number | null;
 }
 
-export type Counts = Partial<Record<Location | 'feed_unseen' | 'trash' | 'processing', number>>;
+export type Counts = Partial<Record<Location | 'feed_unseen' | 'trash' | 'processing' | 'feeds_pending', number>>;
+
+/** What an import adds. A dry run returns it without `import_id`. */
+export interface ImportSummary {
+  format: string;
+  label: string;
+  filename: string;
+  links: number;
+  archived: number;
+  feeds: number;
+  existing_links: number;
+  existing_feeds: number;
+  invalid: number;
+  duplicates: number;
+  ignored: number;
+  sample: { url: string; title: string | null; tags: string[]; location: Location; saved_at: string | null }[];
+  sample_feeds: { url: string; title: string | null; folder: string | null }[];
+  import_id?: number;
+}
+
+/** A past import, with live counts of its documents. */
+export interface ImportRecord {
+  id: number;
+  format: string;
+  label: string;
+  filename: string | null;
+  created_at: string;
+  links: number;
+  feeds: number;
+  existing: number;
+  invalid: number;
+  duplicates: number;
+  ready: number;
+  processing: number;
+  failed: number;
+}
 
 export interface Settings {
   libraryMode: LibraryMode;
@@ -99,4 +134,5 @@ export type View =
   | { kind: 'highlights' }
   | { kind: 'trash' }
   | { kind: 'feeds' }
-  | { kind: 'settings' };
+  | { kind: 'settings' }
+  | { kind: 'import' };
