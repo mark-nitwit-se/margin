@@ -35,6 +35,8 @@ export interface Highlight {
   tags: string[];
   start_offset: number;
   end_offset: number;
+  /** 1-based page number for PDF highlights, null for articles. */
+  page?: number | null;
   created_at: string;
   updated_at: string;
   doc_title?: string;

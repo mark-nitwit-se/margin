@@ -1,5 +1,5 @@
 use crate::error::{ApiResult, AppError};
-use crate::{db, feeds, filter, parser, AppState};
+use crate::{db, feeds, filter, parser, pdf, AppState};
 use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, State};
 use axum::http::header;
@@ -353,15 +353,36 @@ async fn upload_document(State(state): State<AppState>, mut multipart: Multipart
         let id = uuid::Uuid::new_v4().to_string();
         let rel = format!("files/{id}.pdf");
         tokio::fs::write(state.data_dir.join(&rel), &bytes).await.map_err(|e| anyhow::anyhow!(e))?;
-        let title = filename.trim_end_matches(".pdf").trim_end_matches(".PDF").replace(['_', '-'], " ");
+        let mut title = filename.trim_end_matches(".pdf").trim_end_matches(".PDF").replace(['_', '-'], " ");
+        // Text extraction is CPU work and the parser can panic on odd files. It must never fail the upload.
+        let extracted = match tokio::task::spawn_blocking(move || pdf::extract(&bytes)).await {
+            Ok(Ok(t)) => Some(t),
+            Ok(Err(e)) => {
+                tracing::warn!("could not read the text of {filename}: {e:#}");
+                None
+            }
+            Err(e) => {
+                tracing::warn!("the PDF reader failed on {filename}: {e}");
+                None
+            }
+        };
+        let (body, word_count, excerpt) = match &extracted {
+            Some(t) => {
+                if let Some(t) = &t.title {
+                    title = t.clone();
+                }
+                (t.text.as_str(), t.word_count(), t.excerpt())
+            }
+            None => ("", 0, None),
+        };
         let now = db::now();
         let conn = state.db.lock().unwrap();
         conn.execute(
-            "INSERT INTO documents (id, title, category, location, seen, file_path, saved_at, updated_at)
-             VALUES (?1, ?2, 'pdf', 'inbox', 1, ?3, ?4, ?4)",
-            params![id, title, rel, now],
+            "INSERT INTO documents (id, title, excerpt, word_count, category, location, seen, file_path, saved_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, 'pdf', 'inbox', 1, ?5, ?6, ?6)",
+            params![id, title, excerpt, word_count, rel, now],
         )?;
-        db::index_doc(&conn, &id, &title, None, "")?;
+        db::index_doc(&conn, &id, &title, None, body)?;
         return Ok(Json(load_doc(&conn, &id, false)?));
     }
     Err(AppError::bad_request("the request has no file"))
@@ -523,6 +544,8 @@ struct Highlight {
     tags: Vec<String>,
     start_offset: i64,
     end_offset: i64,
+    /// 1-based page number for PDF highlights, null for articles.
+    page: Option<i64>,
     created_at: String,
     updated_at: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -530,7 +553,7 @@ struct Highlight {
 }
 
 const SELECT_HL: &str = "SELECT h.id, h.doc_id, h.text, h.note, h.color, h.tags, h.start_offset, h.end_offset,
-    h.created_at, h.updated_at FROM highlights h";
+    h.created_at, h.updated_at, h.page FROM highlights h";
 
 fn row_to_highlight(r: &Row) -> rusqlite::Result<Highlight> {
     let tags: String = r.get(5)?;
@@ -545,13 +568,14 @@ fn row_to_highlight(r: &Row) -> rusqlite::Result<Highlight> {
         end_offset: r.get(7)?,
         created_at: r.get(8)?,
         updated_at: r.get(9)?,
+        page: r.get(10)?,
         doc_title: None,
     })
 }
 
 async fn list_doc_highlights(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<Json<Vec<Highlight>>> {
     let conn = state.db.lock().unwrap();
-    let mut stmt = conn.prepare(&format!("{SELECT_HL} WHERE h.doc_id = ?1 ORDER BY h.start_offset"))?;
+    let mut stmt = conn.prepare(&format!("{SELECT_HL} WHERE h.doc_id = ?1 ORDER BY coalesce(h.page, 0), h.start_offset"))?;
     let rows = stmt.query_map([id], row_to_highlight)?.collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(Json(rows))
 }
@@ -560,14 +584,14 @@ async fn list_highlights(State(state): State<AppState>) -> ApiResult<Json<Vec<Hi
     let conn = state.db.lock().unwrap();
     let mut stmt = conn.prepare(
         "SELECT h.id, h.doc_id, h.text, h.note, h.color, h.tags, h.start_offset, h.end_offset, h.created_at,
-            h.updated_at, d.title
+            h.updated_at, h.page, d.title
          FROM highlights h JOIN documents d ON d.id = h.doc_id
          WHERE d.deleted_at IS NULL ORDER BY h.created_at DESC LIMIT 500",
     )?;
     let rows = stmt
         .query_map([], |r| {
             let mut h = row_to_highlight(r)?;
-            h.doc_title = r.get(10)?;
+            h.doc_title = r.get(11)?;
             Ok(h)
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -579,6 +603,8 @@ struct HighlightBody {
     text: String,
     start_offset: i64,
     end_offset: i64,
+    #[serde(default)]
+    page: Option<i64>,
     note: Option<String>,
     color: Option<String>,
     #[serde(default)]
@@ -593,12 +619,15 @@ async fn create_highlight(
     if body.end_offset <= body.start_offset {
         return Err(AppError::bad_request("the highlight is empty"));
     }
+    if body.page.is_some_and(|p| p < 1) {
+        return Err(AppError::bad_request("the page number must be 1 or more"));
+    }
     let conn = state.db.lock().unwrap();
     let id = uuid::Uuid::new_v4().to_string();
     let now = db::now();
     conn.execute(
-        "INSERT INTO highlights (id, doc_id, text, note, color, tags, start_offset, end_offset, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)",
+        "INSERT INTO highlights (id, doc_id, text, note, color, tags, start_offset, end_offset, page, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)",
         params![
             id,
             doc_id,
@@ -608,6 +637,7 @@ async fn create_highlight(
             serde_json::to_string(&body.tags).unwrap(),
             body.start_offset,
             body.end_offset,
+            body.page,
             now
         ],
     )?;

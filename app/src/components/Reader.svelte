@@ -1,14 +1,16 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
   import { api } from '../lib/api';
-  import { elementOffsets, notebookMarkdown, paint, rangeOffsets } from '../lib/highlight';
+  import { byPosition, elementOffsets, notebookMarkdown, paint, rangeOffsets } from '../lib/highlight';
+  import type { PageAnchor } from '../lib/pdftext';
   import { app, LOCATION_LABEL } from '../lib/state.svelte';
   import type { Doc, Highlight, Location } from '../lib/types';
   import { isTyping, openExternal, readingTime, relativeDate } from '../lib/util';
   import {
-    Archive, ArrowLeft, ALargeSmall, Clock, Copy, Download, ExternalLink, Inbox, Info, Minus, NotebookPen, Plus, Star, Trash2, Heart,
+    Archive, ArrowLeft, ALargeSmall, Clock, Copy, Download, ExternalLink, Inbox, Info, Minus, NotebookPen, Plus, Star, Trash2, Heart, ZoomIn, ZoomOut,
   } from '@lucide/svelte';
   import TagEditor from './TagEditor.svelte';
+  import PdfView from './PdfView.svelte';
 
   let { id }: { id: string } = $props();
 
@@ -18,7 +20,9 @@
   let doc = $state<Doc | null>(null);
   let highlights = $state<Highlight[]>([]);
   let error = $state('');
-  let pdfUrl = $state('');
+  let pdfData = $state.raw<ArrayBuffer | null>(null);
+  let pdfView = $state<ReturnType<typeof PdfView>>();
+  let zoom = $state(1);
   let progress = $state(0);
   let panel = $state<'info' | 'notebook' | null>((localStorage.getItem('margin.panel') as 'info' | 'notebook' | '') || 'info');
   let typeOpen = $state(false);
@@ -45,15 +49,14 @@
         highlights = hl;
         doc = d;
         progress = d.reading_progress;
-        if (d.category === 'pdf') pdfUrl = await api.fileUrl(id);
+        if (d.category === 'pdf') pdfData = await api.fileData(id);
       } catch (e) {
         error = (e as Error).message;
       }
     })();
     return () => {
       clearTimeout(saveTimer);
-      if (doc && doc.category !== 'pdf') api.update(id, { reading_progress: progress }).catch(() => {});
-      if (pdfUrl) URL.revokeObjectURL(pdfUrl);
+      if (doc) api.update(id, { reading_progress: progress }).catch(() => {});
     };
   });
 
@@ -85,10 +88,18 @@
   function onScroll() {
     if (!scrollEl || !restored) return;
     const max = scrollEl.scrollHeight - scrollEl.clientHeight;
-    progress = max > 0 ? Math.min(1, scrollEl.scrollTop / max) : 1;
+    setProgress(max > 0 ? Math.min(1, scrollEl.scrollTop / max) : 1);
+  }
+
+  function setProgress(p: number) {
+    progress = p;
     popover = null;
     clearTimeout(saveTimer);
     saveTimer = setTimeout(() => api.update(id, { reading_progress: progress }).catch(() => {}), 900);
+  }
+
+  function setZoom(z: number) {
+    zoom = Math.round(Math.max(0.5, Math.min(4, z)) * 100) / 100;
   }
 
   // ------------------------------------------------------------ highlights
@@ -97,16 +108,19 @@
     return (articleEl?.textContent ?? '').slice(start, end).trim().replace(/\s+/g, ' ');
   }
 
-  async function addHighlight(o: { start: number; end: number }) {
+  /** `page` is set for PDFs: offsets are then into that page's text, and only highlights on the same page merge. */
+  async function addHighlight(o: { start: number; end: number; page?: number; text?: string }) {
     // A new highlight that touches existing highlights merges with them.
-    const touching = highlights.filter((h) => h.start_offset <= o.end && h.end_offset >= o.start);
+    const page = o.page ?? null;
+    const touching = highlights.filter((h) => (h.page ?? null) === page && h.start_offset <= o.end && h.end_offset >= o.start);
     const start = Math.min(o.start, ...touching.map((h) => h.start_offset));
     const end = Math.max(o.end, ...touching.map((h) => h.end_offset));
     try {
       const note = touching.map((h) => h.note).filter(Boolean).join('\n') || undefined;
-      const created = await api.addHighlight(id, { text: fullText(start, end), start_offset: start, end_offset: end, note });
+      const text = page === null ? fullText(start, end) : (pdfView?.pageText(page, start, end) ?? o.text ?? '');
+      const created = await api.addHighlight(id, { text, start_offset: start, end_offset: end, page: page ?? undefined, note });
       await Promise.all(touching.map((h) => api.removeHighlight(h.id)));
-      highlights = [...highlights.filter((h) => !touching.includes(h)), created].sort((a, b) => a.start_offset - b.start_offset);
+      highlights = [...highlights.filter((h) => !touching.includes(h)), created].sort(byPosition);
       return created;
     } catch (e) {
       app.error(e);
@@ -129,28 +143,39 @@
   }
 
   function showPopover(hid: string, focusNote = false) {
-    const mark = articleEl?.querySelector<HTMLElement>(`mark[data-hid="${hid}"]`);
+    const mark = scrollEl?.querySelector<HTMLElement>(`mark[data-hid="${hid}"]`);
     if (!mark || !scrollEl) return;
     const m = mark.getBoundingClientRect();
     const c = scrollEl.getBoundingClientRect();
     popover = {
       hid,
-      x: Math.max(8, Math.min(m.left - c.left, c.width - 308)),
+      x: Math.max(8, Math.min(m.left - c.left, c.width - 308)) + scrollEl.scrollLeft,
       y: m.bottom - c.top + scrollEl.scrollTop + 8,
     };
     if (focusNote) tick().then(() => popNoteEl?.focus());
   }
 
+  /** Highlights the current selection. A PDF selection over several pages makes one highlight per page. */
+  async function highlightSelection(sel: Selection) {
+    const range = sel.getRangeAt(0);
+    if (pdfView) {
+      const anchors: PageAnchor[] = pdfView.anchors(range);
+      if (!anchors.length) return;
+      sel.removeAllRanges();
+      for (const a of anchors) await addHighlight(a);
+    } else if (articleEl) {
+      const o = rangeOffsets(articleEl, range);
+      sel.removeAllRanges();
+      if (o) await addHighlight(o);
+    }
+  }
+
   function onMouseUp(e: MouseEvent) {
     const sel = window.getSelection();
-    if (sel && !sel.isCollapsed && articleEl) {
+    if (sel && !sel.isCollapsed && (articleEl || pdfView)) {
       // Alt or Option selects text without a highlight.
       if (!s.autoHighlight || e.altKey) return;
-      const o = rangeOffsets(articleEl, sel.getRangeAt(0));
-      if (o) {
-        sel.removeAllRanges();
-        addHighlight(o);
-      }
+      highlightSelection(sel);
       return;
     }
     const mark = (e.target as HTMLElement).closest<HTMLElement>('mark[data-hid]');
@@ -193,10 +218,8 @@
 
   async function highlightFocused() {
     const sel = window.getSelection();
-    if (sel && !sel.isCollapsed && articleEl) {
-      const o = rangeOffsets(articleEl, sel.getRangeAt(0));
-      sel.removeAllRanges();
-      if (o) await addHighlight(o);
+    if (sel && !sel.isCollapsed && (articleEl || pdfView)) {
+      await highlightSelection(sel);
       return;
     }
     const { o, over } = focusedHighlights();
@@ -252,11 +275,13 @@
         break;
       case 'ArrowDown':
         handled();
-        moveFocus(1);
+        if (pdfView) pdfView.scrollStep(1);
+        else moveFocus(1);
         break;
       case 'ArrowUp':
         handled();
-        moveFocus(-1);
+        if (pdfView) pdfView.scrollStep(-1);
+        else moveFocus(-1);
         break;
       case 'h':
         highlightFocused();
@@ -294,8 +319,11 @@
         if (doc.url) openExternal(doc.url);
         break;
       case 'shift+h':
-        app.updateSettings({ autoHighlight: !s.autoHighlight });
-        app.toast(`Auto highlighting ${s.autoHighlight ? 'off' : 'on'}`);
+        {
+          const on = !s.autoHighlight;
+          app.updateSettings({ autoHighlight: on });
+          app.toast(`Auto highlighting ${on ? 'on' : 'off'}`);
+        }
         break;
       case ']':
         panel = panel ? null : 'info';
@@ -342,11 +370,19 @@
     URL.revokeObjectURL(a.href);
   }
 
-  function jumpTo(h: Highlight) {
-    const mark = articleEl?.querySelector<HTMLElement>(`mark[data-hid="${h.id}"]`);
-    mark?.scrollIntoView({ block: 'center', behavior: 'smooth' });
-    mark?.classList.add('flash');
-    setTimeout(() => mark?.classList.remove('flash'), 1200);
+  async function jumpTo(h: Highlight) {
+    let marks: HTMLElement[] = [];
+    if (pdfView) {
+      // The page may need to render first.
+      await pdfView.reveal(h);
+      marks = Array.from(scrollEl?.querySelectorAll<HTMLElement>(`mark[data-hid="${h.id}"]`) ?? []);
+    } else {
+      const mark = articleEl?.querySelector<HTMLElement>(`mark[data-hid="${h.id}"]`);
+      mark?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      if (mark) marks = [mark];
+    }
+    for (const m of marks) m.classList.add('flash');
+    setTimeout(() => marks.forEach((m) => m.classList.remove('flash')), 1200);
   }
 
   function step(key: 'fontSize' | 'lineHeight' | 'width', delta: number, min: number, max: number) {
@@ -355,6 +391,37 @@
 </script>
 
 <svelte:window onkeydown={onKey} />
+
+{#snippet highlightPopover()}
+  {#if popover && active}
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <div class="pop card" style="left:{popover.x}px; top:{popover.y}px" onmouseup={(e) => e.stopPropagation()}>
+      <textarea
+        bind:this={popNoteEl}
+        class="input"
+        rows="3"
+        placeholder="Add a note…"
+        value={active.note ?? ''}
+        onblur={(e) => e.currentTarget.value !== (active!.note ?? '') && patchHighlight(active!, { note: e.currentTarget.value })}
+        onkeydown={(e) => {
+          if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+            e.currentTarget.blur();
+            popover = null;
+          }
+        }}
+      ></textarea>
+      <div class="pop-row">
+        {#each COLORS as c}
+          <button class="dot hl-{c}" class:on={active.color === c} aria-label={c} onclick={() => patchHighlight(active!, { color: c })}></button>
+        {/each}
+        <span class="spacer"></span>
+        <button class="icon-btn" title="Copy" onclick={() => navigator.clipboard.writeText(active!.text).then(() => app.toast('Copied'))}><Copy size={14} /></button>
+        <button class="icon-btn" title="Delete the highlight" onclick={() => removeHighlight(active!)}><Trash2 size={14} /></button>
+      </div>
+    </div>
+  {/if}
+{/snippet}
+
 
 <div class="reader" class:with-panel={panel}>
   <div class="main card">
@@ -379,6 +446,14 @@
         {/if}
         <button class="icon-btn" title="Delete (#)" onclick={remove}><Trash2 size={15} /></button>
         <span class="sep"></span>
+        {#if doc.category === 'pdf'}
+          <div class="zoom">
+            <button class="icon-btn" title="Zoom out" onclick={() => setZoom(zoom / 1.2)}><ZoomOut size={15} /></button>
+            <button class="zoom-level" title="Fit to width" onclick={() => setZoom(1)}>{zoom === 1 ? 'Fit' : `${Math.round(zoom * 100)}%`}</button>
+            <button class="icon-btn" title="Zoom in" onclick={() => setZoom(zoom * 1.2)}><ZoomIn size={15} /></button>
+          </div>
+          <span class="sep"></span>
+        {/if}
         <div class="type-wrap">
           <button class="icon-btn" class:active={typeOpen} title="Appearance" onclick={() => (typeOpen = !typeOpen)}><ALargeSmall size={17} /></button>
           {#if typeOpen}
@@ -418,7 +493,19 @@
     {#if error}
       <div class="empty"><strong>This document did not open</strong><span>{error}</span></div>
     {:else if doc?.category === 'pdf'}
-      {#if pdfUrl}<iframe class="pdf" src={pdfUrl} title={doc.title}></iframe>{/if}
+      {#if pdfData}
+        <PdfView
+          bind:this={pdfView}
+          bind:scrollEl
+          data={pdfData}
+          {highlights}
+          {zoom}
+          initialProgress={doc.reading_progress}
+          onprogress={setProgress}
+          onmouseup={onMouseUp}
+          overlay={highlightPopover}
+        />
+      {/if}
     {:else if doc}
       <div class="scroll" bind:this={scrollEl} onscroll={onScroll}>
         <div class="page" style="max-width:{s.width}px; --rf:{fontFamily}; --rs:{s.fontSize}px; --rl:{s.lineHeight}">
@@ -441,33 +528,7 @@
           {/if}
         </div>
 
-        {#if popover && active}
-          <!-- svelte-ignore a11y_no_static_element_interactions -->
-          <div class="pop card" style="left:{popover.x}px; top:{popover.y}px" onmouseup={(e) => e.stopPropagation()}>
-            <textarea
-              bind:this={popNoteEl}
-              class="input"
-              rows="3"
-              placeholder="Add a note…"
-              value={active.note ?? ''}
-              onblur={(e) => e.currentTarget.value !== (active!.note ?? '') && patchHighlight(active!, { note: e.currentTarget.value })}
-              onkeydown={(e) => {
-                if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
-                  e.currentTarget.blur();
-                  popover = null;
-                }
-              }}
-            ></textarea>
-            <div class="pop-row">
-              {#each COLORS as c}
-                <button class="dot hl-{c}" class:on={active.color === c} aria-label={c} onclick={() => patchHighlight(active!, { color: c })}></button>
-              {/each}
-              <span class="spacer"></span>
-              <button class="icon-btn" title="Copy" onclick={() => navigator.clipboard.writeText(active!.text).then(() => app.toast('Copied'))}><Copy size={14} /></button>
-              <button class="icon-btn" title="Delete the highlight" onclick={() => removeHighlight(active!)}><Trash2 size={14} /></button>
-            </div>
-          </div>
-        {/if}
+        {@render highlightPopover()}
       </div>
     {/if}
   </div>
@@ -537,6 +598,7 @@
           {#each highlights as h (h.id)}
             <div class="nb hl-{h.color}">
               <button class="nb-text" onclick={() => jumpTo(h)}>{h.text}</button>
+              {#if h.page}<span class="nb-page">p. {h.page}</span>{/if}
               <textarea
                 class="nb-note"
                 rows={h.note ? Math.min(6, Math.ceil(h.note.length / 34)) : 1}
@@ -548,7 +610,11 @@
           {:else}
             <div class="empty small">
               <strong>No highlights</strong>
-              <span>Select text to highlight it. Or use <kbd>↓</kbd> to move through paragraphs and press <kbd>H</kbd>.</span>
+              {#if doc.category === 'pdf'}
+                <span>Select text to highlight it.</span>
+              {:else}
+                <span>Select text to highlight it. Or use <kbd>↓</kbd> to move through paragraphs and press <kbd>H</kbd>.</span>
+              {/if}
             </div>
           {/each}
         </div>
@@ -705,10 +771,22 @@
   .toggle input {
     accent-color: var(--accent);
   }
-  .pdf {
-    flex: 1;
-    border: 0;
-    background: #fff;
+  .zoom {
+    display: flex;
+    align-items: center;
+    gap: 1px;
+  }
+  .zoom-level {
+    min-width: 42px;
+    height: 26px;
+    border-radius: 6px;
+    color: var(--muted);
+    font-size: 12px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+  }
+  .zoom-level:hover {
+    color: var(--text);
   }
   .scroll {
     position: relative;
@@ -977,6 +1055,11 @@
     font-size: 14.5px;
     line-height: 1.45;
     color: #e2e9f1;
+  }
+  .nb-page {
+    color: var(--faint);
+    font-size: 11.5px;
+    font-variant-numeric: tabular-nums;
   }
   .nb-note {
     width: 100%;

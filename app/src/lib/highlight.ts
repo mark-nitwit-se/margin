@@ -61,12 +61,17 @@ export function paint(root: HTMLElement, highlights: Highlight[]) {
   }
 }
 
+/** Document order: by page (articles have none), then by position in the text. */
+export function byPosition(a: Highlight, b: Highlight) {
+  return (a.page ?? 0) - (b.page ?? 0) || a.start_offset - b.start_offset;
+}
+
 export function notebookMarkdown(title: string, url: string | null, note: string | null, highlights: Highlight[]): string {
   let out = `# ${title}\n\n`;
   if (url) out += `Source: ${url}\n\n`;
   if (note) out += `${note}\n\n`;
   for (const h of highlights) {
-    out += `> ${h.text}\n\n`;
+    out += `> ${h.text}${h.page ? ` (p. ${h.page})` : ''}\n\n`;
     if (h.note) out += `${h.note}\n\n`;
     if (h.tags.length) out += `${h.tags.map((t) => `#${t}`).join(' ')}\n\n`;
   }

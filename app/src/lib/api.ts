@@ -84,14 +84,14 @@ export const api = {
   restore: (id: string) => req<Doc>('POST', `/api/documents/${id}/restore`),
   emptyTrash: () => req<unknown>('POST', '/api/trash/empty'),
   bulkMove: (from: string, to: string) => req<unknown>('POST', '/api/documents/bulk-move', { from, to }),
-  async fileUrl(id: string) {
+  async fileData(id: string) {
     const res = await (await fetcher)(`${base}/api/documents/${id}/file`, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
     if (!res.ok) throw new ApiError(res.status, 'The file is not available.');
-    return URL.createObjectURL(await res.blob());
+    return res.arrayBuffer();
   },
   highlights: (docId: string) => req<Highlight[]>('GET', `/api/documents/${docId}/highlights`),
   allHighlights: () => req<Highlight[]>('GET', '/api/highlights'),
-  addHighlight: (docId: string, h: { text: string; start_offset: number; end_offset: number; note?: string }) =>
+  addHighlight: (docId: string, h: { text: string; start_offset: number; end_offset: number; page?: number; note?: string }) =>
     req<Highlight>('POST', `/api/documents/${docId}/highlights`, h),
   updateHighlight: (id: string, patch: { note?: string; color?: string; tags?: string[] }) =>
     req<Highlight>('PATCH', `/api/highlights/${id}`, patch),

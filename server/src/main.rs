@@ -4,6 +4,7 @@ mod error;
 mod feeds;
 mod filter;
 mod parser;
+mod pdf;
 
 use axum::extract::{Request, State};
 use axum::http::{header, Method, StatusCode};

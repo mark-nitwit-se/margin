@@ -58,6 +58,7 @@ CREATE TABLE IF NOT EXISTS highlights (
     tags TEXT NOT NULL DEFAULT '[]',
     start_offset INTEGER NOT NULL,
     end_offset INTEGER NOT NULL,
+    page INTEGER,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -89,8 +90,23 @@ pub fn open(data_dir: &Path) -> Result<Connection> {
     std::fs::create_dir_all(data_dir.join("files"))?;
     let conn = Connection::open(data_dir.join("margin.db"))?;
     conn.execute_batch(SCHEMA)?;
+    migrate(&conn)?;
     seed_views(&conn)?;
     Ok(conn)
+}
+
+/// Brings databases made by older versions up to the current schema.
+fn migrate(conn: &Connection) -> Result<()> {
+    if !has_column(conn, "highlights", "page")? {
+        conn.execute("ALTER TABLE highlights ADD COLUMN page INTEGER", [])?;
+    }
+    Ok(())
+}
+
+fn has_column(conn: &Connection, table: &str, column: &str) -> Result<bool> {
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+    let names = stmt.query_map([], |r| r.get::<_, String>(1))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(names.iter().any(|n| n == column))
 }
 
 pub fn now() -> String {
@@ -129,4 +145,32 @@ fn seed_views(conn: &Connection) -> Result<()> {
     }
     conn.execute("INSERT INTO settings (key, value) VALUES ('views_seeded', '1')", [])?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn migrate_adds_page_to_an_old_highlights_table() {
+        let dir = std::env::temp_dir().join(format!("margin-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        {
+            // The highlights table as older versions made it, without `page`.
+            let conn = Connection::open(dir.join("margin.db")).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE highlights (id TEXT PRIMARY KEY, doc_id TEXT NOT NULL, text TEXT NOT NULL, note TEXT,
+                    color TEXT NOT NULL DEFAULT 'yellow', tags TEXT NOT NULL DEFAULT '[]', start_offset INTEGER NOT NULL,
+                    end_offset INTEGER NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);",
+            )
+            .unwrap();
+        }
+        let conn = open(&dir).unwrap();
+        assert!(has_column(&conn, "highlights", "page").unwrap());
+        // Opening again must not try to add the column a second time.
+        drop(conn);
+        let conn = open(&dir).unwrap();
+        assert!(has_column(&conn, "highlights", "page").unwrap());
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }
