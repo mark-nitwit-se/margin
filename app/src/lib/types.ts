@@ -1,0 +1,95 @@
+export type Location = 'inbox' | 'later' | 'shortlist' | 'archive' | 'feed';
+export type LibraryMode = 'triage' | 'shortlist' | 'classic';
+
+export interface Doc {
+  id: string;
+  url: string | null;
+  title: string;
+  author: string | null;
+  site_name: string | null;
+  excerpt: string | null;
+  image_url: string | null;
+  word_count: number;
+  category: 'article' | 'pdf' | 'rss' | string;
+  location: Location;
+  seen: boolean;
+  reading_progress: number;
+  note: string | null;
+  feed_id: string | null;
+  published_at: string | null;
+  saved_at: string;
+  updated_at: string;
+  last_opened_at: string | null;
+  deleted_at: string | null;
+  tags: string[];
+  highlight_count: number;
+  content_html?: string;
+}
+
+export interface Highlight {
+  id: string;
+  doc_id: string;
+  text: string;
+  note: string | null;
+  color: string;
+  tags: string[];
+  start_offset: number;
+  end_offset: number;
+  created_at: string;
+  updated_at: string;
+  doc_title?: string;
+}
+
+export interface Feed {
+  id: string;
+  url: string;
+  title: string;
+  site_url: string | null;
+  folder: string | null;
+  last_fetched_at: string | null;
+  last_error: string | null;
+  unseen: number;
+}
+
+export interface Tag {
+  name: string;
+  count: number;
+}
+
+export interface SavedView {
+  id: string;
+  name: string;
+  query: string;
+  icon: string | null;
+  pinned: boolean;
+  on_home: boolean;
+  show_count: boolean;
+  split: 'none' | 'location' | 'seen';
+  sort: string;
+  count: number | null;
+}
+
+export type Counts = Partial<Record<Location | 'feed_unseen' | 'trash', number>>;
+
+export interface Settings {
+  libraryMode: LibraryMode;
+  font: 'serif' | 'sans' | 'mono';
+  fontSize: number;
+  lineHeight: number;
+  width: number;
+  autoHighlight: boolean;
+  afterMove: 'next' | 'list';
+}
+
+export type View =
+  | { kind: 'home' }
+  | { kind: 'library'; location: Location }
+  | { kind: 'feed'; feedId?: string; unseenOnly: boolean }
+  | { kind: 'tag'; tag: string }
+  | { kind: 'search'; q: string }
+  | { kind: 'view'; id: string }
+  | { kind: 'views' }
+  | { kind: 'highlights' }
+  | { kind: 'trash' }
+  | { kind: 'feeds' }
+  | { kind: 'settings' };

@@ -1,0 +1,52 @@
+<script lang="ts">
+  import { app } from '../lib/state.svelte';
+</script>
+
+<div class="toasts">
+  {#each app.toasts as t (t.id)}
+    <div class="toast" class:error={t.kind === 'error'}>
+      <span>{t.text}</span>
+      {#if t.undo}
+        <button onclick={t.undo}>Undo <kbd>Z</kbd></button>
+      {/if}
+    </div>
+  {/each}
+</div>
+
+<style>
+  .toasts {
+    position: fixed;
+    bottom: 22px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 80;
+    display: grid;
+    gap: 8px;
+    justify-items: center;
+    pointer-events: none;
+  }
+  .toast {
+    pointer-events: auto;
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    padding: 9px 14px;
+    border-radius: 10px;
+    background: #16233a;
+    border: 1px solid var(--border-strong);
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+    font-weight: 550;
+    max-width: 520px;
+  }
+  .toast.error {
+    border-color: rgba(255, 107, 107, 0.5);
+    color: #ffc4c4;
+  }
+  button {
+    color: var(--accent);
+    font-weight: 650;
+    display: flex;
+    gap: 6px;
+    align-items: center;
+  }
+</style>

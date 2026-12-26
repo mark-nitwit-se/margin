@@ -1,0 +1,138 @@
+<script lang="ts">
+  import type { Doc } from '../lib/types';
+  import { readingTime, relativeDate } from '../lib/util';
+  import { Highlighter } from '@lucide/svelte';
+  import Cover from './Cover.svelte';
+
+  let { doc, focused = false, onopen, onfocus }: { doc: Doc; focused?: boolean; onopen: () => void; onfocus?: () => void } = $props();
+  let el: HTMLElement;
+
+  $effect(() => {
+    if (focused) el?.scrollIntoView({ block: 'nearest' });
+  });
+</script>
+
+<div bind:this={el} class="row" class:focused role="button" tabindex="-1" onclick={onopen} onkeydown={() => {}} onmousemove={onfocus}>
+  <span class="unseen" class:on={!doc.seen}></span>
+  <Cover {doc} />
+  <div class="body">
+    <div class="title">{doc.title}</div>
+    {#if doc.excerpt}<div class="excerpt">{doc.excerpt}</div>{/if}
+    <div class="meta">
+      {#if doc.site_name}<span class="site">{doc.site_name}</span>{/if}
+      {#if doc.author}<span>{doc.author}</span>{/if}
+      {#if doc.word_count}<span>{readingTime(doc.word_count)}</span>{/if}
+      {#if doc.highlight_count}<span class="hl"><Highlighter size={11} /> {doc.highlight_count}</span>{/if}
+      {#each doc.tags as tag}<span class="chip">{tag}</span>{/each}
+    </div>
+  </div>
+  <div class="side">
+    <span>{relativeDate(doc.saved_at)}</span>
+    {#if doc.reading_progress > 0.01}
+      <span class="progress" title="{Math.round(doc.reading_progress * 100)}% read"><i style="width:{doc.reading_progress * 100}%"></i></span>
+    {/if}
+  </div>
+</div>
+
+<style>
+  .row {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 13px;
+    padding: 11px 14px 11px 18px;
+    border-radius: 10px;
+    border: 1px solid transparent;
+    outline: none;
+  }
+  .row.focused {
+    background: var(--panel-hover);
+    border-color: var(--border-strong);
+  }
+  .row.focused::before {
+    content: '';
+    position: absolute;
+    left: -1px;
+    top: 12px;
+    bottom: 12px;
+    width: 3px;
+    border-radius: 3px;
+    background: var(--accent);
+  }
+  .unseen {
+    position: absolute;
+    left: 7px;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+  }
+  .unseen.on {
+    background: var(--accent);
+    box-shadow: 0 0 8px var(--accent);
+  }
+  .body {
+    flex: 1;
+    min-width: 0;
+    display: grid;
+    gap: 3px;
+  }
+  .title {
+    font-size: 14.5px;
+    font-weight: 620;
+    letter-spacing: -0.005em;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .excerpt {
+    color: var(--muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .meta {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11.5px;
+    color: var(--faint);
+    overflow: hidden;
+    white-space: nowrap;
+  }
+  .meta > span:not(.chip):not(:first-child)::before {
+    content: '·';
+    margin-right: 6px;
+  }
+  .site {
+    color: var(--accent);
+    font-weight: 600;
+  }
+  .hl {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    color: #e9c46a;
+  }
+  .side {
+    flex: none;
+    display: grid;
+    justify-items: end;
+    gap: 7px;
+    font-size: 11.5px;
+    color: var(--faint);
+    font-variant-numeric: tabular-nums;
+  }
+  .progress {
+    width: 54px;
+    height: 3px;
+    border-radius: 3px;
+    background: rgba(125, 170, 215, 0.16);
+    overflow: hidden;
+  }
+  .progress i {
+    display: block;
+    height: 100%;
+    background: var(--accent);
+    border-radius: 3px;
+  }
+</style>

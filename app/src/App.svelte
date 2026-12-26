@@ -1,0 +1,172 @@
+<script lang="ts">
+  import { onMount } from 'svelte';
+  import { app } from './lib/state.svelte';
+  import { isTyping } from './lib/util';
+  import Connect from './components/Connect.svelte';
+  import Sidebar from './components/Sidebar.svelte';
+  import Home from './components/Home.svelte';
+  import DocList from './components/DocList.svelte';
+  import Reader from './components/Reader.svelte';
+  import AddDialog from './components/AddDialog.svelte';
+  import Palette from './components/Palette.svelte';
+  import Help from './components/Help.svelte';
+  import Toasts from './components/Toasts.svelte';
+  import FeedsView from './components/FeedsView.svelte';
+  import HighlightsView from './components/HighlightsView.svelte';
+  import SettingsView from './components/SettingsView.svelte';
+  import ViewsScreen from './components/ViewsScreen.svelte';
+
+  let ready = $state(false);
+  let fileInput: HTMLInputElement;
+  let dragging = $state(false);
+
+  onMount(async () => {
+    await app.init();
+    ready = true;
+  });
+
+  const modalOpen = () => app.addOpen || app.paletteOpen || app.helpOpen;
+
+  function onKey(e: KeyboardEvent) {
+    if (!app.connected) return;
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+      e.preventDefault();
+      app.paletteOpen = !app.paletteOpen;
+      return;
+    }
+    if (isTyping(e) || modalOpen() || e.metaKey || e.ctrlKey || e.altKey) return;
+    switch (e.key) {
+      case 'a':
+        e.preventDefault();
+        app.addOpen = true;
+        break;
+      case 'u':
+        fileInput.click();
+        break;
+      case '/':
+        e.preventDefault();
+        app.navigate({ kind: 'search', q: '' });
+        break;
+      case '?':
+        app.helpOpen = true;
+        break;
+      case 'z':
+        app.undo();
+        break;
+    }
+  }
+
+  async function uploadFiles(files: FileList | null) {
+    for (const file of Array.from(files ?? [])) {
+      try {
+        await app.upload(file);
+      } catch (e) {
+        app.error(e);
+      }
+    }
+  }
+
+  function onDrop(e: DragEvent) {
+    e.preventDefault();
+    dragging = false;
+    const url = e.dataTransfer?.getData('text/uri-list') || '';
+    if (e.dataTransfer?.files.length) uploadFiles(e.dataTransfer.files);
+    else if (url.startsWith('http')) app.save(url).catch((err) => app.error(err));
+  }
+</script>
+
+<svelte:window
+  onkeydown={onKey}
+  onclick={() => {
+    // Buttons do not keep the focus, so that single-key shortcuts always go to the list or the document.
+    const el = document.activeElement as HTMLElement | null;
+    if (el?.tagName === 'BUTTON') el.blur();
+  }}
+/>
+
+{#if !ready}
+  <div class="boot"></div>
+{:else if !app.connected}
+  <Connect />
+{:else}
+  <div
+    class="shell"
+    role="application"
+    ondragover={(e) => {
+      e.preventDefault();
+      dragging = true;
+    }}
+    ondragleave={() => (dragging = false)}
+    ondrop={onDrop}
+  >
+    <div class="drag" data-tauri-drag-region></div>
+    <Sidebar onupload={() => fileInput.click()} />
+    <main>
+      {#if app.openDocId}
+        {#key app.openDocId}
+          <Reader id={app.openDocId} />
+        {/key}
+      {:else if app.view.kind === 'home'}
+        <Home />
+      {:else if app.view.kind === 'feeds'}
+        <FeedsView />
+      {:else if app.view.kind === 'highlights'}
+        <HighlightsView />
+      {:else if app.view.kind === 'views'}
+        <ViewsScreen />
+      {:else if app.view.kind === 'settings'}
+        <SettingsView />
+      {:else}
+        <DocList />
+      {/if}
+    </main>
+    {#if dragging}
+      <div class="drop">Drop a PDF or a link to save it</div>
+    {/if}
+  </div>
+  <input bind:this={fileInput} type="file" accept="application/pdf" multiple hidden onchange={(e) => uploadFiles(e.currentTarget.files)} />
+  {#if app.addOpen}<AddDialog />{/if}
+  {#if app.paletteOpen}<Palette onupload={() => fileInput.click()} />{/if}
+  {#if app.helpOpen}<Help />{/if}
+  <Toasts />
+{/if}
+
+<style>
+  .shell {
+    display: grid;
+    grid-template-columns: 236px minmax(0, 1fr);
+    gap: 12px;
+    height: 100%;
+    padding: 12px;
+  }
+  main {
+    min-width: 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+  }
+  .drag {
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 12px;
+  }
+  .boot {
+    height: 100%;
+  }
+  .drop {
+    position: fixed;
+    inset: 12px;
+    z-index: 60;
+    display: grid;
+    place-items: center;
+    border: 2px dashed var(--accent);
+    border-radius: 16px;
+    background: rgba(4, 14, 24, 0.82);
+    color: var(--accent);
+    font-size: 17px;
+    font-weight: 600;
+    pointer-events: none;
+  }
+</style>

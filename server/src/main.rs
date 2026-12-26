@@ -1,0 +1,90 @@
+mod api;
+mod db;
+mod error;
+mod feeds;
+mod filter;
+mod parser;
+
+use axum::extract::{Request, State};
+use axum::http::{header, Method, StatusCode};
+use axum::middleware::{self, Next};
+use axum::response::Response;
+use rusqlite::Connection;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tower_http::cors::{Any, CorsLayer};
+use tower_http::services::{ServeDir, ServeFile};
+
+#[derive(Clone)]
+pub struct AppState {
+    pub db: Arc<Mutex<Connection>>,
+    pub http: reqwest::Client,
+    pub data_dir: PathBuf,
+    pub token: Option<String>,
+}
+
+async fn auth(State(state): State<AppState>, req: Request, next: Next) -> Result<Response, StatusCode> {
+    let Some(expected) = &state.token else { return Ok(next.run(req).await) };
+    if req.method() == Method::OPTIONS || req.uri().path() == "/api/health" || !req.uri().path().starts_with("/api/") {
+        return Ok(next.run(req).await);
+    }
+    let given = req
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "));
+    if given == Some(expected.as_str()) {
+        Ok(next.run(req).await)
+    } else {
+        Err(StatusCode::UNAUTHORIZED)
+    }
+}
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    tracing_subscriber::fmt().init();
+
+    let data_dir = PathBuf::from(std::env::var("MARGIN_DATA_DIR").unwrap_or_else(|_| "data".into()));
+    let bind = std::env::var("MARGIN_BIND").unwrap_or_else(|_| "127.0.0.1:7878".into());
+    let token = std::env::var("MARGIN_TOKEN").ok().filter(|t| !t.is_empty());
+    let web_dir = std::env::var("MARGIN_WEB_DIR").unwrap_or_else(|_| "app/dist".into());
+
+    let conn = db::open(&data_dir)?;
+    let http = reqwest::Client::builder()
+        .user_agent(concat!("Mozilla/5.0 (compatible; Margin/", env!("CARGO_PKG_VERSION"), "; self-hosted read-later app)"))
+        .timeout(Duration::from_secs(30))
+        .build()?;
+    let state = AppState { db: Arc::new(Mutex::new(conn)), http, data_dir, token };
+
+    // Refresh the feeds in the background.
+    let bg = state.clone();
+    tokio::spawn(async move {
+        loop {
+            let added = feeds::refresh_all(&bg).await;
+            if added > 0 {
+                tracing::info!("feeds: {added} new items");
+            }
+            tokio::time::sleep(Duration::from_secs(15 * 60)).await;
+        }
+    });
+
+    let cors = CorsLayer::new().allow_origin(Any).allow_methods(Any).allow_headers(Any);
+    let mut app = api::router()
+        .layer(middleware::from_fn_with_state(state.clone(), auth))
+        .layer(cors)
+        .with_state(state.clone());
+    if std::path::Path::new(&web_dir).join("index.html").exists() {
+        let index = ServeFile::new(std::path::Path::new(&web_dir).join("index.html"));
+        app = app.fallback_service(ServeDir::new(&web_dir).fallback(index));
+        tracing::info!("serving the web app from {web_dir}");
+    }
+
+    if state.token.is_none() {
+        tracing::warn!("MARGIN_TOKEN is not set: the API accepts all requests");
+    }
+    let listener = tokio::net::TcpListener::bind(&bind).await?;
+    tracing::info!("margin-server listens on http://{bind}");
+    axum::serve(listener, app).await?;
+    Ok(())
+}

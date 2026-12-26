@@ -1,0 +1,1000 @@
+<script lang="ts">
+  import { onMount, tick } from 'svelte';
+  import { api } from '../lib/api';
+  import { elementOffsets, notebookMarkdown, paint, rangeOffsets } from '../lib/highlight';
+  import { app, LOCATION_LABEL } from '../lib/state.svelte';
+  import type { Doc, Highlight, Location } from '../lib/types';
+  import { isTyping, openExternal, readingTime, relativeDate } from '../lib/util';
+  import {
+    Archive, ArrowLeft, ALargeSmall, Clock, Copy, Download, ExternalLink, Inbox, Info, Minus, NotebookPen, Plus, Star, Trash2, Heart,
+  } from '@lucide/svelte';
+  import TagEditor from './TagEditor.svelte';
+
+  let { id }: { id: string } = $props();
+
+  const COLORS = ['yellow', 'green', 'blue', 'pink'];
+  const moveIcons: Record<Location, typeof Inbox> = { inbox: Inbox, later: Clock, shortlist: Star, archive: Archive, feed: Inbox };
+
+  let doc = $state<Doc | null>(null);
+  let highlights = $state<Highlight[]>([]);
+  let error = $state('');
+  let pdfUrl = $state('');
+  let progress = $state(0);
+  let panel = $state<'info' | 'notebook' | null>((localStorage.getItem('margin.panel') as 'info' | 'notebook' | '') || 'info');
+  let typeOpen = $state(false);
+  let popover = $state<{ hid: string; x: number; y: number } | null>(null);
+  let focusIdx = $state(-1);
+
+  let articleEl = $state<HTMLElement>();
+  let scrollEl = $state<HTMLElement>();
+  let noteEl = $state<HTMLTextAreaElement>();
+  let tagInput = $state<HTMLInputElement>();
+  let popNoteEl = $state<HTMLTextAreaElement>();
+  let blocks: HTMLElement[] = [];
+  let restored = false;
+  let saveTimer: ReturnType<typeof setTimeout>;
+
+  const s = $derived(app.settings);
+  const active = $derived(popover ? highlights.find((h) => h.id === popover!.hid) : undefined);
+  const fontFamily = $derived(s.font === 'serif' ? 'var(--serif)' : s.font === 'mono' ? 'var(--mono)' : 'var(--sans)');
+
+  onMount(() => {
+    (async () => {
+      try {
+        const [d, hl] = await Promise.all([api.doc(id), api.highlights(id)]);
+        highlights = hl;
+        doc = d;
+        progress = d.reading_progress;
+        if (d.category === 'pdf') pdfUrl = await api.fileUrl(id);
+      } catch (e) {
+        error = (e as Error).message;
+      }
+    })();
+    return () => {
+      clearTimeout(saveTimer);
+      if (doc && doc.category !== 'pdf') api.update(id, { reading_progress: progress }).catch(() => {});
+      if (pdfUrl) URL.revokeObjectURL(pdfUrl);
+    };
+  });
+
+  $effect(() => {
+    localStorage.setItem('margin.panel', panel ?? '');
+  });
+
+  // Renders the article and paints the highlights again when either changes.
+  $effect(() => {
+    const html = doc?.content_html;
+    const list = highlights;
+    if (!articleEl || html === undefined) return;
+    articleEl.innerHTML = html;
+    paint(articleEl, list);
+    blocks = Array.from(articleEl.querySelectorAll<HTMLElement>('p, li, blockquote, h1, h2, h3, h4, h5, h6, pre, figure, td')).filter(
+      (el) => !el.querySelector('p, li, blockquote, pre') && (el.textContent ?? '').trim().length > 0,
+    );
+    blocks[focusIdx]?.classList.add('focused');
+    if (!restored) {
+      restored = true;
+      tick().then(() => {
+        if (scrollEl && doc && doc.reading_progress > 0.01) {
+          scrollEl.scrollTop = doc.reading_progress * (scrollEl.scrollHeight - scrollEl.clientHeight);
+        }
+      });
+    }
+  });
+
+  function onScroll() {
+    if (!scrollEl || !restored) return;
+    const max = scrollEl.scrollHeight - scrollEl.clientHeight;
+    progress = max > 0 ? Math.min(1, scrollEl.scrollTop / max) : 1;
+    popover = null;
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => api.update(id, { reading_progress: progress }).catch(() => {}), 900);
+  }
+
+  // ------------------------------------------------------------ highlights
+
+  function fullText(start: number, end: number) {
+    return (articleEl?.textContent ?? '').slice(start, end).trim().replace(/\s+/g, ' ');
+  }
+
+  async function addHighlight(o: { start: number; end: number }) {
+    // A new highlight that touches existing highlights merges with them.
+    const touching = highlights.filter((h) => h.start_offset <= o.end && h.end_offset >= o.start);
+    const start = Math.min(o.start, ...touching.map((h) => h.start_offset));
+    const end = Math.max(o.end, ...touching.map((h) => h.end_offset));
+    try {
+      const note = touching.map((h) => h.note).filter(Boolean).join('\n') || undefined;
+      const created = await api.addHighlight(id, { text: fullText(start, end), start_offset: start, end_offset: end, note });
+      await Promise.all(touching.map((h) => api.removeHighlight(h.id)));
+      highlights = [...highlights.filter((h) => !touching.includes(h)), created].sort((a, b) => a.start_offset - b.start_offset);
+      return created;
+    } catch (e) {
+      app.error(e);
+    }
+  }
+
+  async function removeHighlight(h: Highlight) {
+    popover = null;
+    highlights = highlights.filter((x) => x.id !== h.id);
+    await api.removeHighlight(h.id).catch((e) => app.error(e));
+  }
+
+  async function patchHighlight(h: Highlight, patch: { note?: string; color?: string }) {
+    try {
+      const updated = await api.updateHighlight(h.id, patch);
+      highlights = highlights.map((x) => (x.id === h.id ? updated : x));
+    } catch (e) {
+      app.error(e);
+    }
+  }
+
+  function showPopover(hid: string, focusNote = false) {
+    const mark = articleEl?.querySelector<HTMLElement>(`mark[data-hid="${hid}"]`);
+    if (!mark || !scrollEl) return;
+    const m = mark.getBoundingClientRect();
+    const c = scrollEl.getBoundingClientRect();
+    popover = {
+      hid,
+      x: Math.max(8, Math.min(m.left - c.left, c.width - 308)),
+      y: m.bottom - c.top + scrollEl.scrollTop + 8,
+    };
+    if (focusNote) tick().then(() => popNoteEl?.focus());
+  }
+
+  function onMouseUp(e: MouseEvent) {
+    const sel = window.getSelection();
+    if (sel && !sel.isCollapsed && articleEl) {
+      // Alt or Option selects text without a highlight.
+      if (!s.autoHighlight || e.altKey) return;
+      const o = rangeOffsets(articleEl, sel.getRangeAt(0));
+      if (o) {
+        sel.removeAllRanges();
+        addHighlight(o);
+      }
+      return;
+    }
+    const mark = (e.target as HTMLElement).closest<HTMLElement>('mark[data-hid]');
+    if (mark) showPopover(mark.dataset.hid!);
+    else popover = null;
+  }
+
+  function onArticleClick(e: MouseEvent) {
+    const a = (e.target as HTMLElement).closest('a');
+    if (!a) return;
+    e.preventDefault();
+    const href = a.getAttribute('href') ?? '';
+    if (href.startsWith('http')) openExternal(href);
+  }
+
+  // ------------------------------------------------------------ keyboard
+
+  function setFocus(i: number) {
+    blocks[focusIdx]?.classList.remove('focused');
+    focusIdx = Math.max(0, Math.min(i, blocks.length - 1));
+    const el = blocks[focusIdx];
+    el?.classList.add('focused');
+    el?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }
+
+  function moveFocus(delta: number) {
+    if (!blocks.length || !scrollEl) return;
+    if (focusIdx < 0) {
+      const top = scrollEl.getBoundingClientRect().top;
+      const first = blocks.findIndex((b) => b.getBoundingClientRect().bottom > top + 40);
+      setFocus(Math.max(0, first));
+    } else setFocus(focusIdx + delta);
+  }
+
+  function focusedHighlights() {
+    const el = blocks[focusIdx];
+    const o = el && articleEl ? elementOffsets(articleEl, el) : null;
+    return { o, over: o ? highlights.filter((h) => h.start_offset < o.end && h.end_offset > o.start) : [] };
+  }
+
+  async function highlightFocused() {
+    const sel = window.getSelection();
+    if (sel && !sel.isCollapsed && articleEl) {
+      const o = rangeOffsets(articleEl, sel.getRangeAt(0));
+      sel.removeAllRanges();
+      if (o) await addHighlight(o);
+      return;
+    }
+    const { o, over } = focusedHighlights();
+    if (!o) return;
+    if (over.length) for (const h of over) await removeHighlight(h);
+    else await addHighlight(o);
+  }
+
+  async function noteFocused() {
+    const { o, over } = focusedHighlights();
+    if (!o) return (panel = 'notebook');
+    const h = over[0] ?? (await addHighlight(o));
+    if (h) tick().then(() => showPopover(h.id, true));
+  }
+
+  async function move(to: Location) {
+    if (!doc || !app.locations.includes(to) || doc.location === to) return;
+    const i = app.docs.findIndex((d) => d.id === doc!.id);
+    const next = app.docs[i + 1] ?? app.docs[i - 1];
+    await app.move(doc, to);
+    doc.location = to;
+    const stillListed = app.docs.some((d) => d.id === id);
+    if (!stillListed && s.afterMove === 'next' && next && i >= 0) app.open(next);
+    else if (!stillListed) app.closeDoc();
+  }
+
+  async function remove() {
+    if (!doc) return;
+    await app.trash(doc);
+    app.closeDoc();
+  }
+
+  async function favorite() {
+    if (!doc) return;
+    const updated = await app.toggleFavorite(doc);
+    if (updated) doc.tags = updated.tags;
+  }
+
+  function onKey(e: KeyboardEvent) {
+    if (app.addOpen || app.paletteOpen || app.helpOpen || !doc) return;
+    if (isTyping(e)) {
+      if (e.key === 'Escape') (e.target as HTMLElement).blur();
+      return;
+    }
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    const key = e.shiftKey && e.key.length === 1 ? `shift+${e.key.toLowerCase()}` : e.key;
+    const handled = () => e.preventDefault();
+    switch (key) {
+      case 'Escape':
+        if (popover) popover = null;
+        else if (typeOpen) typeOpen = false;
+        else app.closeDoc();
+        break;
+      case 'ArrowDown':
+        handled();
+        moveFocus(1);
+        break;
+      case 'ArrowUp':
+        handled();
+        moveFocus(-1);
+        break;
+      case 'h':
+        highlightFocused();
+        break;
+      case 'n':
+        handled();
+        noteFocused();
+        break;
+      case 'shift+n':
+        handled();
+        panel = 'info';
+        tick().then(() => noteEl?.focus());
+        break;
+      case 't':
+        handled();
+        panel = 'info';
+        tick().then(() => tagInput?.focus());
+        break;
+      case 'e':
+        move('archive');
+        break;
+      case 'l':
+        move('later');
+        break;
+      case 's':
+        move('shortlist');
+        break;
+      case 'shift+e':
+        move('inbox');
+        break;
+      case 'f':
+        favorite();
+        break;
+      case 'o':
+        if (doc.url) openExternal(doc.url);
+        break;
+      case 'shift+h':
+        app.updateSettings({ autoHighlight: !s.autoHighlight });
+        app.toast(`Auto highlighting ${s.autoHighlight ? 'off' : 'on'}`);
+        break;
+      case ']':
+        panel = panel ? null : 'info';
+        break;
+      case '#':
+        remove();
+        break;
+    }
+  }
+
+  // ------------------------------------------------------------ panel actions
+
+  async function saveMeta(patch: Partial<Doc>) {
+    if (!doc) return;
+    try {
+      const updated = await api.update(id, patch);
+      doc = { ...updated, content_html: doc.content_html };
+      app.patchLocal(updated);
+    } catch (e) {
+      app.error(e);
+    }
+  }
+
+  async function setTags(tags: string[]) {
+    if (!doc) return;
+    const updated = await app.setTags(doc, tags);
+    if (updated) doc.tags = updated.tags;
+  }
+
+  function markdown() {
+    return doc ? notebookMarkdown(doc.title, doc.url, doc.note, highlights) : '';
+  }
+
+  async function copyNotebook() {
+    await navigator.clipboard.writeText(markdown());
+    app.toast('Notebook copied as Markdown');
+  }
+
+  function downloadNotebook() {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([markdown()], { type: 'text/markdown' }));
+    a.download = `${doc?.title ?? 'notebook'}.md`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+  }
+
+  function jumpTo(h: Highlight) {
+    const mark = articleEl?.querySelector<HTMLElement>(`mark[data-hid="${h.id}"]`);
+    mark?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    mark?.classList.add('flash');
+    setTimeout(() => mark?.classList.remove('flash'), 1200);
+  }
+
+  function step(key: 'fontSize' | 'lineHeight' | 'width', delta: number, min: number, max: number) {
+    app.updateSettings({ [key]: Math.round(Math.max(min, Math.min(max, s[key] + delta)) * 100) / 100 });
+  }
+</script>
+
+<svelte:window onkeydown={onKey} />
+
+<div class="reader" class:with-panel={panel}>
+  <div class="main card">
+    <div class="bar">
+      <button class="icon-btn" title="Back (Esc)" onclick={() => app.closeDoc()}><ArrowLeft size={16} /></button>
+      <div class="crumb">{doc?.site_name ?? ''}</div>
+      <span class="spacer"></span>
+      {#if doc}
+        {#if !doc.deleted_at}
+          <div class="moves">
+            {#each app.locations as loc}
+              {@const Icon = moveIcons[loc]}
+              <button class="icon-btn" class:active={doc.location === loc} title="Move to {LOCATION_LABEL[loc]}" onclick={() => move(loc)}>
+                <Icon size={15} />
+              </button>
+            {/each}
+          </div>
+        {/if}
+        <button class="icon-btn" class:fav={doc.tags.includes('favorite')} title="Favorite (F)" onclick={favorite}><Heart size={15} /></button>
+        {#if doc.url}
+          <button class="icon-btn" title="Open the original (O)" onclick={() => openExternal(doc!.url!)}><ExternalLink size={15} /></button>
+        {/if}
+        <button class="icon-btn" title="Delete (#)" onclick={remove}><Trash2 size={15} /></button>
+        <span class="sep"></span>
+        <div class="type-wrap">
+          <button class="icon-btn" class:active={typeOpen} title="Appearance" onclick={() => (typeOpen = !typeOpen)}><ALargeSmall size={17} /></button>
+          {#if typeOpen}
+            <div class="type card">
+              <div class="seg">
+                {#each ['serif', 'sans', 'mono'] as const as f}
+                  <button class:on={s.font === f} onclick={() => app.updateSettings({ font: f })}>{f === 'serif' ? 'Serif' : f === 'sans' ? 'Sans' : 'Mono'}</button>
+                {/each}
+              </div>
+              {#snippet stepper(label: string, value: string, key: 'fontSize' | 'lineHeight' | 'width', d: number, min: number, max: number)}
+                <div class="stepper">
+                  <span>{label}</span>
+                  <button class="icon-btn" onclick={() => step(key, -d, min, max)}><Minus size={13} /></button>
+                  <b>{value}</b>
+                  <button class="icon-btn" onclick={() => step(key, d, min, max)}><Plus size={13} /></button>
+                </div>
+              {/snippet}
+              {@render stepper('Font size', `${s.fontSize}`, 'fontSize', 1, 13, 30)}
+              {@render stepper('Line spacing', s.lineHeight.toFixed(1), 'lineHeight', 0.1, 1.2, 2.4)}
+              {@render stepper('Line width', `${s.width}`, 'width', 40, 480, 1000)}
+              <label class="toggle">
+                <input type="checkbox" checked={s.autoHighlight} onchange={(e) => app.updateSettings({ autoHighlight: e.currentTarget.checked })} />
+                Highlight on selection
+              </label>
+            </div>
+          {/if}
+        </div>
+        <button class="icon-btn" class:active={panel === 'info'} title="Info" onclick={() => (panel = panel === 'info' ? null : 'info')}><Info size={15} /></button>
+        <button class="icon-btn" class:active={panel === 'notebook'} title="Notebook" onclick={() => (panel = panel === 'notebook' ? null : 'notebook')}>
+          <NotebookPen size={15} />
+          {#if highlights.length}<span class="badge">{highlights.length}</span>{/if}
+        </button>
+      {/if}
+    </div>
+    <div class="progress"><i style="width:{progress * 100}%"></i></div>
+
+    {#if error}
+      <div class="empty"><strong>This document did not open</strong><span>{error}</span></div>
+    {:else if doc?.category === 'pdf'}
+      {#if pdfUrl}<iframe class="pdf" src={pdfUrl} title={doc.title}></iframe>{/if}
+    {:else if doc}
+      <div class="scroll" bind:this={scrollEl} onscroll={onScroll}>
+        <div class="page" style="max-width:{s.width}px; --rf:{fontFamily}; --rs:{s.fontSize}px; --rl:{s.lineHeight}">
+          <header>
+            <h1>{doc.title}</h1>
+            <div class="by">
+              {#if doc.author}<span>{doc.author}</span>{/if}
+              {#if doc.site_name}<span>{doc.site_name}</span>{/if}
+              {#if doc.word_count}<span>{readingTime(doc.word_count)}</span>{/if}
+            </div>
+          </header>
+          <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+          <div class="article" bind:this={articleEl} onmouseup={onMouseUp} onclick={onArticleClick}></div>
+          {#if !doc.content_html}
+            <div class="empty">
+              <strong>There is no saved text for this document</strong>
+              <span>{doc.excerpt ?? ''}</span>
+              {#if doc.url}<button class="btn" onclick={() => openExternal(doc!.url!)}><ExternalLink size={14} /> Open the original</button>{/if}
+            </div>
+          {/if}
+        </div>
+
+        {#if popover && active}
+          <!-- svelte-ignore a11y_no_static_element_interactions -->
+          <div class="pop card" style="left:{popover.x}px; top:{popover.y}px" onmouseup={(e) => e.stopPropagation()}>
+            <textarea
+              bind:this={popNoteEl}
+              class="input"
+              rows="3"
+              placeholder="Add a note…"
+              value={active.note ?? ''}
+              onblur={(e) => e.currentTarget.value !== (active!.note ?? '') && patchHighlight(active!, { note: e.currentTarget.value })}
+              onkeydown={(e) => {
+                if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+                  e.currentTarget.blur();
+                  popover = null;
+                }
+              }}
+            ></textarea>
+            <div class="pop-row">
+              {#each COLORS as c}
+                <button class="dot hl-{c}" class:on={active.color === c} aria-label={c} onclick={() => patchHighlight(active!, { color: c })}></button>
+              {/each}
+              <span class="spacer"></span>
+              <button class="icon-btn" title="Copy" onclick={() => navigator.clipboard.writeText(active!.text).then(() => app.toast('Copied'))}><Copy size={14} /></button>
+              <button class="icon-btn" title="Delete the highlight" onclick={() => removeHighlight(active!)}><Trash2 size={14} /></button>
+            </div>
+          </div>
+        {/if}
+      </div>
+    {/if}
+  </div>
+
+  {#if panel && doc}
+    <aside class="card">
+      <div class="tabs">
+        <button class:on={panel === 'info'} onclick={() => (panel = 'info')}>Info</button>
+        <button class:on={panel === 'notebook'} onclick={() => (panel = 'notebook')}>Notebook {highlights.length || ''}</button>
+      </div>
+      {#if panel === 'info'}
+        <div class="pane">
+          <label>
+            <span class="eyebrow">Title</span>
+            <input class="input" value={doc.title} onchange={(e) => saveMeta({ title: e.currentTarget.value })} />
+          </label>
+          <label>
+            <span class="eyebrow">Author</span>
+            <input class="input" value={doc.author ?? ''} placeholder="Unknown" onchange={(e) => saveMeta({ author: e.currentTarget.value })} />
+          </label>
+          <div class="field">
+            <span class="eyebrow">Tags</span>
+            <TagEditor tags={doc.tags} onchange={setTags} bind:input={tagInput} />
+          </div>
+          <label>
+            <span class="eyebrow">Document note</span>
+            <textarea
+              bind:this={noteEl}
+              class="input"
+              rows="4"
+              placeholder="Your thoughts about this document…"
+              value={doc.note ?? ''}
+              onchange={(e) => saveMeta({ note: e.currentTarget.value })}
+            ></textarea>
+          </label>
+          <dl>
+            <dt>Location</dt>
+            <dd>{LOCATION_LABEL[doc.location]}</dd>
+            <dt>Type</dt>
+            <dd class="cap">{doc.category}</dd>
+            <dt>Saved</dt>
+            <dd>{new Date(doc.saved_at).toLocaleDateString(undefined, { dateStyle: 'medium' })} ({relativeDate(doc.saved_at)})</dd>
+            {#if doc.published_at}
+              <dt>Published</dt>
+              <dd>{new Date(doc.published_at).toLocaleDateString(undefined, { dateStyle: 'medium' })}</dd>
+            {/if}
+            {#if doc.word_count}
+              <dt>Length</dt>
+              <dd>{doc.word_count.toLocaleString()} words · {readingTime(doc.word_count)}</dd>
+            {/if}
+            <dt>Progress</dt>
+            <dd>{Math.round(progress * 100)}%</dd>
+            {#if doc.url}
+              <dt>Source</dt>
+              <dd><button class="src" onclick={() => openExternal(doc!.url!)}>{doc.url}</button></dd>
+            {/if}
+          </dl>
+        </div>
+      {:else}
+        <div class="pane">
+          {#if highlights.length}
+            <div class="nb-actions">
+              <button class="btn" onclick={copyNotebook}><Copy size={13} /> Copy</button>
+              <button class="btn" onclick={downloadNotebook}><Download size={13} /> Markdown</button>
+            </div>
+          {/if}
+          {#each highlights as h (h.id)}
+            <div class="nb hl-{h.color}">
+              <button class="nb-text" onclick={() => jumpTo(h)}>{h.text}</button>
+              <textarea
+                class="nb-note"
+                rows={h.note ? Math.min(6, Math.ceil(h.note.length / 34)) : 1}
+                placeholder="Add a note…"
+                value={h.note ?? ''}
+                onchange={(e) => patchHighlight(h, { note: e.currentTarget.value })}
+              ></textarea>
+            </div>
+          {:else}
+            <div class="empty small">
+              <strong>No highlights</strong>
+              <span>Select text to highlight it. Or use <kbd>↓</kbd> to move through paragraphs and press <kbd>H</kbd>.</span>
+            </div>
+          {/each}
+        </div>
+      {/if}
+    </aside>
+  {/if}
+</div>
+
+<style>
+  .reader {
+    flex: 1;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+  .reader.with-panel {
+    grid-template-columns: minmax(0, 1fr) 320px;
+  }
+  .main {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    overflow: hidden;
+    background: rgba(10, 16, 26, 0.86);
+  }
+  .bar {
+    display: flex;
+    align-items: center;
+    gap: 3px;
+    padding: 8px 10px;
+  }
+  .crumb {
+    margin-left: 6px;
+    color: var(--muted);
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .spacer {
+    flex: 1;
+  }
+  .sep {
+    width: 1px;
+    height: 18px;
+    margin: 0 6px;
+    background: var(--border-strong);
+  }
+  .moves {
+    display: flex;
+    gap: 2px;
+    padding: 2px;
+    margin-right: 6px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+  }
+  .moves .icon-btn {
+    width: 28px;
+    height: 26px;
+  }
+  .icon-btn {
+    position: relative;
+  }
+  .icon-btn.fav {
+    color: #ff7a9c;
+  }
+  .icon-btn.fav :global(svg) {
+    fill: currentColor;
+  }
+  .badge {
+    position: absolute;
+    top: 0;
+    right: -1px;
+    min-width: 14px;
+    height: 14px;
+    padding: 0 3px;
+    border-radius: 7px;
+    background: var(--accent);
+    color: var(--accent-ink);
+    font-size: 9.5px;
+    font-weight: 800;
+    line-height: 14px;
+  }
+  .progress {
+    height: 2px;
+    background: var(--border);
+  }
+  .progress i {
+    display: block;
+    height: 100%;
+    background: var(--accent);
+    box-shadow: 0 0 8px var(--accent);
+    transition: width 0.15s;
+  }
+  .type-wrap {
+    position: relative;
+  }
+  .type {
+    position: absolute;
+    right: 0;
+    top: 36px;
+    z-index: 20;
+    width: 250px;
+    padding: 12px;
+    display: grid;
+    gap: 10px;
+    background: var(--panel-solid);
+    box-shadow: 0 18px 50px rgba(0, 0, 0, 0.55);
+  }
+  .seg {
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: 1fr;
+    padding: 2px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border);
+  }
+  .seg button {
+    height: 26px;
+    border-radius: 6px;
+    color: var(--muted);
+    font-weight: 600;
+  }
+  .seg button.on {
+    background: var(--accent);
+    color: var(--accent-ink);
+  }
+  .stepper {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .stepper span {
+    flex: 1;
+    color: var(--muted);
+  }
+  .stepper b {
+    width: 40px;
+    text-align: center;
+    font-variant-numeric: tabular-nums;
+  }
+  .stepper .icon-btn {
+    border: 1px solid var(--border);
+    width: 26px;
+    height: 26px;
+  }
+  .toggle {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--muted);
+  }
+  .toggle input {
+    accent-color: var(--accent);
+  }
+  .pdf {
+    flex: 1;
+    border: 0;
+    background: #fff;
+  }
+  .scroll {
+    position: relative;
+    flex: 1;
+    overflow-y: auto;
+    scroll-padding: 90px 0;
+  }
+  .page {
+    margin: 0 auto;
+    padding: 46px 32px 30vh;
+    user-select: text;
+    -webkit-user-select: text;
+    cursor: auto;
+  }
+  header h1 {
+    margin: 0 0 12px;
+    font-family: var(--rf);
+    font-size: calc(var(--rs) * 1.85);
+    line-height: 1.16;
+    letter-spacing: -0.02em;
+    font-weight: 700;
+    text-wrap: balance;
+  }
+  .by {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    color: var(--muted);
+    font-size: 13px;
+    padding-bottom: 22px;
+    margin-bottom: 26px;
+    border-bottom: 1px solid var(--border);
+  }
+  .by span:not(:first-child)::before {
+    content: '·';
+    margin-right: 6px;
+  }
+
+  .article {
+    font-family: var(--rf);
+    font-size: var(--rs);
+    line-height: var(--rl);
+    color: #dfe7f0;
+    overflow-wrap: break-word;
+  }
+  .article :global(:is(p, li, blockquote, h1, h2, h3, h4, h5, h6, pre, figure, td)) {
+    scroll-margin: 110px 0;
+  }
+  .article :global(p) {
+    margin: 0 0 1.15em;
+  }
+  .article :global(:is(h1, h2, h3, h4)) {
+    margin: 1.7em 0 0.55em;
+    line-height: 1.25;
+    letter-spacing: -0.01em;
+    color: #fff;
+  }
+  .article :global(h1) {
+    font-size: 1.5em;
+  }
+  .article :global(h2) {
+    font-size: 1.32em;
+  }
+  .article :global(h3) {
+    font-size: 1.14em;
+  }
+  .article :global(a) {
+    color: #7fd3f7;
+    text-decoration-color: rgba(127, 211, 247, 0.4);
+    text-underline-offset: 3px;
+  }
+  .article :global(img),
+  .article :global(video) {
+    max-width: 100%;
+    height: auto;
+    border-radius: 8px;
+  }
+  .article :global(figure) {
+    margin: 1.6em 0;
+  }
+  .article :global(figcaption) {
+    margin-top: 8px;
+    font-family: var(--sans);
+    font-size: 12.5px;
+    color: var(--muted);
+  }
+  .article :global(blockquote) {
+    margin: 1.3em 0;
+    padding: 2px 0 2px 18px;
+    border-left: 3px solid var(--border-strong);
+    color: #b9c6d6;
+  }
+  .article :global(pre) {
+    padding: 14px 16px;
+    border-radius: 10px;
+    background: rgba(2, 6, 12, 0.7);
+    border: 1px solid var(--border);
+    overflow-x: auto;
+    font-family: var(--mono);
+    font-size: 0.76em;
+    line-height: 1.55;
+  }
+  .article :global(code) {
+    font-family: var(--mono);
+    font-size: 0.86em;
+  }
+  .article :global(:not(pre) > code) {
+    padding: 1px 5px;
+    border-radius: 5px;
+    background: rgba(125, 170, 215, 0.12);
+  }
+  .article :global(table) {
+    border-collapse: collapse;
+    font-size: 0.85em;
+    display: block;
+    overflow-x: auto;
+  }
+  .article :global(:is(td, th)) {
+    padding: 6px 10px;
+    border: 1px solid var(--border-strong);
+  }
+  .article :global(hr) {
+    border: 0;
+    border-top: 1px solid var(--border-strong);
+    margin: 2em 0;
+  }
+  .article :global(li) {
+    margin-bottom: 0.4em;
+  }
+  .article :global(.focused) {
+    position: relative;
+    background: rgba(43, 184, 242, 0.07);
+    box-shadow: -14px 0 0 rgba(43, 184, 242, 0.07), -17px 0 0 var(--accent);
+    border-radius: 2px;
+  }
+
+  :global(.hl-yellow) {
+    --hl: 250, 204, 80;
+  }
+  :global(.hl-green) {
+    --hl: 96, 211, 148;
+  }
+  :global(.hl-blue) {
+    --hl: 80, 170, 255;
+  }
+  :global(.hl-pink) {
+    --hl: 255, 120, 170;
+  }
+  .article :global(mark.hl) {
+    color: inherit;
+    background: rgba(var(--hl), 0.26);
+    border-bottom: 1.5px solid rgba(var(--hl), 0.75);
+    padding: 1px 0;
+    cursor: pointer;
+    transition: background 0.2s;
+  }
+  .article :global(mark.hl:hover),
+  .article :global(mark.hl.flash) {
+    background: rgba(var(--hl), 0.48);
+  }
+  .article :global(mark.has-note) {
+    border-bottom-style: dashed;
+  }
+
+  .pop {
+    position: absolute;
+    z-index: 15;
+    width: 300px;
+    padding: 9px;
+    display: grid;
+    gap: 7px;
+    background: var(--panel-solid);
+    box-shadow: 0 16px 44px rgba(0, 0, 0, 0.6);
+    border-color: var(--border-strong);
+  }
+  .pop-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .dot {
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    background: rgb(var(--hl));
+    opacity: 0.6;
+    border: 2px solid transparent;
+  }
+  .dot.on {
+    opacity: 1;
+    border-color: #fff;
+  }
+
+  aside {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+  .tabs {
+    display: flex;
+    gap: 4px;
+    padding: 9px 10px 0;
+    border-bottom: 1px solid var(--border);
+  }
+  .tabs button {
+    padding: 6px 10px 9px;
+    font-weight: 620;
+    color: var(--muted);
+    border-bottom: 2px solid transparent;
+    margin-bottom: -1px;
+  }
+  .tabs button.on {
+    color: var(--text);
+    border-color: var(--accent);
+  }
+  .pane {
+    flex: 1;
+    overflow-y: auto;
+    padding: 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  label,
+  .field {
+    display: grid;
+    gap: 6px;
+  }
+  dl {
+    display: grid;
+    grid-template-columns: 76px minmax(0, 1fr);
+    gap: 8px 10px;
+    margin: 4px 0 0;
+    padding-top: 14px;
+    border-top: 1px solid var(--border);
+  }
+  dt {
+    color: var(--faint);
+  }
+  dd {
+    margin: 0;
+    color: #c6d2df;
+    overflow-wrap: anywhere;
+  }
+  .cap {
+    text-transform: capitalize;
+  }
+  .src {
+    color: var(--accent);
+    text-align: left;
+    overflow-wrap: anywhere;
+  }
+  .nb-actions {
+    display: flex;
+    gap: 6px;
+  }
+  .nb {
+    display: grid;
+    gap: 6px;
+    padding-left: 11px;
+    border-left: 2.5px solid rgb(var(--hl));
+  }
+  .nb-text {
+    text-align: left;
+    font-family: var(--serif);
+    font-size: 14.5px;
+    line-height: 1.45;
+    color: #e2e9f1;
+  }
+  .nb-note {
+    width: 100%;
+    background: none;
+    border: none;
+    outline: none;
+    resize: none;
+    color: var(--muted);
+    line-height: 1.45;
+    padding: 0;
+  }
+  .nb-note:focus {
+    color: var(--text);
+  }
+  .empty.small {
+    padding: 40px 6px;
+  }
+  .empty span {
+    line-height: 1.7;
+  }
+</style>

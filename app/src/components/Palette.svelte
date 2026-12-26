@@ -1,0 +1,170 @@
+<script lang="ts">
+  import { onMount } from 'svelte';
+  import { api } from '../lib/api';
+  import { app, LOCATION_LABEL, MODES } from '../lib/state.svelte';
+  import type { Doc, LibraryMode } from '../lib/types';
+  import { FileText, Search, Zap } from '@lucide/svelte';
+
+  let { onupload }: { onupload: () => void } = $props();
+
+  interface Command {
+    label: string;
+    keys?: string;
+    run: () => void;
+  }
+
+  let q = $state('');
+  let index = $state(0);
+  let docs = $state<Doc[]>([]);
+  let input: HTMLInputElement;
+  let timer: ReturnType<typeof setTimeout>;
+
+  const commands: Command[] = [
+    { label: 'Add a link', keys: 'A', run: () => (app.addOpen = true) },
+    { label: 'Upload a PDF', keys: 'U', run: onupload },
+    { label: 'Go to Home', run: () => app.navigate({ kind: 'home' }) },
+    ...app.locations.map((l) => ({ label: `Go to ${LOCATION_LABEL[l]}`, run: () => app.navigate({ kind: 'library', location: l }) })),
+    { label: 'Go to Feed', run: () => app.navigate({ kind: 'feed', unseenOnly: true }) },
+    { label: 'Go to Highlights', run: () => app.navigate({ kind: 'highlights' }) },
+    { label: 'Go to Trash', run: () => app.navigate({ kind: 'trash' }) },
+    { label: 'Manage feeds', run: () => app.navigate({ kind: 'feeds' }) },
+    { label: 'Open Settings', run: () => app.navigate({ kind: 'settings' }) },
+    { label: 'Undo', keys: 'Z', run: () => app.undo() },
+    { label: 'Show keyboard shortcuts', keys: '?', run: () => (app.helpOpen = true) },
+    ...(Object.keys(MODES) as LibraryMode[]).map((m) => ({ label: `Library mode: ${MODES[m].label} (${MODES[m].blurb})`, run: () => app.setLibraryMode(m) })),
+    ...app.views.map((v) => ({ label: `View: ${v.name}`, run: () => app.navigate({ kind: 'view', id: v.id }) })),
+    { label: 'Manage filtered views', run: () => app.navigate({ kind: 'views' }) },
+    ...app.tags.map((t) => ({ label: `Tag: ${t.name}`, run: () => app.navigate({ kind: 'tag', tag: t.name }) })),
+  ];
+
+  const matches = $derived(commands.filter((c) => c.label.toLowerCase().includes(q.trim().toLowerCase())).slice(0, q ? 6 : 9));
+  const total = $derived(matches.length + docs.length + (q.trim() ? 1 : 0));
+
+  onMount(() => input.focus());
+
+  function onInput() {
+    index = 0;
+    clearTimeout(timer);
+    const query = q.trim();
+    if (!query) return (docs = []);
+    timer = setTimeout(async () => {
+      try {
+        docs = await api.docs({ q: query, limit: 6 });
+      } catch {}
+    }, 150);
+  }
+
+  function close() {
+    app.paletteOpen = false;
+  }
+
+  function choose(i: number) {
+    close();
+    if (i < matches.length) matches[i].run();
+    else if (i < matches.length + docs.length) app.open(docs[i - matches.length]);
+    else app.navigate({ kind: 'search', q: q.trim() });
+  }
+
+  function onKey(e: KeyboardEvent) {
+    if (e.key === 'Escape') close();
+    else if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      index = (index + 1) % Math.max(1, total);
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      index = (index - 1 + total) % Math.max(1, total);
+    } else if (e.key === 'Enter' && total) {
+      e.preventDefault();
+      choose(index);
+    }
+  }
+</script>
+
+<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+<div class="overlay" onclick={(e) => e.target === e.currentTarget && close()}>
+  <div class="dialog">
+    <div class="top">
+      <Search size={16} />
+      <input bind:this={input} bind:value={q} oninput={onInput} onkeydown={onKey} placeholder="Type a command or search your library…" spellcheck="false" />
+      <kbd>esc</kbd>
+    </div>
+    <div class="results">
+      {#each matches as c, i}
+        <button class:on={i === index} onmousemove={() => (index = i)} onclick={() => choose(i)}>
+          <Zap size={14} /> <span>{c.label}</span>
+          {#if c.keys}<kbd>{c.keys}</kbd>{/if}
+        </button>
+      {/each}
+      {#each docs as d, j}
+        {@const i = matches.length + j}
+        <button class:on={i === index} onmousemove={() => (index = i)} onclick={() => choose(i)}>
+          <FileText size={14} /> <span>{d.title}</span>
+          <em>{d.site_name ?? ''}</em>
+        </button>
+      {/each}
+      {#if q.trim()}
+        {@const i = matches.length + docs.length}
+        <button class:on={i === index} onmousemove={() => (index = i)} onclick={() => choose(i)}>
+          <Search size={14} /> <span>Search for “{q.trim()}”</span>
+        </button>
+      {/if}
+    </div>
+  </div>
+</div>
+
+<style>
+  .top {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 0 14px;
+    height: 50px;
+    border-bottom: 1px solid var(--border);
+    color: var(--muted);
+  }
+  input {
+    flex: 1;
+    background: none;
+    border: none;
+    outline: none;
+    font-size: 15px;
+  }
+  .results {
+    max-height: 380px;
+    overflow-y: auto;
+    padding: 6px;
+    display: grid;
+  }
+  button {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    height: 34px;
+    padding: 0 10px;
+    border-radius: 8px;
+    text-align: left;
+    color: #c9d4e1;
+  }
+  button :global(svg) {
+    color: var(--faint);
+    flex: none;
+  }
+  button span {
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  button.on {
+    background: var(--accent-soft);
+    color: #fff;
+  }
+  button.on :global(svg) {
+    color: var(--accent);
+  }
+  em {
+    font-style: normal;
+    font-size: 11.5px;
+    color: var(--faint);
+  }
+</style>
