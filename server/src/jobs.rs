@@ -16,7 +16,7 @@
 //! (`state.jobs.notify_one()`) after the commit, not before: it cannot see the job until then.
 
 use crate::auth::UserId;
-use crate::{content, db, feeds, images, import, net, parser, pdf, AppState};
+use crate::{blobs, content, db, feeds, images, import, net, parser, pdf, AppState};
 use chrono::{DateTime, Duration, Utc};
 use serde_json::{json, Value};
 use sqlx::PgConnection;
@@ -461,9 +461,9 @@ async fn run_job(state: &AppState, config: &Config, job: &Job) -> Outcome {
     }
 }
 
-/// The address, file and title of the document of a job, if it still exists and is not in the Trash.
-async fn live_doc(state: &AppState, id: &str) -> sqlx::Result<Option<(Option<String>, Option<String>, String)>> {
-    sqlx::query_as("SELECT url, file_path, title FROM documents WHERE id = $1 AND deleted_at IS NULL").bind(id).fetch_optional(&state.db).await
+/// The address and title of the document of a job, if it still exists and is not in the Trash.
+async fn live_doc(state: &AppState, id: &str) -> sqlx::Result<Option<(Option<String>, String)>> {
+    sqlx::query_as("SELECT url, title FROM documents WHERE id = $1 AND deleted_at IS NULL").bind(id).fetch_optional(&state.db).await
 }
 
 /// The title of a document, or nothing if it was deleted for good while the job ran. The document stays locked
@@ -501,7 +501,7 @@ fn classify_fetch_error(e: &anyhow::Error) -> (String, bool) {
 
 async fn fetch_article(state: &AppState, job: &Job) -> Outcome {
     let url = match live_doc(state, job.doc()).await {
-        Ok(Some((url, _, _))) => url,
+        Ok(Some((url, _))) => url,
         Ok(None) => return Outcome::Done(Some("the document was deleted".into())),
         Err(e) => return Outcome::Retry(format!("Margin could not read its database ({e}).")),
     };
@@ -643,21 +643,16 @@ async fn import_content(state: &AppState, job: &Job) -> Outcome {
     let entry = job.payload.as_ref().and_then(|p| p["entry"].as_str()).map(String::from);
     let (Some(zip), Some(entry)) = (zip, entry) else { return fetch_instead(state, job, &user, "the ZIP file is gone").await };
 
-    let folder = crate::api::user_folder(&user);
-    let rel = format!("{folder}/{}.pdf", job.doc());
-    let (zip, folder, pdf) = (state.data_dir.join(zip), state.data_dir.join(folder), state.data_dir.join(&rel));
+    let (zip, data_dir) = (state.data_dir.join(zip), state.data_dir.clone());
     // Files and HTML are blocking work. It runs off the async threads.
-    let read = tokio::task::spawn_blocking(move || content::read(&zip, &entry, &folder, &pdf)).await;
+    let read = tokio::task::spawn_blocking(move || content::read(&zip, &entry, &data_dir)).await;
     let stored = match read {
         Ok(Ok(content::Content::Page(page))) => store_page(state, job, page).await,
-        Ok(Ok(content::Content::Pdf(size))) => {
-            let stored = store_pdf_file(state, job, &user, &rel, size).await;
-            if !matches!(stored, Ok(None)) {
-                // No document points to the file.
-                crate::api::remove_files(state, [Some(rel)]).await;
-            }
-            stored
-        }
+        // If no document points to the file in the end, the sweep takes it.
+        Ok(Ok(content::Content::Pdf(file))) => match file.store(state, blobs::PDF).await {
+            Ok(file) => store_pdf_file(state, job, &user, &file).await,
+            Err(e) => return Outcome::Retry(format!("Margin could not store the file ({e:#}).")),
+        },
         Ok(Err(content::ReadError::Entry(why))) => return fetch_instead(state, job, &user, &why).await,
         Ok(Err(content::ReadError::Disk(e))) => return Outcome::Retry(format!("Margin could not store the file ({e}).")),
         Err(e) => {
@@ -697,12 +692,12 @@ async fn store_page(state: &AppState, job: &Job, page: content::Page) -> sqlx::R
 
 /// Makes the document a PDF with this file, and queues the job that reads its text. The document stays `processing`.
 /// Returns a note if the document is gone.
-async fn store_pdf_file(state: &AppState, job: &Job, user: &UserId, rel: &str, size: u64) -> sqlx::Result<Option<String>> {
+async fn store_pdf_file(state: &AppState, job: &Job, user: &UserId, file: &blobs::Stored) -> sqlx::Result<Option<String>> {
     let mut tx = state.db.begin().await?;
     let Some(title) = lock_title(&mut tx, job.doc()).await? else { return Ok(Some("the document was deleted".into())) };
-    let url: Option<String> = sqlx::query_scalar("UPDATE documents SET category = 'pdf', file_path = $1, file_size = $2, updated_at = $3 WHERE id = $4 RETURNING url")
-        .bind(rel)
-        .bind(size as i64)
+    let url: Option<String> = sqlx::query_scalar("UPDATE documents SET category = 'pdf', file_hash = $1, file_size = $2, updated_at = $3 WHERE id = $4 RETURNING url")
+        .bind(&file.hash)
+        .bind(file.size as i64)
         .bind(db::now())
         .bind(job.doc())
         .fetch_one(&mut *tx)
@@ -790,16 +785,26 @@ pub fn cap_text(mut text: String, max: usize) -> String {
 }
 
 async fn extract_pdf(state: &AppState, config: &Config, job: &Job) -> Outcome {
-    let (rel, title) = match live_doc(state, job.doc()).await {
-        Ok(Some((_, rel, title))) => (rel, title),
+    let title = match live_doc(state, job.doc()).await {
+        Ok(Some((_, title))) => title,
         Ok(None) => return Outcome::Done(Some("the document was deleted".into())),
         Err(e) => return Outcome::Retry(format!("Margin could not read its database ({e}).")),
     };
-    let Some(rel) = rel else { return Outcome::Fail("This document has no file.".into()) };
-    let path = state.data_dir.join(&rel);
-    if !path.exists() {
-        return Outcome::Fail("The file of this document is missing.".into());
+    let mut found = None;
+    // Twice, because an old file can move to the store in between.
+    for _ in 0..2 {
+        match blobs::document_file(state, &job.user_id, job.doc()).await {
+            Ok(Some(path)) if path.exists() => {
+                found = Some(path);
+                break;
+            }
+            Ok(Some(_)) => {}
+            Ok(None) => return Outcome::Fail("This document has no file.".into()),
+            Err(e) => return Outcome::Retry(format!("Margin could not read its database ({e}).")),
+        }
     }
+    let Some(path) = found else { return Outcome::Fail("The file of this document is missing.".into()) };
+    let doc = job.doc();
 
     let exe = match std::env::current_exe() {
         Ok(e) => e,
@@ -822,25 +827,29 @@ async fn extract_pdf(state: &AppState, config: &Config, job: &Job) -> Outcome {
         Ok(Ok(out)) => out,
         Ok(Err(e)) => return Outcome::Retry(format!("The PDF reader failed ({e}).")),
         Err(_) => {
-            tracing::warn!("the PDF reader took more than {}s on {rel} and was stopped; the document has no search text", config.pdf_timeout.as_secs());
+            tracing::warn!("the PDF reader took more than {}s on document {doc} and was stopped; the document has no search text", config.pdf_timeout.as_secs());
             return pdf_without_text(state, job, "timed out").await;
         }
     };
     if !out.status.success() {
+        // An old file that moved to the store before the reader opened it. The next attempt finds it there.
+        if !path.exists() {
+            return Outcome::Retry("The file of this document is missing.".into());
+        }
         let err = String::from_utf8_lossy(&out.stderr);
-        tracing::warn!("the PDF reader could not read {rel} ({}): {}", out.status, err.trim().lines().last().unwrap_or(""));
+        tracing::warn!("the PDF reader could not read document {doc} ({}): {}", out.status, err.trim().lines().last().unwrap_or(""));
         return pdf_without_text(state, job, &format!("no text ({})", out.status)).await;
     }
     let parsed: PdfOutput = match serde_json::from_slice(&out.stdout) {
         Ok(p) => p,
         Err(e) => {
-            tracing::warn!("the PDF reader gave output that is not valid for {rel}: {e}");
+            tracing::warn!("the PDF reader gave output that is not valid for document {doc}: {e}");
             return pdf_without_text(state, job, "output not valid").await;
         }
     };
     let note = parsed.note();
     if let Some(note) = &note {
-        tracing::warn!("the PDF reader could not read all of {rel}: {note}");
+        tracing::warn!("the PDF reader could not read all of document {doc}: {note}");
     }
     let text = pdf::PdfText {
         title: parsed.title.map(db::clean).filter(|t| !t.is_empty()),

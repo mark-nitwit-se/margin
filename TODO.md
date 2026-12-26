@@ -24,7 +24,6 @@ BookOrbit is the model for how the project is packaged and run, as well as for t
 ### Next
 
 - [ ] **Browser extension (save).** Chrome first. Click the icon or press a shortcut to send the page, as the browser shows it, to the server. This is how paywalled and script-built pages get saved. Needs a new server endpoint that accepts HTML, and a sign-in in the extension.
-- [ ] **PDFs stored once by hash.** The same PDF of many users should take the space once. The store (`blobs`) is ready for it.
 - [ ] **Bulk actions on a list.** Apply a move, a tag or a delete to each document in the current list or view (`Shift+B` in Reader). The pattern is filter first, then act.
 
 ### Getting content in
@@ -105,7 +104,10 @@ No agent can see the app window, so a person must check these.
 - [ ] Only the `src` of an image is copied, not the variants in `srcset` and `<source>`.
 - [ ] Images of feed items are not copied while the items are in the Feed.
 - [ ] Images with a `data:` address are removed when a page is saved: the sanitizer does not let them through.
-- [ ] The storage of a user in the admin list does not count copied images.
+- [ ] The text of a PDF is extracted once for each document, also when another document has the same file.
+- [ ] A quota per user, if one comes, has to decide how files that users share count. The admin list counts them in full for each user.
+- [ ] A PDF is read into memory as a whole when someone opens it, up to 500 MB. Uploads are not.
+- [ ] A backup that runs while the server moves old PDFs to `blobs` (once, after the update) can have a document without its file. Make it after the log says that the move is done.
 - [ ] No memory limit on the PDF extraction child process. Only the time limit applies.
 - [ ] Feed polling and the Subscribe button do not use the job queue.
 - [ ] Duplicate detection is an exact URL match. Tracking parameters (`utm_*`) and a trailing slash make a second copy.

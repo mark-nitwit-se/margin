@@ -33,7 +33,7 @@ A self-hosted read-later app in the style of Readwise Reader: save links, PDFs a
 | `server/src/feeds.rs` | RSS and Atom polling |
 | `server/src/import.rs` | Import parsers (OPML, Pocket, Instapaper, Raindrop, CSV, text). Pure functions with tests. |
 | `server/src/content.rs` | The content ZIP of a Readwise Reader import: storing, reading and deleting it |
-| `server/src/blobs.rs` | Files stored once by the hash of their content, and the sweep that deletes unused ones |
+| `server/src/blobs.rs` | Files (PDFs and images) stored once by the hash of their content, the sweep that deletes unused ones, and the move of old PDFs from `files` |
 | `server/src/images.rs` | The `fetch_images` job: copies the images of an article |
 | `server/src/jobs.rs` | Background job queue and its one worker (page fetch, PDF text extraction, `import_content`, `fetch_images`) |
 | `server/src/pdf.rs` | PDF text and title extraction. Runs in a child process (`margin-server extract-pdf`). |
@@ -55,7 +55,7 @@ A self-hosted read-later app in the style of Readwise Reader: save links, PDFs a
 
 ```bash
 docker compose -f docker-compose.dev.yml up -d --wait   # Postgres for development and tests, on port 54329
-cargo run -p margin-server                       # server on 127.0.0.1:7878, uploaded files in ./data
+cargo run -p margin-server                       # server on 127.0.0.1:7878, uploaded files in ./data/blobs
 cargo test -p margin-server                      # server tests, need the Postgres above
 cd app && pnpm dev                               # UI in a browser on :5173
 cd app && pnpm exec svelte-check --tsconfig ./tsconfig.json   # type check (0 errors expected)
@@ -69,7 +69,7 @@ On this machine a hook blocks type checks, tests and builds unless the Bash time
 ## How to test
 
 - **Server tests** need the dev Postgres. Each test gets a schema of its own (`testdb.rs`), so they run in parallel and leave nothing.
-- **A feature test by hand** goes on a scratch database, not on the dev library: `CREATE DATABASE margin_scratch` in the dev Postgres container, then start `scratch-server` from `.claude/launch.json` with the preview tools. It listens on 127.0.0.1:7879, keeps its files in `target/scratch/data`, and its setup token is `scratch-setup-token`. Afterwards stop the server, drop the database and remove `target/scratch`.
+- **A feature test by hand** goes on a scratch database, not on the dev library: `CREATE DATABASE margin_scratch` in the dev Postgres container, then start `scratch-server` from `.claude/launch.json` with the preview tools. It listens on 127.0.0.1:7879, keeps its files in `target/scratch/data` (PDFs and images in `blobs` there), and its setup token is `scratch-setup-token`. Afterwards stop the server, drop the database and remove `target/scratch`.
 - **Pages to save in a test** come from a small local HTTP server that you start and stop: `scratch-site` in `.claude/launch.json` serves `target/scratch/site` on 127.0.0.1:8765. This needs `MARGIN_ALLOW_PRIVATE_FETCH=true`, which `scratch-server` sets. Do not fetch real sites in bulk.
 - **The first account.** A server with no users needs the setup. Without `MARGIN_SETUP_TOKEN` it prints a new token in its log at each start.
 - **The UI** is checked in the Browser pane: against the Vite dev server on 5173, or against the built UI that the server serves (build the UI in `app/`, then open the server's own port).
@@ -92,7 +92,7 @@ On this machine a hook blocks type checks, tests and builds unless the Bash time
 - **Documents** have one `location` (`inbox`, `later`, `shortlist`, `archive`, `feed`) and a `category` (`article`, `pdf`, `rss`). Delete is soft (`deleted_at`) until the Trash is emptied.
 - **A saved document is never parsed again.** Highlights depend on this: an article highlight is a pair of character offsets into the text content of the stored HTML.
 - **Images of an article** are copied by a `fetch_images` job. The stored HTML does not change: `document_images` has the copy for each address, and the reader swaps the copies in (`images.ts`). A failed image never makes a document `failed`. Items in the Feed get their images when they move to the library.
-- **Blobs.** `blobs::put` stores a file once for all users. Access always comes from a row of the user that points to it. Only the sweep deletes a blob. A new table that points to blobs must go in the query of `blobs::sweep`.
+- **Blobs.** A PDF or an image is stored once for all users. `blobs::put` takes small content from memory, and `blobs::Incoming` takes a file of any size in pieces. Commit the row that points to a blob right after. `documents.file_hash` points to the PDF. `file_path` is only for old files that are not moved yet, so ask `blobs::document_file` where a file is. An answer never says that a file was there already. Access always comes from a row of the user that points to it. Only the sweep deletes a blob. A new table that points to blobs must go in the query of `blobs::sweep`.
 - **Stored HTML is always sanitised** with `parser::sanitize` before it goes in the database. The UI inserts it as raw HTML.
 - **Filtered views** are saved queries (`tag:favorite AND words__lt:1500`). New fields and operators go in `filter.rs` with a test, and in the reference table in `ViewsScreen.svelte`.
 - **In the Tauri app**, requests go through `tauri-plugin-http` and external links through `tauri-plugin-opener`. `api.ts` and `util.ts` pick the right path; components must not call `fetch` or `window.open` themselves.

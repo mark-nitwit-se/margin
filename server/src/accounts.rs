@@ -458,7 +458,8 @@ async fn remove_user(state: &AppState, id: &UserId) -> ApiResult<()> {
         }
     };
     crate::api::remove_files(state, files).await;
-    // Newer files are in a folder of the user. This also takes a file that arrived a moment ago.
+    // The ZIP files of imports, also one that arrived a moment ago, and old uploads. What is in the store can belong to
+    // other users too: the sweep deletes what nobody uses.
     for folder in [crate::api::user_folder(id), crate::content::user_folder(id)] {
         let dir = state.data_dir.join(folder);
         if let Err(e) = tokio::fs::remove_dir_all(&dir).await {
@@ -526,8 +527,15 @@ pub async fn list_users(State(state): State<AppState>, admin: Admin) -> ApiResul
     }
     let rows: Vec<Row> = sqlx::query_as(
         "SELECT u.id, u.email, u.name, u.role, u.disabled_at IS NOT NULL AS disabled, u.created_at, u.last_active_at,
-            coalesce(d.documents, 0) AS documents, coalesce(d.storage, 0) AS storage
-         FROM users u LEFT JOIN (SELECT user_id, count(*) AS documents, sum(file_size)::bigint AS storage FROM documents GROUP BY user_id) d ON d.user_id = u.id
+            coalesce(d.documents, 0) AS documents, coalesce(d.old_files, 0) + coalesce(s.size, 0) AS storage
+         FROM users u
+         LEFT JOIN (SELECT user_id, count(*) AS documents, (sum(file_size) FILTER (WHERE file_hash IS NULL))::bigint AS old_files
+            FROM documents GROUP BY user_id) d ON d.user_id = u.id
+         -- UNION counts a file once for each user, however many documents have it.
+         LEFT JOIN (SELECT user_id, sum(size)::bigint AS size FROM (
+                SELECT d.user_id, b.hash, b.size FROM documents d JOIN blobs b ON b.hash = d.file_hash
+                UNION SELECT i.user_id, b.hash, b.size FROM document_images i JOIN blobs b ON b.hash = i.hash) f
+            GROUP BY user_id) s ON s.user_id = u.id
          WHERE u.email IS NOT NULL ORDER BY u.created_at, u.id",
     )
     .fetch_all(&state.db)

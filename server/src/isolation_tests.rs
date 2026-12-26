@@ -86,7 +86,7 @@ async fn person(s: &TestServer, name: &str, role: &str) -> Person {
         ("INSERT INTO documents (user_id, id, title, url, category, location, feed_id, saved_at, updated_at)
             VALUES ($1, $1 || '-item', $2, 'https://feed.example.com/1', 'rss', 'feed', $1 || '-feed', now(), now())", &name.to_string(), &mark),
         ("INSERT INTO jobs (user_id, kind, feed_id, run_after, created_at, error) VALUES ($1, 'refresh_feed', $1 || '-feed', now(), now(), $2)", &name.to_string(), &mark),
-        ("INSERT INTO document_images (user_id, doc_id, url, hash) SELECT user_id, id, 'https://' || $2 || '.example.com/1.gif', (SELECT hash FROM blobs) FROM documents WHERE id = $1", &ready, &mark),
+        ("INSERT INTO document_images (user_id, doc_id, url, hash) SELECT user_id, id, 'https://' || $2 || '.example.com/1.gif', (SELECT hash FROM blobs WHERE media_type = 'image/gif') FROM documents WHERE id = $1", &ready, &mark),
     ] {
         sqlx::query(sql).bind(a).bind(b).execute(&s.db.pool).await.unwrap_or_else(|e| panic!("{sql}: {e}"));
     }
@@ -134,12 +134,12 @@ async fn everything(s: &TestServer, user: &UserId) -> String {
             out.push_str(&format!("{row}\n"));
         }
     }
-    let files: Vec<String> = sqlx::query_scalar("SELECT file_path FROM documents WHERE user_id = $1 AND file_path IS NOT NULL").bind(user).fetch_all(&s.db.pool).await.unwrap();
+    let files: Vec<String> = sqlx::query_scalar("SELECT file_hash FROM documents WHERE user_id = $1 AND file_hash IS NOT NULL").bind(user).fetch_all(&s.db.pool).await.unwrap();
     if out.contains(IMAGE_HASH) {
         out.push_str(&std::fs::read_to_string(blobs::path(&s.state.data_dir, IMAGE_HASH)).expect("the image is still there"));
     }
     for f in files {
-        out.push_str(&std::fs::read_to_string(s.state.data_dir.join(f)).expect("the file is still there"));
+        out.push_str(&std::fs::read_to_string(blobs::path(&s.state.data_dir, &f)).expect("the file is still there"));
     }
     out
 }

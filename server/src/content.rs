@@ -6,7 +6,7 @@
 
 use crate::auth::UserId;
 use crate::error::AppError;
-use crate::{db, import, jobs, parser, AppState};
+use crate::{blobs, db, import, jobs, parser, AppState};
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
@@ -146,8 +146,8 @@ pub struct Page {
 
 pub enum Content {
     Page(Page),
-    /// The PDF is in its place. This is its size.
-    Pdf(u64),
+    /// The PDF, ready for the store.
+    Pdf(blobs::Incoming),
 }
 
 pub enum ReadError {
@@ -157,8 +157,8 @@ pub enum ReadError {
     Disk(io::Error),
 }
 
-/// Reads one entry. A page comes back as sanitized HTML. A PDF is copied to `pdf`, in `folder`.
-pub fn read(zip: &Path, entry: &str, folder: &Path, pdf: &Path) -> Result<Content, ReadError> {
+/// Reads one entry. A page comes back as sanitized HTML. A PDF is copied to a temporary file.
+pub fn read(zip: &Path, entry: &str, data_dir: &Path) -> Result<Content, ReadError> {
     let no = |why: &str| ReadError::Entry(why.to_string());
     let (_, kind) = import::content_entry(entry).ok_or_else(|| no("the entry has an unknown name"))?;
     let mut zip = open(zip).map_err(|e| ReadError::Entry(format!("the ZIP file could not be opened ({e})")))?;
@@ -177,28 +177,20 @@ pub fn read(zip: &Path, entry: &str, folder: &Path, pdf: &Path) -> Result<Conten
             if file.read_exact(&mut head).is_err() || &head != b"%PDF" {
                 return Err(no("the file is not a PDF"));
             }
-            std::fs::create_dir_all(folder).map_err(ReadError::Disk)?;
-            let out = File::create(pdf).map_err(ReadError::Disk)?;
-            let copied = copy(&mut head.chain(file).take(MAX_PDF + 1), out).and_then(|n| if n > MAX_PDF { Err(no("the PDF is too large")) } else { Ok(n) });
-            if copied.is_err() {
-                let _ = std::fs::remove_file(pdf);
+            let mut out = blobs::Incoming::create(data_dir, MAX_PDF).map_err(ReadError::Disk)?;
+            let mut from = head.chain(file);
+            let mut buf = vec![0; 128 * 1024];
+            loop {
+                let n = from.read(&mut buf).map_err(|e| ReadError::Entry(format!("the entry could not be read ({e})")))?;
+                if n == 0 {
+                    return Ok(Content::Pdf(out));
+                }
+                out.write(&buf[..n]).map_err(|e| match e {
+                    blobs::WriteError::TooLarge => no("the PDF is too large"),
+                    blobs::WriteError::Disk(e) => ReadError::Disk(e),
+                })?;
             }
-            copied.map(Content::Pdf)
         }
-    }
-}
-
-/// Copies an entry to a file. Unlike `io::copy`, this says which of the two failed.
-fn copy(from: &mut impl Read, mut to: File) -> Result<u64, ReadError> {
-    let mut buf = vec![0; 128 * 1024];
-    let mut size = 0;
-    loop {
-        let n = from.read(&mut buf).map_err(|e| ReadError::Entry(format!("the entry could not be read ({e})")))?;
-        if n == 0 {
-            return Ok(size);
-        }
-        io::Write::write_all(&mut to, &buf[..n]).map_err(ReadError::Disk)?;
-        size += n as u64;
     }
 }
 

@@ -2,7 +2,7 @@
 
 use crate::auth::UserId;
 use crate::testdb::{Send, TestDb, TestServer};
-use crate::{content, import, jobs, net};
+use crate::{blobs, content, import, jobs, net};
 use serde_json::{json, Value};
 use std::io::Write;
 use std::path::PathBuf;
@@ -115,6 +115,7 @@ impl Setup {
 
 const PROCESSING: &str = "SELECT count(*) FROM documents WHERE status = 'processing'";
 const WAITING: &str = "SELECT count(*) FROM jobs WHERE kind = 'import_content' AND status IN ('queued', 'running')";
+const WITH_FILE: &str = "SELECT count(*) FROM documents WHERE file_hash IS NOT NULL";
 const STORED: &str = "SELECT count(*) FROM imports WHERE content_path IS NOT NULL";
 
 #[tokio::test(flavor = "multi_thread")]
@@ -170,9 +171,11 @@ async fn an_export_with_its_content() {
     let two = t.doc(2).await;
     assert_eq!((&two["title"], &two["status"], &two["category"], &two["url"]), (&json!("Title 2"), &json!("ready"), &json!("pdf"), &json!(urls[2])));
     assert_eq!(t.jobs_of(2).await, [("import_content".into(), "done".into()), ("extract_pdf".into(), "done".into())]);
-    let (path, size): (String, i64) = sqlx::query_as("SELECT file_path, file_size FROM documents WHERE category = 'pdf'").fetch_one(&t.s.db.pool).await.unwrap();
-    assert_eq!(path, format!("files/a/{}.pdf", two["id"].as_str().unwrap()));
-    assert_eq!((std::fs::read(t.s.state.data_dir.join(path)).unwrap().as_slice(), size), (PDF, PDF.len() as i64));
+    let (hash, path, size): (String, Option<String>, i64) =
+        sqlx::query_as("SELECT file_hash, file_path, file_size FROM documents WHERE category = 'pdf'").fetch_one(&t.s.db.pool).await.unwrap();
+    assert_eq!((std::fs::read(blobs::path(&t.s.state.data_dir, &hash)).unwrap().as_slice(), path, size), (PDF, None, PDF.len() as i64));
+    assert_eq!((t.files("blobs").len(), t.files("files").len()), (1, 0));
+    assert_eq!(t.s.db.count("SELECT count(*) FROM blobs WHERE media_type = 'application/pdf'").await, 1);
 
     // Not in the ZIP: from the web, as without a ZIP. Then the page gives the title.
     for n in [3, 4, 5] {
@@ -246,7 +249,7 @@ async fn a_zip_that_is_gone_and_documents_that_are_deleted() {
     assert_eq!(t.doc(2).await["title"], "Renamed");
     assert_eq!(t.doc(3).await["title"], "From the web");
     assert_eq!(t.s.db.count(STORED).await, 0);
-    assert!(t.files("files").is_empty());
+    assert!(t.files("files").is_empty() && t.files("blobs").is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -346,7 +349,8 @@ async fn failed_import(t: &Setup) -> i64 {
     let (status, v) = t.import(form(rows, Some(zip(&entries)), false)).await;
     assert_eq!((status, &v["with_content"]), (200, &json!(4)), "{v}");
     t.work_until_none(PROCESSING).await;
-    assert_eq!(t.files("files").len(), 4);
+    // All four have the same content.
+    assert_eq!((t.files("blobs").len(), t.s.db.count(WITH_FILE).await), (1, 4));
     t.s.db.run("UPDATE documents SET status = 'failed', error = 'x' WHERE url NOT LIKE '%/5'").await;
     t.s.db.run("UPDATE documents SET deleted_at = now() WHERE url LIKE '%/6'").await;
     t.s.db.run("UPDATE documents SET title = url WHERE url LIKE '%/2'").await;
@@ -392,27 +396,30 @@ async fn retry_failed_reads_the_file_of_a_pdf_again() {
         assert_eq!((&doc["status"], &doc["category"], &doc["error"]), (&json!("ready"), &json!("pdf"), &json!(null)), "{n}");
     }
     assert_eq!(t.hits.load(Ordering::SeqCst), hits + 2, "only the links are fetched");
-    assert_eq!(t.files("files").len(), 4);
+    assert_eq!(t.s.db.count(WITH_FILE).await, 4);
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn delete_failed_takes_the_files_of_pdfs_along() {
+async fn delete_failed_leaves_the_files_of_other_pdfs() {
     let t = setup().await;
     let import = failed_import(&t).await;
     let path = format!("/api/imports/{import}/failed");
+    // One of them has a file from an older version.
+    let old = t.s.state.data_dir.join("files/old.pdf");
+    std::fs::write(&old, PDF).unwrap();
+    t.s.db.run("UPDATE documents SET file_hash = NULL, file_path = 'files/old.pdf' WHERE url LIKE '%/2'").await;
 
     let other = t.s.session(&t.s.db.user("b").await).await;
     assert_eq!(t.s.send(Some(&other), "DELETE", &path, Send::Nothing).await.0, 404);
-    assert_eq!((t.s.db.count("SELECT count(*) FROM documents").await, t.files("files").len()), (6, 4));
+    assert_eq!((t.s.db.count("SELECT count(*) FROM documents").await, t.files("files").len()), (6, 1));
 
     assert_eq!(failed_count(&t).await, 4);
     assert_eq!(t.s.json(Some(&t.token), "DELETE", &path, json!(null)).await, (200, json!({ "deleted": 4 })));
     assert_eq!(failed_count(&t).await, 0);
-    // The one that is ready and the one in the Trash keep their files.
-    let left: Vec<(String, Option<String>)> = sqlx::query_as("SELECT right(url, 2), file_path FROM documents ORDER BY url").fetch_all(&t.s.db.pool).await.unwrap();
+    // The one that is ready and the one in the Trash keep their file.
+    let left: Vec<(String, String)> = sqlx::query_as("SELECT right(url, 2), file_hash FROM documents ORDER BY url").fetch_all(&t.s.db.pool).await.unwrap();
     assert_eq!(left.iter().map(|(u, _)| u.as_str()).collect::<Vec<_>>(), ["/5", "/6"]);
-    assert_eq!(t.files("files").len(), 2);
-    for (_, file) in left {
-        assert!(t.s.state.data_dir.join(file.unwrap()).exists());
-    }
+    t.s.db.run("UPDATE blobs SET created_at = now() - interval '61 minutes'").await;
+    assert_eq!(blobs::sweep(&t.s.state).await.unwrap(), 0);
+    assert!(!old.exists() && blobs::path(&t.s.state.data_dir, &left[0].1).exists());
 }

@@ -78,6 +78,9 @@ impl Routes<'_> {
     }
 }
 
+/// The largest request with a PDF.
+const MAX_UPLOAD: usize = 500 * 1024 * 1024;
+
 /// The API, and the list of its routes. Add a route here only, with `add`.
 pub fn routes(state: &AppState) -> (Router<AppState>, Vec<Route>) {
     use Access::{Admin, Public, User};
@@ -86,7 +89,6 @@ pub fn routes(state: &AppState) -> (Router<AppState>, Vec<Route>) {
     const PUT: Method = Method::PUT;
     const PATCH: Method = Method::PATCH;
     const DELETE: Method = Method::DELETE;
-    const MAX_UPLOAD: usize = 500 * 1024 * 1024;
     // The two files and the small fields. `import_file` has the limit of each file, and says it in plain words.
     const MAX_IMPORT: usize = import::MAX_CONTENT as usize + import::MAX_FILE + 1024 * 1024;
     let all = Routes { state, router: Router::new(), list: vec![] }
@@ -462,58 +464,64 @@ async fn save_document(State(state): State<AppState>, user: User, Json(body): Js
     Ok(Json(doc))
 }
 
-/// The folder for the uploaded files of a user, in the data folder. Files from before there were users are in `files`.
+/// The folder where older versions put the uploaded files of a user, in the data folder. The oldest files are in `files`
+/// itself. New files go to the store, and the server moves these there. See blobs.rs.
 pub fn user_folder(user: &UserId) -> String {
     format!("files/{}", user.as_str())
 }
 
 async fn upload_document(State(state): State<AppState>, user: User, mut multipart: Multipart) -> ApiResult<Json<Doc>> {
-    while let Some(field) = multipart.next_field().await.map_err(|e| AppError::bad_request(e.to_string()))? {
+    while let Some(mut field) = multipart.next_field().await.map_err(|e| AppError::bad_request(e.to_string()))? {
         if field.name() != Some("file") {
             continue;
         }
         let filename = field.file_name().unwrap_or("document.pdf").to_string();
-        let bytes = field.bytes().await.map_err(|e| AppError::bad_request(e.to_string()))?;
-        if !bytes.starts_with(b"%PDF") {
+        let broken = |e: axum::extract::multipart::MultipartError| AppError::bad_request(e.to_string());
+        // The first bytes say if this is a PDF. A piece can be shorter than that.
+        let mut head = vec![];
+        while head.len() < 4 {
+            let Some(chunk) = field.chunk().await.map_err(broken)? else { break };
+            head.extend_from_slice(&chunk);
+        }
+        if !head.starts_with(b"%PDF") {
+            // A client that is still sending would not see the answer.
+            while field.chunk().await.map_err(broken)?.is_some() {}
             return Err(AppError::bad_request("only PDF files are supported at this time"));
         }
         let id = uuid::Uuid::new_v4().to_string();
-        let folder = user_folder(&user.id);
-        let rel = format!("{folder}/{id}.pdf");
-        tokio::fs::create_dir_all(state.data_dir.join(&folder)).await.map_err(|e| anyhow::anyhow!(e))?;
-        tokio::fs::write(state.data_dir.join(&rel), &bytes).await.map_err(|e| anyhow::anyhow!(e))?;
+        let not_stored = |e: blobs::WriteError| match e {
+            blobs::WriteError::TooLarge => AppError::bad_request(format!("This file is too large. Margin accepts PDFs up to {} MB.", MAX_UPLOAD / (1024 * 1024))),
+            blobs::WriteError::Disk(e) => anyhow::anyhow!("The server could not store the file ({e}).").into(),
+        };
+        // The file goes to the disk as it arrives. If the client stops, it goes away with `file`.
+        let mut file = blobs::Incoming::create(&state.data_dir, MAX_UPLOAD as u64).map_err(|e| not_stored(e.into()))?;
+        file = file.write_async(head).await.map_err(not_stored)?;
+        while let Some(chunk) = field.chunk().await.map_err(broken)? {
+            file = file.write_async(chunk).await.map_err(not_stored)?;
+        }
+        let file = file.store(&state, blobs::PDF).await?;
         let title = filename.trim_end_matches(".pdf").trim_end_matches(".PDF").replace(['_', '-'], " ");
         let title = db::clean(title);
-        // The text is read by a background job. The PDF can be read in the app before that.
-        let stored = async {
-            let mut tx = state.db.begin().await?;
-            let now = db::now();
-            sqlx::query(
-                "INSERT INTO documents (id, title, category, location, seen, file_path, status, saved_at, updated_at, user_id, file_size)
-                 VALUES ($1, $2, 'pdf', 'inbox', TRUE, $3, 'processing', $4, $4, $5, $6)",
-            )
-            .bind(&id)
-            .bind(&title)
-            .bind(&rel)
-            .bind(now)
-            .bind(&user.id)
-            .bind(bytes.len() as i64)
-            .execute(&mut *tx)
-            .await?;
-            db::index_doc(&mut tx, &id, &title, None, "").await?;
-            jobs::enqueue(&mut tx, &user.id, jobs::EXTRACT_PDF, &id, Some(&jobs::pdf_payload(&title)), now).await?;
-            let doc = load_doc(&mut tx, &user.id, &id, false).await?;
-            tx.commit().await?;
-            Ok::<Doc, sqlx::Error>(doc)
-        };
-        let doc = match stored.await {
-            Ok(doc) => doc,
-            Err(e) => {
-                // No document points to the file.
-                let _ = tokio::fs::remove_file(state.data_dir.join(&rel)).await;
-                return Err(AppError::from(e));
-            }
-        };
+        // The text is read by a background job. The PDF can be read in the app before that. If this fails, no document
+        // points to the file, and the sweep takes it.
+        let mut tx = state.db.begin().await?;
+        let now = db::now();
+        sqlx::query(
+            "INSERT INTO documents (id, title, category, location, seen, file_hash, status, saved_at, updated_at, user_id, file_size)
+             VALUES ($1, $2, 'pdf', 'inbox', TRUE, $3, 'processing', $4, $4, $5, $6)",
+        )
+        .bind(&id)
+        .bind(&title)
+        .bind(&file.hash)
+        .bind(now)
+        .bind(&user.id)
+        .bind(file.size as i64)
+        .execute(&mut *tx)
+        .await?;
+        db::index_doc(&mut tx, &id, &title, None, "").await?;
+        jobs::enqueue(&mut tx, &user.id, jobs::EXTRACT_PDF, &id, Some(&jobs::pdf_payload(&title)), now).await?;
+        let doc = load_doc(&mut tx, &user.id, &id, false).await?;
+        tx.commit().await?;
         state.jobs.notify_one();
         return Ok(Json(doc));
     }
@@ -521,10 +529,16 @@ async fn upload_document(State(state): State<AppState>, user: User, mut multipar
 }
 
 async fn document_file(State(state): State<AppState>, user: User, Path(id): Path<String>) -> ApiResult<Response> {
-    let rel: Option<String> =
-        sqlx::query_scalar("SELECT file_path FROM documents WHERE id = $1 AND user_id = $2").bind(&id).bind(&user.id).fetch_one(&state.db).await?;
-    let rel = rel.ok_or_else(AppError::not_found)?;
-    let bytes = tokio::fs::read(state.data_dir.join(rel)).await.map_err(|_| AppError::not_found())?;
+    let mut read = None;
+    // Twice, because an old file can move to the store in between.
+    for _ in 0..2 {
+        let path = blobs::document_file(&state, &user.id, &id).await?.ok_or_else(AppError::not_found)?;
+        read = tokio::fs::read(path).await.ok();
+        if read.is_some() {
+            break;
+        }
+    }
+    let bytes = read.ok_or_else(AppError::not_found)?;
     Ok(Response::builder()
         .header(header::CONTENT_TYPE, "application/pdf")
         .body(Body::from(bytes))
@@ -676,7 +690,8 @@ struct DeleteParams {
     permanent: Option<bool>,
 }
 
-/// Deletes the uploaded files of documents that are gone from the database.
+/// Deletes files of rows that are gone from the database: old uploads that are not in the store yet, and the ZIP files of
+/// imports. A file in the store can belong to other documents too, and only the sweep deletes it.
 pub async fn remove_files(state: &AppState, files: impl IntoIterator<Item = Option<String>>) {
     for rel in files.into_iter().flatten() {
         if let Err(e) = tokio::fs::remove_file(state.data_dir.join(&rel)).await {
@@ -1595,7 +1610,7 @@ async fn retry_import_failed(State(state): State<AppState>, user: User, Path(id)
     let docs: Vec<(String, String, Option<String>, bool)> = sqlx::query_as(
         "UPDATE documents SET status = 'processing', error = NULL, updated_at = $1
          WHERE import_id = $2 AND user_id = $3 AND status = 'failed' AND deleted_at IS NULL
-         RETURNING id, title, url, file_path IS NOT NULL",
+         RETURNING id, title, url, file_hash IS NOT NULL OR file_path IS NOT NULL",
     )
     .bind(db::now())
     .bind(id)

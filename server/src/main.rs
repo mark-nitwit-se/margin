@@ -21,6 +21,8 @@ mod images_tests;
 #[cfg(test)]
 mod isolation_tests;
 #[cfg(test)]
+mod pdf_files_tests;
+#[cfg(test)]
 mod testdb;
 
 use sqlx::PgPool;
@@ -224,6 +226,10 @@ async fn serve() -> anyhow::Result<()> {
     // Before the worker and the first request: a file that no import knows is a leftover now, not an upload in progress.
     content::clean_up(&state).await;
     blobs::clean_up(&state).await;
+
+    // After the clean-up, which deletes temporary files.
+    let old = state.clone();
+    tokio::spawn(async move { blobs::move_old_files_and_log(&old).await });
 
     // One worker runs the background jobs, one at a time.
     let (stop, stopped) = tokio::sync::watch::channel(false);
