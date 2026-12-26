@@ -101,7 +101,7 @@ No agent can see the app window, so a person must check these.
 - [ ] PDF text selection and highlights in the macOS WebKit engine. All tests so far were in Chromium.
 - [ ] The handles and the frame of an image in the macOS WebKit engine, in Safari and in Firefox: the words change colour while a handle moves (the CSS Custom Highlight API), `Alt` with the mouse goes by characters, and Escape gives the old range back. On paper the frame of an image shows, and not in "Print without annotations".
 - [ ] The text view of a PDF (`X`), also in Safari and Firefox: a highlight over the line "Page 12" does not have the label in its text, and the three layouts, the print and the switch at the same place work. On a phone: the hint, and a selection with a finger over such a line.
-- [ ] The text view of real PDFs: a paper with two columns, a report with tables, a book and a slide deck. All tests so far were with generated ones.
+- [ ] The text view of real PDFs in the reader: a paper with two columns, a report with tables, a book and a slide deck. An agent compared the letters of 51 real ones (`reflow_measure.rs`) and read samples of the HTML, not in the browser.
 - [ ] The stored images of an article show in the app, also when the original site is gone (they are fetched through the HTTP plugin).
 - [ ] PDF upload and import file choice through the app (multipart upload through the HTTP plugin).
 - [ ] A large import upload: the CSV and the ZIP file (hundreds of MB) of Readwise Reader. The HTTP plugin may hold all of it in memory.
@@ -193,18 +193,19 @@ The phone layout was only seen in a browser pane of 375 and 320 px that emulates
 - [ ] The files that the server does not have (404) are asked for once more after each start of the app.
 - [ ] When the server sends a whole library again (after a restored backup), the texts of opened documents outside of the lists go, as before, and now their files too.
 - [ ] A backup that runs while the server moves old PDFs to `blobs` (once, after the update) can have a document without its file. Make it after the log says that the move is done.
-- [ ] No memory limit on the PDF extraction child process. Only the time limit applies.
+- [ ] No memory limit on the PDF extraction child process. Only the time limit applies. `flatten.rs` has a budget of its own, but a page that is over it goes to `pdf-extract` as it is, which has none.
 - [ ] Feed polling and the Subscribe button do not use the job queue.
 - [ ] "Retry failed" on an import runs at low priority, so it can wait a long time behind a backlog.
 - [ ] Import format details not confirmed against real exports: the newer Instapaper `Tags` column, the Raindrop menu path in the help text.
 - [ ] Documents from the content ZIP of an import have no author and no publication date. The export does not have them.
-- [ ] A PDF that got no search text from an older version of the reader stays without it. A document that is ready cannot be read again; only a new upload or import helps.
-- [ ] A PDF whose text view failed (`pdf_text` is `failed`) is tried again only by a new `REFLOW_VERSION`, except when its file was missing. A button for it.
+- [ ] A PDF whose text view failed (`pdf_text` is `failed`), or that has no search text, is tried again only by a new `REFLOW_VERSION`, except when its file was missing. A button for it.
+- [ ] A PDF with a highlight in its text view keeps the text of the version that made it, with its wrong letters too, and nothing tells the user. Only its search text gets better. The reader could say that a better text is there, and what happens to the highlights.
+- [ ] A PDF whose new text has less than 80 % of the letters of the old one keeps the old one (`store_reflow`), also if the old one had each letter twice. Nothing in the log or the UI tells.
+- [ ] The text view of a designed PDF (`reflow.rs`): a table whose cells have several lines is read line by line, or one column after the other. The labels of a chart are short paragraphs between the text. A formula falls apart into its lines. A line below the columns that is as short as one of them goes into the first column. The rules for columns need lines that start with a lower-case letter (`runs`), so they do nothing for scripts without case, such as Arabic, Hebrew or Chinese.
+- [ ] `pdf-extract` reads the character map of each font again on every page. A report of 704 pages takes 31 seconds in a release build on a fast Mac, almost all because of it (the limit is 60). Leaving out the characters that the document does not use would make the maps small.
 - [ ] The PDF reader (`pdf-extract`) gives no text for some fonts, seen with Chinese in a PDF of XeLaTeX. That text is missing in the search. The text view says "Page 2 has no text.", also for a page that is really blank.
 - [ ] Running headers of a PDF that change often (a section of two pages), or that stand on few pages, can stay in the text view. A page number with no pattern too. The heading of a table that repeats on most pages goes.
 - [ ] Listening to the text view of a PDF also speaks the numbers of its footnotes. The PDF does not say which small number is a footnote.
-- [ ] The PDF reader drops some images, it seems those whose data starts with a line break. The page then counts as failed, and text after the image can be missing. Seen in a generated PDF only.
-- [ ] The last word of a PDF page and the first word of the next become one word when both are on the same height of the page, for example with one line on each page.
 - [ ] No request log. Add a trace layer for debugging.
 - [ ] Two servers on one database are not supported. The turns of the users (`db::Turns`) are in the memory of one server. With a second one, a change waits in the database with a connection, for up to 5 seconds, and then says "Try again in a moment". A second one could take jobs safely, but at its start it also queues the running jobs of the first again (`jobs::reset_running`).
 - [ ] In documents of more than 16,000 words, a search for joined words such as `read-later` finds the words anywhere in the text.

@@ -2634,6 +2634,7 @@ dependencies = [
  "csv",
  "dom_smoothie",
  "feed-rs",
+ "flate2",
  "futures-util",
  "getrandom 0.4.4",
  "margin-notebook",

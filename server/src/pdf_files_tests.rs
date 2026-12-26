@@ -565,6 +565,6 @@ async fn somebody_waits_for_the_text_of_a_pdf() {
     assert_eq!(state().await.len(), 1);
     // This version tried, and could not.
     t.s.db.run("DELETE FROM jobs").await;
-    t.s.db.run("UPDATE documents SET pdf_text_version = 1").await;
+    sqlx::query("UPDATE documents SET pdf_text_version = $1").bind(crate::reflow::REFLOW_VERSION).execute(&t.s.db.pool).await.unwrap();
     assert_eq!(t.s.json(Some(&t.a), "POST", &ask, json!(null)).await, (200, json!({ "pdf_text": "failed", "job": "nothing" })));
 }

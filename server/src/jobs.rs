@@ -1215,22 +1215,27 @@ async fn extract_pdf(state: &AppState, config: &Config, job: &Job) -> Outcome {
     }
 }
 
-/// Makes the text view of a PDF that is ready. Also in the Trash, so that it is there after a restore.
+/// Makes the text view of a PDF that is ready, and its search text again. Also in the Trash, so that it is there after a restore.
 async fn reflow_pdf(state: &AppState, config: &Config, job: &Job) -> Outcome {
-    let (view, note) = match read_pdf(state, config, job).await {
+    let (view, search, note) = match read_pdf(state, config, job).await {
         Ok(p) => {
             let note = p.note();
-            (p.view, note)
+            // A text with holes is not better than the one that is there.
+            let search = (p.failed_pages == 0).then(|| cap_text(db::clean(p.text), MAX_PDF_TEXT));
+            (p.view, search, note)
         }
         Err(NoOutput::End(outcome)) => return outcome,
-        Err(NoOutput::Unreadable(note)) => (PdfView::default(), Some(note)),
+        Err(NoOutput::Unreadable(note)) => (PdfView::default(), None, Some(note)),
     };
     let store = async {
         let mut tx = change_with_result(state, job).await?;
         if lock_title(&mut tx, job.doc()).await?.is_none() {
             return Ok(());
         }
-        store_reflow(&mut tx, &job.user_id, job.doc(), view.html.as_deref(), &view.state).await?;
+        let stored = store_reflow(&mut tx, &job.user_id, job.doc(), view.html.as_deref(), &view.state).await?;
+        if let Some(text) = search.filter(|_| stored != Stored::TooShort) {
+            store_search_text(&mut tx, &job.user_id, job.doc(), &text).await?;
+        }
         complete(&mut tx, job.id, note.as_deref(), Utc::now()).await?;
         tx.commit().await
     };
@@ -1240,19 +1245,88 @@ async fn reflow_pdf(state: &AppState, config: &Config, job: &Job) -> Outcome {
     }
 }
 
+/// What `store_reflow` did.
+#[derive(Debug, PartialEq)]
+enum Stored {
+    /// The document has the new text, or what there is instead of one.
+    New,
+    /// The old text stays: there is no new one, a highlight holds it, or this version made it.
+    Old,
+    /// The old text stays, because the new one has clearly less.
+    TooShort,
+}
+
+/// How many letters and digits a text or its HTML has.
+fn letters(html: &str) -> usize {
+    let mut tag = false;
+    let text = html.chars().filter(|c| {
+        tag = *c == '<' || (tag && *c != '>');
+        !tag
+    });
+    text.filter(|c| c.is_alphanumeric()).count()
+}
+
+/// The new text of a PDF has less than 80 % of the letters of the old one. Then the reader lost something, whatever it says.
+fn much_shorter(new: &str, old: &str) -> bool {
+    letters(new) * 5 < letters(old) * 4
+}
+
 /// Stores the text view of a PDF, if it has none, or if its text is of an older version of reflow.rs and no highlight is in it. The
 /// offsets of such a highlight are into the text, so then it stays as it is. The places of the user stay too: they are places in the
 /// pages. The document must be locked, as `create_highlight` does it, so that no highlight comes in between.
-/// A failure never takes a text away, but it counts as the attempt of this version.
-async fn store_reflow(conn: &mut PgConnection, user: &UserId, id: &str, html: Option<&str>, state: &str) -> sqlx::Result<()> {
+/// A failure or a much shorter text never takes a text away, but it counts as the attempt of this version.
+async fn store_reflow(conn: &mut PgConnection, user: &UserId, id: &str, html: Option<&str>, state: &str) -> sqlx::Result<Stored> {
     let state = if matches!(state, "done" | "truncated" | "none") { state } else { "failed" };
-    let has_text = "pdf_text IN ('done', 'truncated')";
-    let keep = format!("{has_text} AND $2 NOT IN ('done', 'truncated')");
+    let has_text = |state: &str| matches!(state, "done" | "truncated");
+    let html = html.unwrap_or("");
+    // Also for a document whose text stays: its search text was tried.
+    sqlx::query("UPDATE documents SET pdf_search_version = $1 WHERE id = $2 AND user_id = $3 AND category = 'pdf'").bind(reflow::REFLOW_VERSION).bind(id).bind(user).execute(&mut *conn).await?;
+    let sql = format!("SELECT pdf_text, content_html FROM documents WHERE id = $2 AND user_id = $3 AND category = 'pdf' AND (pdf_text IS NULL OR pdf_text = 'failed' OR {OLD_TEXT})");
+    let old: Option<(Option<String>, String)> = sqlx::query_as(AssertSqlSafe(sql)).bind(reflow::REFLOW_VERSION).bind(id).bind(user).fetch_optional(&mut *conn).await?;
+    let Some((old_state, old)) = old else { return Ok(Stored::Old) };
+    let stored = match old_state.as_deref().is_some_and(has_text) {
+        true if !has_text(state) => Stored::Old,
+        true if much_shorter(html, &old) => Stored::TooShort,
+        _ => Stored::New,
+    };
+    if stored == Stored::New {
+        sqlx::query("UPDATE documents SET content_html = $1, pdf_text = $2, pdf_text_version = $3 WHERE id = $4 AND user_id = $5")
+            .bind(html)
+            .bind(state)
+            .bind(reflow::REFLOW_VERSION)
+            .bind(id)
+            .bind(user)
+            .execute(conn)
+            .await?;
+    } else {
+        sqlx::query("UPDATE documents SET pdf_text_version = $1 WHERE id = $2 AND user_id = $3").bind(reflow::REFLOW_VERSION).bind(id).bind(user).execute(conn).await?;
+    }
+    Ok(stored)
+}
+
+/// Replaces the search text of a PDF that is ready, and what is made from it: the number of words, and the excerpt if it is the start
+/// of the old search text. The title stays. A text with clearly less than the old one changes nothing. The document must be locked.
+async fn store_search_text(conn: &mut PgConnection, user: &UserId, id: &str, text: &str) -> sqlx::Result<()> {
+    let old: Option<String> = sqlx::query_scalar("SELECT s.body FROM document_search s JOIN documents d ON d.id = s.doc_id WHERE d.id = $1 AND d.user_id = $2").bind(id).bind(user).fetch_optional(&mut *conn).await?.flatten();
+    let old = old.unwrap_or_default();
+    if text.trim().is_empty() || text == old || much_shorter(text, &old) {
+        return Ok(());
+    }
     let sql = format!(
-        "UPDATE documents SET content_html = CASE WHEN {keep} THEN content_html ELSE $1 END, pdf_text = CASE WHEN {keep} THEN pdf_text ELSE $2 END, pdf_text_version = $5
-         WHERE id = $3 AND user_id = $4 AND category = 'pdf' AND (pdf_text IS NULL OR pdf_text = 'failed' OR {OLD_TEXT})"
+        "UPDATE documents SET {}, word_count = $3 WHERE id = $4 AND user_id = $5 AND category = 'pdf' RETURNING title, author",
+        db::unless_edited("excerpt", "CASE WHEN excerpt = $1 THEN $2 ELSE excerpt END"),
     );
-    sqlx::query(AssertSqlSafe(sql)).bind(html.unwrap_or("")).bind(state).bind(id).bind(user).bind(reflow::REFLOW_VERSION).execute(conn).await?;
+    let found: Option<(String, Option<String>)> = sqlx::query_as(AssertSqlSafe(sql))
+        .bind(pdf::excerpt(&old, 280))
+        .bind(pdf::excerpt(text, 280))
+        .bind(text.split_whitespace().count() as i64)
+        .bind(id)
+        .bind(user)
+        .fetch_optional(&mut *conn)
+        .await?;
+    if let Some((title, author)) = found {
+        db::index_doc(conn, id, &title, author.as_deref(), text).await?;
+    }
     Ok(())
 }
 
@@ -1273,8 +1347,8 @@ pub async fn store_view_for_test(state: &AppState, user: &str, id: &str, html: &
     tx.commit().await.unwrap();
 }
 
-/// The text view of a PDF is of a version before $5, and can be made again.
-const OLD_TEXT: &str = "(coalesce(pdf_text_version, 0) < $5
+/// The text view of a PDF is of a version before $1, and can be made again.
+const OLD_TEXT: &str = "(coalesce(pdf_text_version, 0) < $1
     AND (pdf_text NOT IN ('done', 'truncated') OR NOT EXISTS (SELECT 1 FROM highlights h WHERE h.doc_id = documents.id AND h.page IS NULL)))";
 
 /// What `enqueue_old_pdfs` did.
@@ -1303,14 +1377,16 @@ struct OldPdf {
     waits: bool,
 }
 
-/// The PDFs that have no text view, or one that this version of reflow.rs can make again, for all users.
+/// The PDFs that have no text view, or one that this version of reflow.rs can make again, for all users. Also those whose view must
+/// stay because of a highlight, once for each version: their job makes only the search text again.
 async fn old_pdfs(state: &AppState) -> sqlx::Result<Vec<OldPdf>> {
     let sql = format!(
         "SELECT id, user_id, file_hash, file_path, pdf_text IS NOT NULL AS failed,
-            EXISTS (SELECT 1 FROM jobs j WHERE j.doc_id = documents.id AND j.kind IN ($1, $2) AND j.status IN ($3, $4)) AS waits FROM documents
-         WHERE category = 'pdf' AND status = 'ready' AND (pdf_text IS NULL OR {OLD_TEXT}) ORDER BY last_opened_at DESC NULLS LAST, saved_at DESC, id"
+            EXISTS (SELECT 1 FROM jobs j WHERE j.doc_id = documents.id AND j.kind IN ($2, $3) AND j.status IN ('queued', 'running')) AS waits FROM documents
+         WHERE category = 'pdf' AND status = 'ready'
+            AND (pdf_text IS NULL OR {OLD_TEXT} OR (coalesce(pdf_text_version, 0) < $1 AND coalesce(pdf_search_version, 0) < $1)) ORDER BY last_opened_at DESC NULLS LAST, saved_at DESC, id"
     );
-    sqlx::query_as(AssertSqlSafe(sql)).bind(REFLOW_PDF).bind(EXTRACT_PDF).bind("queued").bind("running").bind(reflow::REFLOW_VERSION).fetch_all(&state.db).await
+    sqlx::query_as(AssertSqlSafe(sql)).bind(reflow::REFLOW_VERSION).bind(REFLOW_PDF).bind(EXTRACT_PDF).fetch_all(&state.db).await
 }
 
 /// Those of `pdfs` whose file is there. A disk can be slow, so this does not run on the threads that answer requests.
@@ -1750,7 +1826,7 @@ mod tests {
         let row = || async { sqlx::query_as::<_, Row>("SELECT content_html, pdf_text, pdf_text_version, content_rev FROM documents WHERE id = 'a'").fetch_one(&db.pool).await.unwrap() };
         let store = |html: Option<&'static str>, state: &'static str| {
             let db = &db;
-            async move { store_reflow(&mut *db.pool.acquire().await.unwrap(), &db.owner, "a", html, state).await.unwrap() }
+            async move { store_reflow(&mut *db.pool.acquire().await.unwrap(), &db.owner, "a", html, state).await.unwrap(); }
         };
         let older = || db.run("UPDATE documents SET pdf_text_version = 0 WHERE id = 'a'");
         let before = row().await;
@@ -1799,6 +1875,79 @@ mod tests {
         let _ = std::fs::remove_dir_all(&state.data_dir);
     }
 
+    /// A new version that finds clearly less has lost something.
+    #[tokio::test]
+    async fn a_much_shorter_text_does_not_replace_the_old_one() {
+        assert_eq!(letters("<p title=\"no\">a b, 1</p>\n<span data-page=\"3\"></span>é"), 4);
+        let db = db().await;
+        let store = |html: &'static str| {
+            let db = &db;
+            async move {
+                db.run("UPDATE documents SET category = 'pdf', content_html = '<p>0123456789</p>', pdf_text = 'done', pdf_text_version = 1, pdf_search_version = 1 WHERE id = 'a'").await;
+                let stored = store_reflow(&mut *db.pool.acquire().await.unwrap(), &db.owner, "a", Some(html), "done").await.unwrap();
+                let row: (String, i32, i32) = sqlx::query_as("SELECT content_html, pdf_text_version, pdf_search_version FROM documents WHERE id = 'a'").fetch_one(&db.pool).await.unwrap();
+                // It counts as the attempt of this version.
+                assert_eq!((row.1, row.2), (reflow::REFLOW_VERSION, reflow::REFLOW_VERSION));
+                (stored, row.0)
+            }
+        };
+        assert_eq!(store("<p class=\"long\">0123456</p>").await, (Stored::TooShort, "<p>0123456789</p>".into()));
+        assert_eq!(store("<p>01234567</p>").await, (Stored::New, "<p>01234567</p>".into()));
+    }
+
+    /// The new search text of an old PDF, whatever becomes of its view.
+    #[tokio::test]
+    async fn the_search_text_of_an_old_pdf_is_made_again() {
+        let db = db().await;
+        let state = crate::testdb::state(&db);
+        std::fs::create_dir_all(&state.data_dir).unwrap();
+        std::fs::write(state.data_dir.join("x"), "x").unwrap();
+        let old = "a seer of wals and more words";
+        let new = "a seller of walls and more words";
+        let reset = |excerpt: &'static str, edited: &'static str| {
+            let db = &db;
+            async move {
+                sqlx::query("UPDATE documents SET category = 'pdf', status = 'ready', file_path = 'x', title = 'Mine', author = 'Quokka', excerpt = $1, edited_fields = string_to_array($2, ','), word_count = 1, content_html = '<p>x</p>', pdf_text = 'done', pdf_text_version = 1, pdf_search_version = NULL WHERE id = 'a'")
+                    .bind(excerpt).bind(edited).execute(&db.pool).await.unwrap();
+                db::index_doc(&mut *db.pool.acquire().await.unwrap(), "a", "Mine", Some("Quokka"), old).await.unwrap();
+            }
+        };
+        let store = |text: &'static str| {
+            let db = &db;
+            async move { store_search_text(&mut *db.pool.acquire().await.unwrap(), &db.owner, "a", text).await.unwrap() }
+        };
+        let row = || async { sqlx::query_as::<_, (String, Option<String>, i64)>("SELECT title, excerpt, word_count FROM documents WHERE id = 'a'").fetch_one(&db.pool).await.unwrap() };
+        let found = "SELECT count(*) FROM document_search WHERE doc_id = 'a' AND tsv @@ to_tsquery('simple', 'quokka & mine & seller & walls')";
+        // The excerpt goes along if the server made it from the old text and the user did not edit it.
+        for (excerpt, edited, after) in [(old, "", new), (old, "excerpt", old), ("Of an import", "", "Of an import")] {
+            reset(excerpt, edited).await;
+            store(new).await;
+            assert_eq!(row().await, ("Mine".into(), Some(after.into()), 7));
+            assert_eq!(db.count(found).await, 1);
+        }
+        // Nothing new, nothing at all, or much less.
+        let rev = db.count("SELECT rev FROM documents WHERE id = 'a'").await;
+        for text in [new, "", " ", "a seller"] {
+            store(text).await;
+        }
+        assert_eq!((db.count(found).await, db.count("SELECT rev FROM documents WHERE id = 'a'").await), (1, rev));
+        // Not the document of another user.
+        store_search_text(&mut *db.pool.acquire().await.unwrap(), &UserId::from("nobody"), "a", "other words that are long enough").await.unwrap();
+        assert_eq!(db.count(found).await, 1);
+
+        // A highlight holds the view. The search text is made again once for each version, and the view when the highlight is gone.
+        reset(old, "").await;
+        db.run("INSERT INTO highlights (id, doc_id, text, start_offset, end_offset, created_at, updated_at) VALUES ('t', 'a', 'x', 0, 1, now(), now())").await;
+        assert_eq!(enqueue_old_pdfs(&state, t0()).await.unwrap().queued, 1);
+        db.run("DELETE FROM jobs").await;
+        assert_eq!(store_reflow(&mut *db.pool.acquire().await.unwrap(), &db.owner, "a", Some("<p>new</p>"), "done").await.unwrap(), Stored::Old);
+        assert_eq!(enqueue_old_pdfs(&state, t0()).await.unwrap().queued, 0);
+        assert_eq!(db.count("SELECT count(*) FROM documents WHERE id = 'a' AND content_html = '<p>x</p>' AND pdf_text_version = 1").await, 1);
+        db.run("DELETE FROM highlights").await;
+        assert_eq!(enqueue_old_pdfs(&state, t0()).await.unwrap().queued, 1);
+        let _ = std::fs::remove_dir_all(&state.data_dir);
+    }
+
     #[tokio::test]
     async fn old_pdfs_get_their_text_view_after_everything_else() {
         let db = db().await;
@@ -1808,17 +1957,18 @@ mod tests {
         db.run("INSERT INTO documents (user_id, id, title, category, file_path, status, pdf_text, pdf_text_version, deleted_at, saved_at, updated_at)
                 SELECT (SELECT user_id FROM documents WHERE id = 'a'), id, id, category, path, status, pdf_text, version, deleted, now(), now() FROM (VALUES
                     ('old', 'pdf', 'x', 'ready', NULL, NULL::int, NULL::timestamptz), ('trash', 'pdf', 'x', 'ready', NULL, NULL, now()),
-                    ('scan', 'pdf', 'x', 'ready', 'none', 1, NULL), ('has', 'pdf', 'x', 'ready', 'done', 1, NULL), ('bad', 'pdf', 'x', 'ready', 'failed', 1, NULL),
-                    ('has0', 'pdf', 'x', 'ready', 'done', 0, NULL), ('bad0', 'pdf', 'x', 'ready', 'failed', 0, NULL), ('marked0', 'pdf', 'x', 'ready', 'done', 0, NULL),
+                    ('scan', 'pdf', 'x', 'ready', 'none', 2, NULL), ('has', 'pdf', 'x', 'ready', 'done', 2, NULL), ('bad', 'pdf', 'x', 'ready', 'failed', 2, NULL),
+                    ('has0', 'pdf', 'x', 'ready', 'done', 1, NULL), ('bad0', 'pdf', 'x', 'ready', 'failed', 1, NULL), ('marked0', 'pdf', 'x', 'ready', 'done', 1, NULL),
                     ('new', 'pdf', 'x', 'processing', NULL, NULL, NULL), ('nofile', 'pdf', NULL, 'ready', NULL, NULL, NULL), ('lost', 'pdf', 'y', 'ready', NULL, NULL, NULL),
                     ('text', 'article', NULL, 'ready', NULL, NULL, NULL)) AS n (id, category, path, status, pdf_text, version, deleted)").await;
         db.run("INSERT INTO highlights (id, doc_id, text, start_offset, end_offset, created_at, updated_at) VALUES ('t', 'marked0', 'x', 0, 1, now(), now())").await;
-        assert_eq!(reflow::REFLOW_VERSION, 1, "change the versions above");
-        assert_eq!(enqueue_old_pdfs(&state, t0()).await.unwrap(), OldPdfs { queued: 4, no_file: 2, no_folder: false });
+        assert_eq!(reflow::REFLOW_VERSION, 2, "change the versions above");
+        // The view of `marked0` stays, but its search text is made again.
+        assert_eq!(enqueue_old_pdfs(&state, t0()).await.unwrap(), OldPdfs { queued: 5, no_file: 2, no_folder: false });
         assert_eq!(db.count("SELECT count(*) FROM documents WHERE id IN ('nofile', 'lost') AND pdf_text = 'failed' AND pdf_text_version IS NULL AND status = 'ready'").await, 2);
         // The next start finds the same jobs.
         assert_eq!(enqueue_old_pdfs(&state, t0()).await.unwrap(), OldPdfs { queued: 0, no_file: 2, no_folder: false });
-        assert_eq!(db.count("SELECT count(*) FROM jobs").await, 4);
+        assert_eq!(db.count("SELECT count(*) FROM jobs").await, 5);
         let conn = &mut *db.pool.acquire().await.unwrap();
         enqueue_with(conn, &db.owner, FETCH_IMAGES, Target::Doc("b"), None, PRIORITY_IMAGES_LOW, t0()).await.unwrap();
         // Somebody opened this one.
@@ -1832,7 +1982,7 @@ mod tests {
         assert_eq!((order[0].doc(), order[1].kind.as_str()), ("trash", FETCH_IMAGES));
         let mut rest: Vec<&str> = order[2..].iter().map(|j| j.doc()).collect();
         rest.sort();
-        assert_eq!(rest, ["bad0", "has0", "old"]);
+        assert_eq!(rest, ["bad0", "has0", "marked0", "old"]);
         // After the last attempt the document is still ready.
         let old = order.iter().find(|j| j.doc() == "old").unwrap();
         give_up(conn, old, "no", t0()).await.unwrap();
@@ -1868,7 +2018,7 @@ mod tests {
             assert_eq!(hurry_pdf_text(&state, &mut *db.pool.acquire().await.unwrap(), &db.owner, "p1", t0()).await.unwrap(), TextJob::Waits);
             assert_eq!(enqueue_old_pdfs(&state, t0()).await.unwrap(), OldPdfs { queued: count - 1, ..Default::default() });
             store_reflow(&mut *db.pool.acquire().await.unwrap(), &db.owner, "p1", Some("<p>y</p>"), "done").await.unwrap();
-            assert_eq!(db.count("SELECT count(*) FROM documents WHERE id = 'p1' AND pdf_text = 'done' AND pdf_text_version = 1").await, 1);
+            assert_eq!(db.count("SELECT count(*) FROM documents WHERE id = 'p1' AND pdf_text = 'done' AND pdf_text_version = 2").await, 1);
             let _ = std::fs::remove_dir_all(&state.data_dir);
         }
     }
@@ -1912,7 +2062,7 @@ mod tests {
         assert_eq!(claim_next(conn, t0(), &[]).await.unwrap().unwrap().doc(), "c");
         assert_eq!(db.count("SELECT count(*) FROM jobs WHERE status = 'failed'").await, 2);
         assert_eq!(db.count("SELECT count(*) FROM documents WHERE id = 'a' AND status = 'ready' AND pdf_text = 'failed'").await, 1);
-        assert_eq!(db.count("SELECT count(*) FROM documents WHERE id = 'b' AND pdf_text = 'done' AND pdf_text_version = 1").await, 1);
+        assert_eq!(db.count("SELECT count(*) FROM documents WHERE id = 'b' AND pdf_text = 'done' AND pdf_text_version = 2").await, 1);
     }
 
     /// Failures that pass and a server that stops as it should are no hard stops.

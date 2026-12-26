@@ -13,6 +13,7 @@ mod events;
 mod exports;
 mod feeds;
 mod filter;
+mod flatten;
 mod full_text;
 mod images;
 mod import;

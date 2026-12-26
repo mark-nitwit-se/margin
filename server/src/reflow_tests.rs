@@ -277,7 +277,7 @@ fn a_very_long_text_is_cut_and_a_scan_has_none() {
 fn characters_become_pieces() {
     let mut r = Recorder::default();
     r.begin_page(600.0, 800.0);
-    let mut put = |x: f64, y: f64, along: (f64, f64), text: &str| r.character((x, y), 800.0, along, 10.0, 0.5, text);
+    let mut put = |x: f64, y: f64, along: (f64, f64), text: &str| r.character((x, y), 800.0, along, 10.0, (0.5, 0.0), text);
     for (i, c) in ["a", "ﬁ", "\0b"].iter().enumerate() {
         put(50.0 + 5.0 * i as f64, 700.0, (10.0, 0.0), c);
     }
@@ -296,8 +296,8 @@ fn characters_become_pieces() {
     let mut r = Recorder::default();
     r.begin_page(600.0, 800.0);
     for (i, c) in ["u", "p"].iter().enumerate() {
-        r.character((100.0, 200.0 + 5.0 * i as f64), 800.0, (0.0, 10.0), 10.0, 0.5, c);
-        r.character((112.0, 200.0 + 5.0 * i as f64), 800.0, (0.0, 10.0), 10.0, 0.5, c);
+        r.character((100.0, 200.0 + 5.0 * i as f64), 800.0, (0.0, 10.0), 10.0, (0.5, 0.0), c);
+        r.character((112.0, 200.0 + 5.0 * i as f64), 800.0, (0.0, 10.0), 10.0, (0.5, 0.0), c);
     }
     let page = r.into_pages().remove(0);
     assert_eq!(page.iter().map(|p| (p.text.as_str(), p.y)).collect::<Vec<_>>(), [("u", 100.0), ("u", 112.0), ("p", 100.0), ("p", 112.0)]);
@@ -341,9 +341,9 @@ fn hostile_pages_take_no_long_time() {
         let mut r = Recorder::default();
         r.begin_page(1e300, f64::NAN);
         for x in [50.0, 1e9, 1e17, f64::MAX, f64::INFINITY, f64::NAN, -1e17] {
-            r.character((x, 700.0), 800.0, (10.0, 0.0), 10.0, 0.5, "x");
-            r.character((50.0, x), 800.0, (10.0, 0.0), 10.0, 0.5, "y");
-            r.character((60.0, 700.0), 800.0, (x, 0.0), x, x, "z");
+            r.character((x, 700.0), 800.0, (10.0, 0.0), 10.0, (0.5, 0.0), "x");
+            r.character((50.0, x), 800.0, (10.0, 0.0), 10.0, (0.5, 0.0), "y");
+            r.character((60.0, 700.0), 800.0, (x, 0.0), x, (x, 0.0), "z");
         }
         reflow(r.into_pages(), &[], false, 10_000);
     });
@@ -372,7 +372,7 @@ fn hostile_pages_take_no_long_time() {
 
 #[test]
 fn a_recorder_keeps_no_more_than_its_limits() {
-    let put = |r: &mut Recorder, n: usize| (0..n).for_each(|i| r.character((50.0 + 20.0 * (i % 20) as f64, 700.0 - 12.0 * (i / 20) as f64), 800.0, (10.0, 0.0), 10.0, 0.5, "ab"));
+    let put = |r: &mut Recorder, n: usize| (0..n).for_each(|i| r.character((50.0 + 20.0 * (i % 20) as f64, 700.0 - 12.0 * (i / 20) as f64), 800.0, (10.0, 0.0), 10.0, (0.5, 0.0), "ab"));
     for limits in [Limits { text: 100, pieces: 1000 }, Limits { text: 1000, pieces: 50 }] {
         let mut r = Recorder::new(limits);
         for _ in 0..2 {
@@ -389,4 +389,143 @@ fn a_recorder_keeps_no_more_than_its_limits() {
     put(&mut r, 100);
     r.finish_page();
     assert_eq!((r.full, r.left()), (false, Limits::default().minus(Limits { text: 200, pieces: 100 })));
+}
+
+/// The text of the pieces of a page with these characters: the place, the size, the width as a part of the size, and the text.
+fn drawn(glyphs: &[(f64, f64, f64, f64, &str)]) -> Vec<Piece> {
+    let mut r = Recorder::default();
+    r.begin_page(600.0, 800.0);
+    for (x, y, size, width, text) in glyphs {
+        r.character((*x, 800.0 - y), 800.0, (*size, 0.0), *size, (*width, 0.0), text);
+    }
+    r.into_pages().remove(0)
+}
+
+fn texts(pieces: &[Piece]) -> Vec<&str> {
+    pieces.iter().map(|p| p.text.as_str()).collect()
+}
+
+#[test]
+fn a_letter_twice_and_a_letter_drawn_twice() {
+    // "seller 100%", in a small size: two narrow letters are less than two points apart.
+    let mut x = 50.0;
+    let mut word = vec![];
+    for (c, w) in [("s", 0.42), ("e", 0.52), ("l", 0.24), ("l", 0.24), ("e", 0.52), ("r", 0.35), (" ", 0.2), ("1", 0.5), ("0", 0.5), ("0", 0.5), ("%", 0.8)] {
+        word.push((x, 100.0, 6.0, w, c));
+        x += 6.0 * w;
+    }
+    assert_eq!(texts(&drawn(&word)), ["seller 100%"]);
+    // Each letter a second time, a little to the right, right after it or after the whole word.
+    let again = |(x, y, size, w, c): (f64, f64, f64, f64, &'static str)| (x + 0.3, y, size, w, c);
+    let each: Vec<_> = word.iter().flat_map(|g| [*g, again(*g)]).collect();
+    assert_eq!(texts(&drawn(&each)), ["seller 100%"]);
+    // The space of the second time is not one of what comes after it.
+    let next = (50.0, 120.0, 6.0, 0.5, "x");
+    let all: Vec<_> = word.iter().copied().chain(word.iter().map(|g| again(*g))).chain([next]).collect();
+    let pieces = drawn(&all);
+    assert_eq!((texts(&pieces), pieces[1].space.0), (vec!["seller 100%", "x"], false));
+    // In the same place, but another size: a number and its raised mark.
+    assert_eq!(drawn(&[(50.0, 100.0, 10.0, 0.5, "1"), (50.0, 100.0, 5.0, 0.5, "1")]).len(), 2);
+    // A font that does not say how wide its letters are can seem to put them in one place.
+    assert_eq!(texts(&drawn(&[(50.0, 100.0, 10.0, 0.0, "l"), (50.0, 100.0, 10.0, 0.0, "l")])), ["ll"]);
+}
+
+#[test]
+fn a_line_that_is_set_wide_has_no_spaces_in_its_words() {
+    let mut r = Recorder::default();
+    r.begin_page(600.0, 800.0);
+    for (i, c) in ["W", "I", "D", "E", " ", "O", "N", "E"].iter().enumerate() {
+        r.character((50.0 + 8.0 * i as f64, 700.0), 800.0, (10.0, 0.0), 10.0, (0.5, 0.3), c);
+    }
+    assert_eq!(texts(&r.into_pages()[0]), ["WIDE ONE"]);
+}
+
+/// A justified text without characters for its spaces: only the places tell where a word ends.
+#[test]
+fn words_that_only_have_a_gap_between_them() {
+    let line = |gaps: [f64; 3], spaced: f64| {
+        let mut r = Recorder::default();
+        r.begin_page(600.0, 800.0);
+        let mut x = 50.0;
+        for (word, gap) in ["one", "two", "red", "sun"].iter().zip(gaps.iter().chain([&0.0])) {
+            for c in word.split("").filter(|c| !c.is_empty()) {
+                r.character((x, 700.0), 800.0, (10.0, 0.0), 10.0, (0.5, spaced), c);
+                x += 10.0 * (0.5 + spaced);
+            }
+            x += 10.0 * gap;
+        }
+        texts(&r.into_pages()[0]).join("|")
+    };
+    for spaced in [0.0, 0.02, 0.1] {
+        assert_eq!(line([0.2, 0.27, 0.35], spaced), "one two red sun", "{spaced}");
+        // A gap like that inside of a word is the program that moves letters, not a space.
+        assert_eq!(line([0.14, 0.12, 0.14], spaced), "one twored sun", "{spaced}");
+    }
+}
+
+#[test]
+fn two_fonts_on_one_line() {
+    // The bold words are drawn after the others, and one is a little larger.
+    let page = vec![piece(50.0, 100.0, 10.0, "The"), piece(115.0, 100.0, 10.0, "eats the green"), piece(70.0, 100.0, 11.0, "wombat"), piece(190.0, 100.2, 10.0, "leaves.")];
+    assert_eq!(plain_html(vec![page]), "<p>The wombat eats the green leaves.</p>");
+}
+
+#[test]
+fn a_large_first_letter() {
+    let page = |lines: &[&str], cap: f64| {
+        let mut page: Vec<Piece> = lines.iter().enumerate().map(|(i, t)| piece(if i < 3 { 72.0 } else { 50.0 }, 100.0 + 12.0 * i as f64, 10.0, t)).collect();
+        // It is drawn last, and it stands on the third line.
+        page.push(piece(50.0, 124.0, cap, "T"));
+        page
+    };
+    let four = [&FULL[1..56], &FULL[..55], &FULL[..55], FULL];
+    assert_eq!(plain_html(vec![page(&four, 40.0)]), format!("<p>T{} {} {} {FULL}</p>", &FULL[1..56], &FULL[..55], &FULL[..55]));
+    // A letter that stands before one line is no such letter.
+    let one = html(vec![vec![piece(50.0, 100.0, 40.0, "T"), piece(72.0, 100.0, 10.0, FULL)]]);
+    assert!(one.contains(&format!("T{FULL}")) || one.contains(&format!("T {FULL}")), "{one}");
+}
+
+/// Lines of a column from the top, each as wide as the column.
+fn column(x: f64, y: f64, count: usize, word: &str) -> Vec<Piece> {
+    (0..count).map(|i| piece(x, y + 12.0 * i as f64, 10.0, &if i == 0 { format!("The {word} runs on and on and") } else { format!("so the {word} runs on and on{}", if i + 1 == count { "." } else { "" }) })).collect()
+}
+
+#[test]
+fn three_columns_of_text() {
+    let mut page = vec![piece(50.0, 60.0, 10.0, &"over all of the columns ".repeat(4)[..90])];
+    for (x, word) in [(50.0, "first"), (200.0, "other"), (350.0, "third")] {
+        page.extend(column(x, 100.0, 10, word));
+    }
+    // The last line of what goes over all of them is short.
+    page.push(piece(50.0, 72.0, 10.0, "and ends."));
+    let html = plain_html(vec![page]);
+    assert!(html.contains(" and ends.</p><p>The first"), "{html}");
+    let (first, other, third) = (html.rfind("first").unwrap(), html.find("other").unwrap(), html.find("third").unwrap());
+    assert!(first < other && html.rfind("other").unwrap() < third, "{html}");
+    assert_eq!(html.matches("<p>").count(), 4, "{html}");
+}
+
+#[test]
+fn text_beside_a_table() {
+    let mut page = column(50.0, 100.0, 12, "text");
+    // The rows of the table are not at the height of the lines.
+    for i in 0..7 {
+        page.push(piece(250.0, 104.0 + 19.0 * i as f64, 10.0, "Quokka"));
+        page.push(piece(350.0, 104.0 + 19.0 * i as f64, 10.0, "1.11"));
+        page.push(piece(420.0, 104.0 + 19.0 * i as f64, 10.0, "22%"));
+    }
+    let html = plain_html(vec![page]);
+    assert!(html.starts_with("<p>The text runs") && html.rfind("the text").unwrap() < html.find("Quokka").unwrap(), "{html}");
+    assert_eq!(html.matches("<p>Quokka\u{2003}1.11\u{2003}22%</p>").count(), 7, "{html}");
+}
+
+#[test]
+fn a_table_with_sentences_in_a_column_is_read_by_rows() {
+    let mut page = vec![];
+    for i in 0..8 {
+        let y = 100.0 + 24.0 * i as f64;
+        page.extend([piece(50.0, y, 10.0, "1111"), piece(90.0, y, 10.0, "Some Odd Animal"), piece(190.0, y, 10.0, "Leaves"), piece(250.0, y, 10.0, "Whatever it finds in the"), piece(250.0, y + 12.0, 10.0, "garden behind the old house")]);
+    }
+    let html = plain_html(vec![page]);
+    assert_eq!(html.matches("1111\u{2003}Some Odd Animal\u{2003}Leaves\u{2003}Whatever").count(), 8, "{html}");
 }

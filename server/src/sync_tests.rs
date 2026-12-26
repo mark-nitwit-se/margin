@@ -696,8 +696,9 @@ async fn every_column_is_decided() {
         [
             // Where the file of a PDF is. The client asks the server for the file by the id of the document.
             "documents.file_path",
-            // Only the server uses these three.
+            // Only the server uses these four.
             "documents.import_id",
+            "documents.pdf_search_version",
             "documents.pdf_text_version",
             "documents.url_key",
             // Every feed is polled every 15 minutes.

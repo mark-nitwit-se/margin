@@ -19,7 +19,7 @@ use std::fmt::Write;
 
 /// Raise this when the output for PDFs that exist changes. The next start of the server then makes the texts of the older versions
 /// again, except those with a highlight in them (`enqueue_old_pdfs` in jobs.rs).
-pub const REFLOW_VERSION: i32 = 1;
+pub const REFLOW_VERSION: i32 = 2;
 
 // ---------------------------------------------------------------- from characters to pieces of a line
 
@@ -39,6 +39,8 @@ struct Glyph {
     width: f64,
     size: f64,
     turn: Turn,
+    /// The font does not say how wide it is.
+    guessed: bool,
     /// Where its text is in `Recorder::text`.
     at: (u32, u32),
 }
@@ -120,8 +122,9 @@ impl Recorder {
         self.pages.push(vec![]);
     }
 
-    /// `along` is how far one character of a full width goes, to the right and up, and `x` and `y` are from the lower left corner.
-    pub fn character(&mut self, (x, y): (f64, f64), top: f64, along: (f64, f64), size: f64, width: f64, text: &str) {
+    /// `along` is how far one character of a full width goes, to the right and up, and `x` and `y` are from the lower left corner. The
+    /// widths are that of the character and that of the space which the line has after each one.
+    pub fn character(&mut self, (x, y): (f64, f64), top: f64, along: (f64, f64), size: f64, (width, spaced): (f64, f64), text: &str) {
         let long = along.0.hypot(along.1);
         if self.full || self.pages.is_empty() || !(0.5..LARGEST).contains(&long) || !(0.5..LARGEST).contains(&size) {
             return;
@@ -129,6 +132,7 @@ impl Recorder {
         // Nobody sees what is far outside of the page, and it would make the page as wide as it likes.
         let near = |at: f64, size: f64| at >= -0.2 * size && at <= 1.2 * size;
         if !near(x, self.page.0) || !near(top - y, self.page.1) {
+            leave_out(text);
             return;
         }
         if self.glyphs.len() >= MOST_GLYPHS || self.text.len() + text.len() > self.left.text {
@@ -146,13 +150,18 @@ impl Recorder {
             (Turn::Down, -y, -x)
         } else {
             // Across the page, such as a watermark.
+            leave_out(text);
             return;
         };
         let start = self.text.len() as u32;
         push_clean(&mut self.text, text);
         // Without a width, the next character would look far away.
-        let width = if width > 0.0 { (width * long).min(LARGEST) } else { 0.5 * long };
-        self.glyphs.push(Glyph { x, y, width, size, turn, at: (start, self.text.len() as u32) });
+        let guessed = width.is_nan() || width <= 0.0;
+        let width = if guessed { 0.5 } else { width };
+        // A line can be set wide. More than this is a way to go to another place.
+        let spaced = if (0.0..=0.5).contains(&spaced) { spaced } else { 0.0 };
+        let width = ((width + spaced) * long).min(LARGEST);
+        self.glyphs.push(Glyph { x, y, width, size, turn, guessed, at: (start, self.text.len() as u32) });
     }
 
     pub fn finish_page(&mut self) {
@@ -197,13 +206,54 @@ fn push_clean(out: &mut String, text: &str) {
     }
 }
 
+/// Text that is not part of what people read on the page. The tests count it.
+fn leave_out(_text: &str) {
+    #[cfg(test)]
+    measure::ASIDE.with_borrow_mut(|aside| aside.push_str(_text));
+}
+
+/// Finds the characters that are drawn a second time in the same place. Some programs do this to make them bold.
+#[derive(Default)]
+struct Twice<'a> {
+    /// The place, the size and the width of each character, by the part of the page where it is.
+    places: HashMap<(i64, i64, &'a str), Vec<[f64; 4]>>,
+}
+
+impl<'a> Twice<'a> {
+    /// The same letter right after this one is no second time: it begins where this one ends.
+    fn drawn(&mut self, g: &Glyph, text: &'a str) -> bool {
+        // Without a width, two letters after each other can seem to be in the same place.
+        if g.guessed {
+            return false;
+        }
+        const PART: f64 = 2.0;
+        let near = (0.25 * g.width).min(0.1 * g.size).min(PART);
+        let part = |n: f64| (n / PART).floor() as i64;
+        let (x, y) = (part(g.x), part(g.y));
+        for x in x - 1..=x + 1 {
+            for y in y - 1..=y + 1 {
+                // Not more than the last ones, so that a page with one letter many times takes no time.
+                let same = |[gx, gy, size, width]: &[f64; 4]| {
+                    (g.x - gx).abs() <= near && (g.y - gy).abs() <= near && (g.size - size).abs() <= 0.05 * g.size && (g.width - width).abs() <= 0.2 * g.width
+                };
+                if self.places.get(&(x, y, text)).is_some_and(|all| all.iter().rev().take(8).any(same)) {
+                    return true;
+                }
+            }
+        }
+        self.places.entry((x, y, text)).or_default().push([g.x, g.y, g.size, g.width]);
+        false
+    }
+}
+
 fn pieces(glyphs: &[Glyph], text: &str) -> Vec<Piece> {
     // What runs another way than most of the page is a note in the margin.
     let count = |t: Turn| glyphs.iter().filter(|g| g.turn == t).count();
     let turn = [Turn::None, Turn::Up, Turn::Down, Turn::Over].into_iter().rev().max_by_key(|t| count(*t)).unwrap_or(Turn::None);
+    glyphs.iter().filter(|g| g.turn != turn).for_each(|g| leave_out(&text[g.at.0 as usize..g.at.1 as usize]));
     let mut out: Vec<Piece> = vec![];
     // Some programs draw a character twice to make it bold.
-    let mut seen = HashSet::new();
+    let mut twice = Twice::default();
     let mut space = false;
     let mut open = false;
     for g in glyphs.iter().filter(|g| g.turn == turn) {
@@ -212,7 +262,9 @@ fn pieces(glyphs: &[Glyph], text: &str) -> Vec<Piece> {
             space |= !s.is_empty();
             continue;
         }
-        if !seen.insert(((g.x * 2.0).round() as i64, (g.y * 2.0).round() as i64, s)) {
+        if twice.drawn(g, s) {
+            // The spaces between them are drawn twice too, and do not belong to what comes next.
+            space = false;
             continue;
         }
         let here = (g.x, g.x + g.width);
@@ -281,8 +333,40 @@ impl Row {
     }
 }
 
+/// Puts a large first letter that goes over some lines at the beginning of the first of them. It stands on the last one, so it would be in
+/// the middle of the sentence. The lines beside it then begin where it begins, as if it was not there.
+fn drop_caps(pieces: &mut Vec<Piece>) {
+    let is_cap = |p: &Piece| p.text.chars().count() == 1 && p.text.chars().all(char::is_uppercase);
+    // No page has many of them, and each one costs a look at the whole page.
+    let caps: Vec<Piece> = pieces.iter().filter(|p| is_cap(p)).take(200).cloned().collect();
+    for cap in caps {
+        let beside = |p: &Piece| {
+            let text = p.size * 1.8 <= cap.size && p.text.chars().count() >= 8;
+            let right = (-0.3..=1.2).contains(&((p.x0 - cap.x1) / p.size));
+            text && right && p.y > cap.y - cap.size && p.y <= cap.y + 0.2 * p.size
+        };
+        let lines: Vec<usize> = (0..pieces.len()).filter(|i| beside(&pieces[*i])).collect();
+        let Some(&first) = lines.iter().min_by(|a, b| pieces[**a].y.total_cmp(&pieces[**b].y)) else { continue };
+        // The top of the letter is about that of the first line, and the last line is at its foot.
+        let tops = (cap.y - 0.7 * cap.size) - (pieces[first].y - 0.7 * pieces[first].size);
+        let foot = lines.iter().any(|i| (pieces[*i].y - cap.y).abs() <= 0.35 * pieces[*i].size);
+        if lines.len() < 2 || !foot || tops.abs() > 0.8 * pieces[first].size {
+            continue;
+        }
+        let space = if cap.space.1 || pieces[first].space.0 { " " } else { "" };
+        pieces[first].text = format!("{}{space}{}", cap.text, pieces[first].text);
+        for i in lines {
+            pieces[i].x0 = cap.x0;
+        }
+        if let Some(i) = pieces.iter().position(|p| *p == cap) {
+            pieces.remove(i);
+        }
+    }
+}
+
 /// All that is on one line of the page, also in columns beside each other. From the top to the bottom.
 fn rows(mut pieces: Vec<Piece>) -> Vec<Row> {
+    drop_caps(&mut pieces);
     // The largest first, so that a raised number finds its word.
     pieces.sort_by(|a, b| b.size.total_cmp(&a.size).then(a.y.total_cmp(&b.y)).then(a.x0.total_cmp(&b.x0)));
     let mut rows: Vec<Row> = vec![];
@@ -543,7 +627,7 @@ fn regions(parts: Vec<Part>, depth: usize, out: &mut Vec<Region>) {
     if parts.is_empty() {
         return;
     }
-    let Some(x) = (if depth < 3 { gutter(&parts) } else { None }) else {
+    let Some(x) = gutter(&parts.iter().collect::<Vec<_>>(), depth) else {
         return out.push(region(parts));
     };
     let mut both: Vec<Part> = vec![];
@@ -552,9 +636,15 @@ fn regions(parts: Vec<Part>, depth: usize, out: &mut Vec<Region>) {
         regions(std::mem::take(left), depth + 1, out);
         regions(std::mem::take(right), depth + 1, out);
     };
+    let on_right: HashSet<usize> = parts.iter().filter(|p| p.x0 >= x).map(|p| p.row).collect();
     // They are in the order of the rows.
     for p in parts {
-        if p.x0 < x && p.x1 > x {
+        let over = |p: &Part| p.x0 < x && p.x1 > x;
+        // The last line of a paragraph over both can be short.
+        let ends = both.last().is_some_and(|last| {
+            over(last) && p.x1 <= x && !on_right.contains(&p.row) && same_size(last.size, p.size) && p.y - last.y <= 1.5 * p.size && !ends_sentence(&last.text)
+        });
+        if over(&p) || ends {
             flush(&mut left, &mut right, out);
             both.push(p);
         } else {
@@ -572,46 +662,94 @@ fn regions(parts: Vec<Part>, depth: usize, out: &mut Vec<Region>) {
 
 /// Each column has at least this many lines.
 const COLUMN: usize = 4;
+/// The places of the page that `strips` looks at.
+const STEPS: usize = 1000;
 
 /// The middle of the space between two columns, or nothing if the page has none. The lines of a column fill it, unlike the cells of a
-/// table.
-fn gutter(parts: &[Part]) -> Option<f64> {
-    if parts.len() < 2 * COLUMN || parts.len() > 3000 {
+/// table. `depth`: how often the parts were divided already.
+fn gutter(parts: &[&Part], depth: usize) -> Option<f64> {
+    if depth > 2 || parts.len() < 2 * COLUMN || parts.len() > 3000 {
         return None;
     }
     let from = parts.iter().map(|p| p.x0).fold(f64::INFINITY, f64::min);
     let to = parts.iter().map(|p| p.x1).fold(f64::NEG_INFINITY, f64::max);
-    let wide = to - from;
-    let mut best: Option<(usize, f64, f64)> = None;
-    let step = (wide * 0.6 / 1000.0).max(1.0);
-    let mut x = from + 0.2 * wide;
-    while x < from + 0.8 * wide {
-        let over = parts.iter().filter(|p| p.x0 < x && p.x1 > x).count();
-        if best.is_none_or(|(least, ..)| over < least) {
-            best = Some((over, x, x));
-        } else if let Some((least, _, end)) = &mut best {
-            // The first range with the fewest lines over it.
-            if *least == over && x - *end < 1.5 * step {
-                *end = x;
-            }
+    strips(parts, from, to).into_iter().find(|x| {
+        let (left, right): (Vec<&Part>, Vec<&Part>) = parts.iter().filter(|p| p.x1 <= *x || p.x0 >= *x).partition(|p| p.x1 <= *x);
+        if !beside(&left, &right) || !beside(&right, &left) {
+            return false;
         }
-        x += step;
+        let (filled, also) = (fills(&left, x - from), fills(&right, to - x));
+        if filled && also && !has_cells(&left) && !has_cells(&right) {
+            return true;
+        }
+        let (text, also_text) = (runs(&left), runs(&right));
+        // A side can be two columns itself. A table has columns too, but no sentences in most of them.
+        if text && also_text && (filled || gutter(&left, depth + 1).is_some()) && (also || gutter(&right, depth + 1).is_some()) {
+            return true;
+        }
+        // Running text beside a table or a chart. In a table with long texts in one column, both have the same rows.
+        (filled && text && !shares_rows(&right, &left)) || (also && also_text && !shares_rows(&left, &right))
+    })
+}
+
+/// The places where the fewest lines go over, the widest first.
+fn strips(parts: &[&Part], from: f64, to: f64) -> Vec<f64> {
+    let step = (to - from) / STEPS as f64;
+    if step.is_nan() || step <= 0.0 {
+        return vec![];
     }
-    let (_, a, b) = best?;
-    let x = (a + b) / 2.0;
-    let side = |left: bool| parts.iter().filter(move |p| if left { p.x1 <= x } else { p.x0 >= x });
-    let fills = |left: bool| {
-        let mut widths: Vec<f64> = side(left).map(|p| p.x1 - p.x0).collect();
-        widths.sort_by(f64::total_cmp);
-        let column = if left { x - from } else { to - x };
-        widths.len() >= COLUMN && widths[widths.len() / 2] >= 0.55 * column
-    };
-    let range = |left: bool| side(left).fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), p| (a.min(p.y), b.max(p.y)));
-    let beside = |left: bool| {
-        let (top, bottom) = range(!left);
-        side(left).filter(|p| p.y >= top - p.size && p.y <= bottom + p.size).count() >= COLUMN
-    };
-    (fills(true) && fills(false) && beside(true) && beside(false)).then_some(x)
+    // How many more lines go over a place than over the one before it.
+    let mut more = vec![0i32; STEPS + 2];
+    for p in parts {
+        let at = |x: f64| ((x - from) / step).clamp(0.0, STEPS as f64);
+        let (first, end) = (at(p.x0).floor() as usize + 1, at(p.x1).ceil() as usize);
+        if first < end {
+            more[first] += 1;
+            more[end] -= 1;
+        }
+    }
+    let mut over = 0;
+    let over: Vec<i32> = more.iter().map(|n| { over += n; over }).collect();
+    let middle = STEPS / 5..STEPS * 4 / 5;
+    let least = over[middle.clone()].iter().min().copied().unwrap_or(0);
+    let mut found: Vec<(usize, usize)> = vec![];
+    for i in middle.filter(|i| over[*i] == least) {
+        match found.last_mut() {
+            Some((_, end)) if *end + 1 == i => *end = i,
+            _ => found.push((i, i)),
+        }
+    }
+    found.sort_by_key(|(a, b)| std::cmp::Reverse(b - a));
+    found.into_iter().take(3).map(|(a, b)| from + (a + b) as f64 / 2.0 * step).collect()
+}
+
+/// Enough of these lines are at the height of the others.
+fn beside(lines: &[&Part], others: &[&Part]) -> bool {
+    let (top, bottom) = others.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), p| (a.min(p.y), b.max(p.y)));
+    lines.iter().filter(|p| p.y >= top - p.size && p.y <= bottom + p.size).count() >= COLUMN
+}
+
+fn fills(lines: &[&Part], column: f64) -> bool {
+    let mut widths: Vec<f64> = lines.iter().map(|p| p.x1 - p.x0).collect();
+    widths.sort_by(f64::total_cmp);
+    widths.len() >= COLUMN && widths[widths.len() / 2] >= 0.55 * column
+}
+
+/// Many of its rows have more than one part, as in a table.
+fn has_cells(lines: &[&Part]) -> bool {
+    let rows: HashSet<usize> = lines.iter().map(|p| p.row).collect();
+    lines.len() * 2 > rows.len() * 3
+}
+
+/// Sentences that go over many lines, and not names or cells, which begin with a capital letter or a number.
+fn runs(lines: &[&Part]) -> bool {
+    lines.len() >= 2 * COLUMN && lines.iter().filter(|p| starts_low(&p.text)).count() * 5 >= lines.len() * 2
+}
+
+/// Most of these are in a row with one of the others.
+fn shares_rows(lines: &[&Part], others: &[&Part]) -> bool {
+    let rows: HashSet<usize> = others.iter().map(|p| p.row).collect();
+    lines.iter().filter(|p| rows.contains(&p.row)).count() * 2 > lines.len()
 }
 
 fn region(parts: Vec<Part>) -> Region {
@@ -1165,16 +1303,25 @@ fn write_html(blocks: &[Block], pages: &Marks, max: usize) -> Reflowed {
     Reflowed { html, truncated }
 }
 
-/// The HTML of a PDF, with at most `max` bytes, or nothing if it has no text. `heights` has the height of each page in points. `cut`:
-/// the PDF has more text than `pages`.
-pub fn reflow(pages: Vec<Vec<Piece>>, heights: &[u32], cut: bool, max: usize) -> Option<Reflowed> {
-    let mut pages: Vec<Vec<Vec<Part>>> = pages.into_iter().map(|p| rows(p).into_iter().enumerate().map(|(i, row)| parts(row, i)).collect()).collect();
-    // The size that most of the characters have.
+/// The rows of each page, in parts.
+fn rows_of(pages: Vec<Vec<Piece>>) -> Vec<Vec<Vec<Part>>> {
+    pages.into_iter().map(|p| rows(p).into_iter().enumerate().map(|(i, row)| parts(row, i)).collect()).collect()
+}
+
+/// The size that most of the characters have.
+fn body_size(pages: &[Vec<Vec<Part>>]) -> Option<f64> {
     let mut sizes: BTreeMap<i64, usize> = BTreeMap::new();
     for part in pages.iter().flatten().flatten() {
         *sizes.entry((part.size * 2.0).round() as i64).or_default() += part.text.chars().count();
     }
-    let body = sizes.iter().max_by_key(|(_, n)| **n).map(|(size, _)| *size as f64 / 2.0)?.max(0.5);
+    sizes.iter().max_by_key(|(_, n)| **n).map(|(size, _)| (*size as f64 / 2.0).max(0.5))
+}
+
+/// The HTML of a PDF, with at most `max` bytes, or nothing if it has no text. `heights` has the height of each page in points. `cut`:
+/// the PDF has more text than `pages`.
+pub fn reflow(pages: Vec<Vec<Piece>>, heights: &[u32], cut: bool, max: usize) -> Option<Reflowed> {
+    let mut pages = rows_of(pages);
+    let body = body_size(&pages)?;
     drop_running(&mut pages, body);
     let pages: Vec<Vec<Region>> = pages
         .into_iter()
@@ -1222,3 +1369,7 @@ pub fn reflow(pages: Vec<Vec<Piece>>, heights: &[u32], cut: bool, max: usize) ->
 #[cfg(test)]
 #[path = "reflow_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "reflow_measure.rs"]
+mod measure;
