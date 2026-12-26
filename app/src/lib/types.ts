@@ -68,6 +68,8 @@ export interface Doc {
   pdf_text?: PdfText | null;
   /** The size of that text in bytes. */
   text_size?: number | null;
+  /** When its public link was made. Null without one, and missing in a row from before there were links. */
+  shared_at?: string | null;
   content_html?: string;
   /** The images of the article that the server has a copy of. Comes together with `content_html`. */
   images?: StoredImage[];
@@ -373,8 +375,8 @@ export type View =
   | { kind: 'review' }
   | { kind: 'trash' }
   | { kind: 'feeds' }
-  /** `section` is a part of the tab to scroll to: 'images' on General, 'tokens' on Account. */
-  | { kind: 'settings'; tab?: SettingsTab; section?: 'export' | 'images' | 'tokens' }
+  /** `section` is a part of the tab to scroll to: 'images' and 'shares' on General, 'tokens' on Account. */
+  | { kind: 'settings'; tab?: SettingsTab; section?: 'export' | 'images' | 'shares' | 'tokens' }
   | { kind: 'import' };
 
 /**

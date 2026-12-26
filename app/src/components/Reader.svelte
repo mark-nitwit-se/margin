@@ -27,7 +27,7 @@
   import { rangeBack, roomFor, textOf, Words, type Side, type Span } from '../lib/words';
   import { closePdfPrint, printBegins, copyText, isTyping, MAC, openExternal, PRINT_KEY, printPage, printPdf, publishedInWords, readingTime, relativeDate, saveFile } from '../lib/util';
   import {
-    Archive, ArrowDown, ArrowDownToLine, FileText, LetterText, ArrowLeft, ArrowUp, ALargeSmall, ChevronLeft, ChevronRight, Clock, Copy, Download, Ellipsis, ExternalLink, Headphones, Highlighter, Inbox, Info, LoaderCircle, Minus, NotebookPen, Pencil, Plus, Printer, RotateCw, Search, Star, Tag, Trash2,
+    Archive, ArrowDown, ArrowDownToLine, FileText, LetterText, ArrowLeft, ArrowUp, ALargeSmall, ChevronLeft, ChevronRight, Clock, Copy, Download, Ellipsis, ExternalLink, Globe, Headphones, Highlighter, Inbox, Info, LoaderCircle, Minus, NotebookPen, Pencil, Plus, Printer, RotateCw, Search, Share2, Star, Tag, Trash2,
     TriangleAlert, Heart, Undo2, X, ZoomIn, ZoomOut,
   } from '@lucide/svelte';
   import FindBar from './FindBar.svelte';
@@ -2470,6 +2470,9 @@
       case 'reading.metadata':
         app.editMetadata(doc);
         break;
+      case 'reading.share':
+        app.openShare(doc);
+        break;
       case 'reading.archive':
         move('archive');
         break;
@@ -2793,6 +2796,7 @@
     {#if isArticle && player.supported}<button onclick={() => fromMenu(listen)}><Headphones size={16} /> {listenLabel}</button>{/if}
     {#if canPrint}<button onclick={() => fromMenu(() => print())}><Printer size={16} /> Print</button>{/if}
     {#if canPrint === 'article' && textMarks.length}<button onclick={() => fromMenu(() => print(true))}><Printer size={16} /> Print without annotations</button>{/if}
+    {#if !doc.deleted_at}<button onclick={() => fromMenu(() => app.openShare(doc))}><Share2 size={16} /> Share highlights…</button>{/if}
     {#if !deleteInBar}<button onclick={() => fromMenu(remove)}><Trash2 size={16} /> Delete</button>{/if}
   </div>
   {#if pdfPages}<div class="stepper"><span>Zoom</span>{@render zoomButtons()}</div>{/if}
@@ -2848,6 +2852,10 @@
     <div class="bar" bind:offsetHeight={barHeight}>
       <button class="icon-btn" title={app.withKey('Back', 'reading.back')} onclick={() => app.closeDoc()}><ArrowLeft size={16} /></button>
       <div class="crumb">{doc?.site_name ?? ''}</div>
+      {#if doc?.shared_at}
+        <!-- Not a button: the bar has no room for one more on a phone, or beside the panel in a small window. -->
+        <span class="shared" role="img" title="Shared" aria-label="Shared"><Globe size={14} /></span>
+      {/if}
       <span class="spacer"></span>
       {#if doc}
         {#if !doc.deleted_at}
@@ -3096,7 +3104,10 @@
             <input class="input" value={doc.author ?? ''} placeholder="Unknown" disabled={!app.canEditMetadata(doc)} onchange={(e) => editField(e.currentTarget, 'author')} />
           </label>
           {#if !doc.deleted_at}
-            <button class="btn edit" title={app.withKey('Edit metadata', 'reading.metadata')} disabled={!app.canEditMetadata(doc)} onclick={() => app.editMetadata(doc)}><Pencil size={13} /> Edit metadata</button>
+            <div class="edit">
+              <button class="btn" title={app.withKey('Edit metadata', 'reading.metadata')} disabled={!app.canEditMetadata(doc)} onclick={() => app.editMetadata(doc)}><Pencil size={13} /> Edit metadata</button>
+              <button class="btn" title={app.withKey('Share highlights', 'reading.share')} onclick={() => app.openShare(doc)}><Share2 size={13} /> Share highlights…</button>
+            </div>
           {/if}
           <div class="field">
             <span class="eyebrow">Tags</span>
@@ -3211,6 +3222,11 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  .shared {
+    display: inline-flex;
+    flex: none;
+    color: var(--accent);
   }
   .spacer {
     flex: 1;
@@ -3918,7 +3934,9 @@
     overflow-wrap: anywhere;
   }
   .edit {
-    align-self: start;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
   }
   .cap {
     text-transform: capitalize;

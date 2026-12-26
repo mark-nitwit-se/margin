@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { Doc } from '../lib/types';
   import { readingTime, relativeDate } from '../lib/util';
-  import { Highlighter, LoaderCircle, TriangleAlert } from '@lucide/svelte';
+  import { Globe, Highlighter, LoaderCircle, TriangleAlert } from '@lucide/svelte';
   import Cover from './Cover.svelte';
 
   let { doc, focused = false, onopen, onfocus }: { doc: Doc; focused?: boolean; onopen: () => void; onfocus?: () => void } = $props();
@@ -27,6 +27,7 @@
       {#if doc.author}<span>{doc.author}</span>{/if}
       {#if doc.word_count}<span>{readingTime(doc.word_count)}</span>{/if}
       {#if doc.highlight_count}<span class="hl"><Highlighter size={11} /> {doc.highlight_count}</span>{/if}
+      {#if doc.shared_at}<span class="shared" role="img" title="Shared" aria-label="Shared"><Globe size={11} /></span>{/if}
       {#each doc.tags as tag}<span class="chip">{tag}</span>{/each}
     </div>
   </div>
@@ -145,6 +146,11 @@
     align-items: center;
     gap: 3px;
     color: var(--gold);
+  }
+  .shared {
+    display: inline-flex;
+    align-items: center;
+    color: var(--muted);
   }
   .side {
     flex: none;

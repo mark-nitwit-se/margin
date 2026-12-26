@@ -134,6 +134,7 @@ curl 'https://margin.example.com/api/v1/documents?location=later&sort=oldest&lim
     "full_text": null,
     "pdf_text": null,
     "text_size": null,
+    "shared_at": null,
     "rev": 1042,
     "content_rev": 1017
   }
@@ -144,6 +145,7 @@ curl 'https://margin.example.com/api/v1/documents?location=later&sort=oldest&lim
 - `reading_progress` is where you are and `furthest_progress` how far you read, both from 0 to 1.
 - `full_text` of a feed item says if the full page replaced the text of the feed: `pending`, `done`, `kept` or `failed`. It is null if nobody asked for it.
 - `pdf_text` of a PDF says if its text is there: `done`, `truncated`, `none` (a scan) or `failed`. It is null while it is not made.
+- `shared_at` says when the public link of the document was made. It is null if there is none. The link itself is not in any answer here.
 - `rev`, `content_rev`, `text_size` and `edited_fields` are for the apps of Margin. They may change or go away.
 
 ### `GET /api/v1/documents/{id}`

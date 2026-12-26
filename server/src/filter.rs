@@ -257,10 +257,14 @@ impl Parser {
                 }
                 self.exact("d.status", op, v).ok_or_else(bad_op)
             }
-            "feed" | "seen" => {
+            "feed" | "seen" | "shared" => {
                 let want = parse_bool(value).ok_or_else(|| format!("\"{field}\" must be true or false"))?;
                 let want = if op == "not" { !want } else if op == "eq" { want } else { return Err(bad_op()) };
-                let cond = if field == "feed" { "d.location = 'feed'" } else { "d.seen" };
+                let cond = match field {
+                    "feed" => "d.location = 'feed'",
+                    "seen" => "d.seen",
+                    _ => "EXISTS (SELECT 1 FROM shares s WHERE s.doc_id = d.id AND s.user_id = d.user_id)",
+                };
                 Ok(if want { format!("({cond})") } else { format!("(NOT {cond})") })
             }
             "tag" => {
@@ -510,6 +514,7 @@ mod tests {
             .await
             .unwrap();
             sqlx::query("INSERT INTO doc_tags (doc_id, name) SELECT $1->>'id', jsonb_array_elements_text($1->'tags')").bind(doc).execute(&db.pool).await.unwrap();
+            sqlx::query("INSERT INTO shares (user_id, doc_id, token_hash, created_at) SELECT owner(), $1->>'id', '\\x00', now() WHERE $1->>'shared_at' IS NOT NULL").bind(doc).execute(&db.pool).await.unwrap();
             sqlx::query(
                 "INSERT INTO highlights (id, doc_id, text, start_offset, end_offset, created_at, updated_at)
                  SELECT $1->>'id' || n, $1->>'id', 'x', 0, 1, now(), now() FROM generate_series(1, ($1->>'highlight_count')::int) n",

@@ -23,6 +23,7 @@
   import FeedsView from './components/FeedsView.svelte';
   import HighlightsView from './components/HighlightsView.svelte';
   import SettingsView from './components/SettingsView.svelte';
+  import ShareDialog from './components/ShareDialog.svelte';
   import ViewsScreen from './components/ViewsScreen.svelte';
   import ImportView from './components/ImportView.svelte';
 
@@ -68,7 +69,7 @@
     if (isPaletteKey(e)) {
       e.preventDefault();
       // The palette on top of one of these dialogs could close it, and lose what the user typed.
-      if (!app.editing && !app.bulkList) app.paletteOpen = !app.paletteOpen;
+      if (!app.editing && !app.sharing && !app.bulkList) app.paletteOpen = !app.paletteOpen;
       return;
     }
     if (isTyping(e) || modalOpen()) return;
@@ -149,7 +150,7 @@
   <div
     class="shell"
     role="application"
-    inert={!!app.editing || !!app.bulkList}
+    inert={!!app.editing || !!app.sharing || !!app.bulkList}
     ondragover={(e) => {
       e.preventDefault();
       dragging = true;
@@ -196,6 +197,7 @@
   {#if app.paletteOpen}<Palette onupload={() => fileInput.click()} />{/if}
   {#if app.helpOpen}<Help />{/if}
   {#if app.editing}<MetadataDialog doc={app.editing} />{/if}
+  {#if app.sharing}<ShareDialog doc={app.sharing} />{/if}
   {#if app.bulkList}<BulkDialog list={app.bulkList} />{/if}
   {#if app.leaving}
     <ConfirmDialog title="Sign out" action="Sign out" danger onconfirm={app.leaving.go} onclose={() => (app.leaving = null)}>

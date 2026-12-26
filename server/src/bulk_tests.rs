@@ -203,7 +203,11 @@ async fn ids_that_are_not_there_are_skipped() {
         (json!({ "seen": true }), json!({ "seen": false })),
         (json!({ "delete": true }), json!({ "restore": true })),
     ] {
-        assert_eq!(t.bulk(json!({ "ids": ids }), action).await, json!({ "count": 1, "changed": ["a5"] }));
+        let mut want = json!({ "count": 1, "changed": ["a5"] });
+        if action["delete"] == true {
+            want["shared"] = json!(0);
+        }
+        assert_eq!(t.bulk(json!({ "ids": ids }), action).await, want);
         assert_eq!(different(&start, &t.all().await), ["a5"]);
         t.bulk(json!({ "ids": ["a5", "b13"] }), back).await;
         assert_eq!(t.all().await, start);

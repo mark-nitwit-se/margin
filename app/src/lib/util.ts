@@ -70,6 +70,9 @@ export function hueOf(s: string): number {
   return h % 360;
 }
 
+/** The day of a time that the server gave, in words. */
+export const longDay = (iso: string) => new Date(iso).toLocaleDateString(undefined, { dateStyle: 'long' });
+
 export function openExternal(url: string) {
   if ('__TAURI_INTERNALS__' in window) import('@tauri-apps/plugin-opener').then((m) => m.openUrl(url));
   else window.open(url, '_blank', 'noopener');

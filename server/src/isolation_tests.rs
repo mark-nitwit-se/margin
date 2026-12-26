@@ -71,6 +71,7 @@ async fn person(s: &TestServer, name: &str, role: &str) -> Person {
     let pdf = serde_json::from_str::<Value>(&v).unwrap()["id"].as_str().unwrap().to_string();
     let highlight = json!({ "text": format!("{mark} words"), "note": mark, "tags": ["shared", mark], "start_offset": 0, "end_offset": 3 });
     let highlight = made(s.json(t, "POST", &format!("/api/documents/{ready}/highlights"), highlight).await);
+    assert_eq!(s.json(t, "POST", &format!("/api/documents/{ready}/share"), json!(null)).await.0, 200);
     let view = made(s.json(t, "POST", "/api/views", json!({ "name": mark, "query": "tag:shared", "show_count": true })).await);
     let (_, key) = s.json(t, "POST", "/api/account/tokens", json!({ "name": mark, "scope": "read" })).await;
     let api_token = (key["token"].as_str().unwrap().to_string(), key["id"].as_str().unwrap().to_string());
@@ -136,6 +137,7 @@ async fn everything(s: &TestServer, user: &UserId) -> String {
         "SELECT to_jsonb(t) FROM highlights t JOIN documents d ON d.id = t.doc_id WHERE d.user_id = $1 ORDER BY t.id",
         "SELECT to_jsonb(t) FROM document_search t JOIN documents d ON d.id = t.doc_id WHERE d.user_id = $1 ORDER BY t.doc_id",
         "SELECT to_jsonb(t) FROM document_images t WHERE user_id = $1 ORDER BY doc_id, url",
+        "SELECT to_jsonb(t) FROM shares t WHERE user_id = $1 ORDER BY doc_id",
         "SELECT to_jsonb(t) FROM feeds t WHERE user_id = $1 ORDER BY id",
         "SELECT to_jsonb(t) FROM imports t WHERE user_id = $1 ORDER BY id",
         "SELECT to_jsonb(t) FROM views t WHERE user_id = $1 ORDER BY id",
@@ -306,6 +308,7 @@ fn case(route: &Route, target: &Person) -> Case {
         ("GET", "/documents/{id}/file") => Id(of(&[&t.pdf]), Send::Nothing),
         // Whoever asks has the same image in a document of their own.
         ("GET", "/documents/{id}/images/{hash}") => Id(of(&[&t.ready]), Send::Nothing),
+        ("GET", "/documents/{id}/share") | ("POST", "/documents/{id}/share") | ("DELETE", "/documents/{id}/share") => Id(t.docs(), Send::Nothing),
         ("GET", "/documents/{id}/highlights") => Id(t.docs(), Send::Nothing),
         ("POST", "/documents/{id}/highlights") => Id(t.docs(), Send::Json(json!({ "text": "x", "start_offset": 0, "end_offset": 1 }))),
         ("GET", "/highlights") => Whole(["".into(), "?tag=shared".into(), format!("?tag={}", t.mark), "?limit=1000&offset=0&updated_after=2020-01-01T00:00:00Z".into()].map(|q: String| (q, Send::Nothing)).to_vec(), true),
@@ -552,6 +555,10 @@ fn routes_are_added_in_one_place() {
     for (name, code) in [("main.rs", include_str!("main.rs")), ("accounts.rs", include_str!("accounts.rs"))] {
         assert!(!code.contains(".route(") && !code.contains(".nest("), "{name}");
     }
+    // The page of a public link has no gate. Its routes are the only ones beside, and all under `/s`.
+    assert_eq!(include_str!("main.rs").matches(".merge(").count(), 1);
+    let shares = include_str!("shares.rs");
+    assert_eq!((shares.matches(".route(").count(), shares.matches(".route(\"/s\"").count() + shares.matches(".route(\"/s/").count()), (3, 3));
 }
 
 #[tokio::test]

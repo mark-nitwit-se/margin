@@ -175,9 +175,9 @@ test('a proxy that changes JavaScript does not stop pdf.js, and the next version
 test('which requests the worker answers', () => {
   const s = setUp();
   const answer = (path, more) => s.worker.answer({ url: ORIGIN + path, method: 'GET', mode: 'cors', headers: new Headers(), ...more }, ORIGIN);
-  for (const [path, more] of [['/api/me'], ['/api'], ['/api/x', { mode: 'navigate' }], ['/api/v1'], ['/api/v1/me'], ['/api/v1/exports/download?ticket=x', { mode: 'navigate' }], ['/icons/i.png', { method: 'POST' }], ['/icons/i.png', { headers: new Headers({ Authorization: 'x' }) }], ['/'], ['/other']]) assert.equal(answer(path, more), null, path);
+  for (const [path, more] of [['/api/me'], ['/api'], ['/api/x', { mode: 'navigate' }], ['/api/v1'], ['/api/v1/me'], ['/api/v1/exports/download?ticket=x', { mode: 'navigate' }], ['/s/secret', { mode: 'navigate' }], ['/s/', { mode: 'navigate' }], ['/s', { mode: 'navigate' }], ['/s/secret'], ['/icons/i.png', { method: 'POST' }], ['/icons/i.png', { headers: new Headers({ Authorization: 'x' }) }], ['/'], ['/other']]) assert.equal(answer(path, more), null, path);
   assert.equal(answer('', { url: 'https://other.test/icons/i.png' }), null);
-  for (const [path, more] of [['/any/page', { mode: 'navigate' }], ['/icons/i.png'], ['/pdfjs/a']]) answer(path, more).catch(() => {});
+  for (const [path, more] of [['/any/page', { mode: 'navigate' }], ['/shared', { mode: 'navigate' }], ['/icons/i.png'], ['/pdfjs/a']]) answer(path, more).catch(() => {});
 });
 
 const PATHS = [['/', 'navigate'], ['/assets/app-1.js'], ['/icons/i.png'], ['/assets/pdf-1.js'], ['/pdfjs/a']];

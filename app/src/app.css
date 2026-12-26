@@ -1,6 +1,7 @@
 /*
  * Every colour of the app is a token here, with a value for each theme. A component never has a colour of its own.
  * `data-theme` on <html> says which theme it is (`lib/theme.ts`). The dark theme is the default.
+ * The page of a public link has copies of some of them, dark and light, in `server/src/shared.css`: change both together.
  */
 :root {
   --radius: 12px;

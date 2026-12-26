@@ -322,11 +322,12 @@ class Parser {
         return exact((d) => d.status, want);
       }
       case 'feed':
+      case 'shared':
       case 'seen': {
         const want = bool(`"${field}" must be true or false`);
         if (op !== 'eq' && op !== 'not') throw badOp();
         const is = op === 'eq' ? want : !want;
-        return (d) => (field === 'feed' ? d.location === 'feed' : d.seen) === is;
+        return (d) => (field === 'feed' ? d.location === 'feed' : field === 'shared' ? !!d.shared_at : d.seen) === is;
       }
       case 'tag': {
         const want = value.toLowerCase();

@@ -4,6 +4,7 @@ import { PDF } from './files';
 import { NOT_YET, Order, type Flush } from './order';
 import { cleanTags, frequencyOf, inScope, metadataProblem, markRange, scopeOfBulk, scopeOfList, storedReview, tagChange, waiting, type Change, type MarkRange, type NewHighlight, type QueueRequest, type Scope } from './queue';
 import { ApiError, isAnswer, OfflineError, Requests } from './requests';
+import { shareLink, type SharePreview } from './shares';
 import type {
   AccountLink, ApiToken, Counts, Device, Digest, Doc, ExportCounts, ExportKind, Feed, Frequency, FullText, Highlight, ImportRecord, ImportSummary, Invite, ListParams, Location, Metadata, NewLink, PdfText, Person, Review, ReviewItem, Role, SavedView, ServerStatus, Settings, SignedIn, SyncAnswer, SyncContent, Tag, TokenScope, User,
 } from './types';
@@ -98,6 +99,8 @@ export interface BulkAnswer {
   changed: string[] | Partial<Record<Location, string[]>>;
   /** After a move: those that were not seen before. */
   made_seen?: string[];
+  /** After a move to the Trash or back: how many of them have a public link. */
+  shared?: number;
 }
 
 async function bulk(select: BulkSelect, action: BulkAction) {
@@ -247,10 +250,11 @@ export const api = {
   /** Sends the progress from the time without a connection. */
   sendProgress: (id: string, progress: Partial<Pick<Doc, 'reading_progress' | 'furthest_progress'>>, feed_text: boolean) => requests.sendWhileThere<Doc>('PATCH', `/documents/${id}`, { ...progress, feed_text }),
   /** To the Trash. */
-  trash: (id: string) => canWait<unknown>({ kind: 'trash', target: id, trashed: true }, (signal) => change('DELETE', `/documents/${id}`, undefined, signal), () => null),
+  /** Null while the change waits on this device. */
+  trash: (id: string) => canWait<{ shared?: boolean } | null>({ kind: 'trash', target: id, trashed: true }, (signal) => change('DELETE', `/documents/${id}`, undefined, signal), () => null),
   /** For good. This cannot wait: nobody could take it back. */
   remove: (id: string) => after({ ids: [id] }, () => change<unknown>('DELETE', `/documents/${id}?permanent=true`)),
-  restore: (id: string) => canWait<unknown>({ kind: 'trash', target: id, trashed: false }, (signal) => change('POST', `/documents/${id}/restore`, undefined, signal), () => null),
+  restore: (id: string) => canWait<Doc | null>({ kind: 'trash', target: id, trashed: false }, (signal) => change('POST', `/documents/${id}/restore`, undefined, signal), () => null),
   retry: (id: string) => change<Doc>('POST', `/documents/${id}/retry`),
   /** Asks for the full article of a feed item, if nobody did yet, and says how far that is. `retry` asks again after a failure. */
   fullText: async (id: string, retry = false) => {
@@ -374,6 +378,26 @@ export const api = {
   retryImportFailed: (id: number) => change<{ retried: number }>('POST', `/imports/${id}/retry-failed`),
   /** Not those in the Trash. */
   deleteImportFailed: (id: number) => after({ kinds: ['trash'] }, () => change<{ deleted: number }>('DELETE', `/imports/${id}/failed`)),
+  /**
+   * Makes the public link of a document. One that is there stops. The server has only its hash, so this is the only answer with
+   * the link: show it, and keep it nowhere.
+   */
+  share: async (id: string) => {
+    const server = requests.base;
+    const made = await change<{ path: string; document: Doc }>('POST', `/documents/${id}/share`).catch((e) => {
+      // The old link is gone then, and nobody has the new one.
+      if (e instanceof ApiError && e.status === 0 && !(e instanceof OfflineError)) throw new ApiError(0, 'The server did not answer. A new link may have been made. Make another one.');
+      throw e;
+    });
+    return { link: shareLink(server || location.origin, made.path), doc: copy.holds ? copy.withChanges(made.document) : made.document };
+  },
+  /** What the public page of a document shows of its title and address, with or without a link. Only the server knows. */
+  sharePreview: (id: string) => read<SharePreview>(`/documents/${id}/share`),
+  /** Turns the public link of a document off. */
+  unshare: async (id: string) => {
+    const { document } = await change<{ document: Doc }>('DELETE', `/documents/${id}/share`);
+    return copy.holds ? copy.withChanges(document) : document;
+  },
   exports: () => read<ExportCounts>('/exports'),
   /** The address of a download. It works once, and only for a minute. Give it to `download` in util.ts at once, and keep it nowhere. */
   exportUrl: async (what: ExportKind) => {

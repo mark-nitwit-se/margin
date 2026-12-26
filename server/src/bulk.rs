@@ -10,7 +10,7 @@ use crate::api::{self, ListParams};
 use crate::auth::{User, UserId};
 use crate::error::{ApiResult, AppError};
 use crate::filter::{self, push, Arg};
-use crate::{db, full_text, AppState};
+use crate::{db, full_text, shares, AppState};
 use axum::extract::rejection::JsonRejection;
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -141,12 +141,12 @@ pub async fn bulk(State(state): State<AppState>, user: User, body: Result<Json<B
                 .bind(&user.id)
                 .execute(&mut *tx)
                 .await?;
-            list(changed)
+            list_with_links(&mut tx, &user.id, changed).await?
         }
         Action::Restore(_) => {
             let changed = ids(docs);
             api::restore(&mut tx, &user.id, &changed, true).await?;
-            list(changed)
+            list_with_links(&mut tx, &user.id, changed).await?
         }
     };
     tx.commit().await?;
@@ -167,6 +167,13 @@ fn clean_tag(tag: &str) -> ApiResult<String> {
 
 fn list(changed: Vec<String>) -> Value {
     json!({ "count": changed.len(), "changed": changed })
+}
+
+/// For the way to the Trash and back: also how many of the documents have a public link. It does not work in the Trash, and
+/// works again after it, so the client says so.
+async fn list_with_links(tx: &mut PgConnection, user: &UserId, changed: Vec<String>) -> sqlx::Result<Value> {
+    let shared = shares::among(tx, user, &changed).await?;
+    Ok(json!({ "count": changed.len(), "changed": changed, "shared": shared }))
 }
 
 /// Changes a tag of these documents and answers which ones really changed. That also changes `updated_at`, as it does for one

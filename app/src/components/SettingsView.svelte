@@ -8,6 +8,7 @@
   import KeyboardSettings from './KeyboardSettings.svelte';
   import OfflineSettings from './OfflineSettings.svelte';
   import PeopleSettings from './PeopleSettings.svelte';
+  import SharedDocuments from './SharedDocuments.svelte';
   import ThemeChoice from './ThemeChoice.svelte';
 
   const tabs = $derived<[SettingsTab, string][]>([['general', 'General'], ['keyboard', 'Keyboard'], ['account', 'Account'], ...(app.isAdmin ? ([['people', 'People']] as [SettingsTab, string][]) : [])]);
@@ -117,6 +118,8 @@
     </section>
 
     <OfflineSettings />
+
+    <SharedDocuments />
 
     <ExportSettings />
 

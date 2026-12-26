@@ -12,6 +12,7 @@ import { count } from './drafts';
 import { localName } from './local';
 import { StuckError } from './order';
 import { readRate } from './speech';
+import { linkAfter, linksAfter } from './shares';
 import { Reloads } from './reload';
 import { sync } from './sync.svelte';
 import type { Changed } from './syncrules';
@@ -158,6 +159,14 @@ function bulkDone(action: BulkAction, n: number): string {
   if ('seen' in action) return `Marked ${docs} as ${action.seen ? 'seen' : 'unseen'}`;
   return 'delete' in action ? `Moved ${docs} to Trash` : `Restored ${docs}`;
 }
+
+/** A bulk action also decides if public links work: what to say of them after it. */
+function bulkLinks(action: BulkAction, { shared }: BulkAnswer): string {
+  return 'delete' in action ? linksAfter('trash', shared) : 'restore' in action ? linksAfter('restore', shared) : '';
+}
+
+/** A toast with a second sentence, if there is one. */
+const say = (text: string, more: string) => (more ? `${text}.${more}` : text);
 
 /** The document that the reader shows, for changes that start outside the reader. */
 export interface OpenReader {
@@ -332,6 +341,8 @@ class AppState {
   helpOpen = $state(false);
   /** The document in the "Edit metadata" dialog. */
   editing = $state.raw<Doc | null>(null);
+  /** The document in the "Share highlights" dialog. */
+  sharing = $state.raw<Doc | null>(null);
   /** The list in the "Bulk actions" dialog, as it was when the dialog opened. */
   bulkList = $state.raw<ListParams | null>(null);
   /** The question before a sign-out that would lose something: what that is, and what happens after a yes. */
@@ -463,7 +474,7 @@ class AppState {
 
   /** A dialog or the menu is open, so the keys of the screen behind it do nothing. */
   get dialogOpen(): boolean {
-    return this.menuOpen || this.addOpen || this.paletteOpen || this.helpOpen || !!this.editing || !!this.bulkList || !!this.leaving || this.problemsOpen;
+    return this.menuOpen || this.addOpen || this.paletteOpen || this.helpOpen || !!this.editing || !!this.sharing || !!this.bulkList || !!this.leaving || this.problemsOpen;
   }
 
   // ------------------------------------------------------------ connection
@@ -822,7 +833,7 @@ class AppState {
     this.digestSeq++;
     this.reviews.reset();
     this.menuOpen = this.addOpen = this.paletteOpen = this.helpOpen = this.problemsOpen = false;
-    this.editing = this.reader = this.bulkList = this.leaving = null;
+    this.editing = this.sharing = this.reader = this.bulkList = this.leaving = null;
     this.toasts = [];
     return deleted;
   }
@@ -1243,13 +1254,16 @@ class AppState {
         this.dropLocal(doc.id);
         this.toast('Deleted');
       } else {
-        await api.trash(doc.id);
+        const { shared_at } = this.latest(doc);
+        const done = await api.trash(doc.id);
         this.dropLocal(doc.id);
+        const label = 'Moved to Trash';
         const undo = async () => {
-          await api.restore(doc.id);
+          const back = await api.restore(doc.id);
           this.afterChange();
+          return say(`Undone: ${label}`, linkAfter('restore', !!(back ?? { shared_at }).shared_at, !!back));
         };
-        this.pushUndo('Moved to Trash', undo, true);
+        this.pushUndo(label, undo, true, say(label, linkAfter('trash', done ? !!done.shared : !!shared_at, !!done)));
       }
       this.revision++;
       this.refreshMeta();
@@ -1261,13 +1275,15 @@ class AppState {
   }
 
   async restore(doc: Doc) {
+    let back: Doc | null;
     try {
-      await api.restore(doc.id);
+      back = await api.restore(doc.id);
     } catch (e) {
       return this.error(e);
     }
     this.dropLocal(doc.id);
-    this.toast('Restored');
+    // The link was dead in the Trash, and nobody should find out later that it is not any more.
+    this.toast(say('Restored', linkAfter('restore', !!(back ?? doc).shared_at, !!back)));
     this.refreshMeta();
   }
 
@@ -1325,6 +1341,31 @@ class AppState {
     this.pushUndo('Metadata saved', () => send(old, found, changes, [...new Set([...before.edited_fields, ...fields])]), true);
   }
 
+  // ------------------------------------------------------------ public links
+
+  /** Opens the dialog for the public link of a document. A link needs the server, so this does nothing offline but say so. */
+  openShare(doc: Doc | null | undefined) {
+    if (doc && !doc.deleted_at && connection.mayChange()) this.sharing = this.latest(doc);
+  }
+
+  /** Makes a link, or a new one in the place of the old. The caller shows it, and an error. */
+  async share(doc: Doc): Promise<{ link: string; shared_at: string }> {
+    const { link, doc: updated } = await api.share(doc.id);
+    this.showShared(updated);
+    return { link, shared_at: updated.shared_at! };
+  }
+
+  /** Turns the link of a document off. The caller shows an error. */
+  async unshare(doc: Doc) {
+    this.showShared(await api.unshare(doc.id));
+  }
+
+  private showShared(updated: Doc) {
+    this.patchLocal(updated);
+    if (this.reader?.doc?.id === updated.id) this.reader.update(updated);
+    this.revision++;
+  }
+
   /**
    * The screen shows a list of documents. Home does not, and neither does an empty search. True for a search without
    * words to search for, such as `???`: only the server knows what a word is, so it refuses the count and the dialog says why.
@@ -1345,7 +1386,8 @@ class AppState {
   async runBulk(list: ListParams, action: BulkAction) {
     try {
       const answer = await api.bulk({ list }, action);
-      if (answer.count) this.pushUndo(bulkDone(action, answer.count), () => this.undoBulk(action, answer));
+      const label = bulkDone(action, answer.count);
+      if (answer.count) this.pushUndo(label, () => this.undoBulk(action, answer, label), false, say(label, bulkLinks(action, answer)));
       else this.toast('There was nothing to change');
     } finally {
       // Also after an error: the server can have done it before the connection broke.
@@ -1354,7 +1396,7 @@ class AppState {
   }
 
   /** Puts back what a bulk action changed, and leaves the documents that were like that already. */
-  private async undoBulk(action: BulkAction, { changed, made_seen }: BulkAnswer) {
+  private async undoBulk(action: BulkAction, { changed, made_seen }: BulkAnswer, label: string): Promise<string | void> {
     try {
       if ('move' in action) {
         for (const [from, ids] of Object.entries(changed)) await api.bulk({ ids }, { move: from as Location });
@@ -1366,8 +1408,10 @@ class AppState {
       if ('add_tag' in action) await api.bulk({ ids }, { remove_tag: action.add_tag });
       else if ('remove_tag' in action) await api.bulk({ ids }, { add_tag: action.remove_tag });
       else if ('seen' in action) await api.bulk({ ids }, { seen: !action.seen });
-      else if ('delete' in action) await api.bulk({ ids }, { restore: true });
-      else await api.bulk({ ids }, { delete: true });
+      else {
+        const back: BulkAction = 'delete' in action ? { restore: true } : { delete: true };
+        return say(`Undone: ${label}`, bulkLinks(back, await api.bulk({ ids }, back)));
+      }
     } finally {
       // Also after an error: a part can be done.
       this.afterChange();
@@ -1728,11 +1772,11 @@ class AppState {
 
   // ------------------------------------------------------------ undo and toasts
 
-  /** `run` can answer with what to say, if it could not take back all. */
-  pushUndo(label: string, run: () => Promise<string | void>, canWait = false) {
+  /** `run` can answer with what to say, if "Undone" is not all. `text` is what the toast says now, if that is more than the label. */
+  pushUndo(label: string, run: () => Promise<string | void>, canWait = false, text = label) {
     this.undoStack.push({ id: ++this.undoId, label, run, canWait });
     if (this.undoStack.length > 50) this.undoStack.shift();
-    this.toast(label, 'info', () => this.undo());
+    this.toast(text, 'info', () => this.undo());
   }
 
   async undo() {

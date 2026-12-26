@@ -24,6 +24,7 @@ mod parser;
 mod pdf;
 mod reflow;
 mod review;
+mod shares;
 mod sync;
 mod web;
 #[cfg(test)]
@@ -90,6 +91,8 @@ pub struct AppState {
     pub opened: db::Opened,
     /// The clients that wait for changes.
     pub live: events::Live,
+    /// The pages of public links that are made now. See `shares::turns`.
+    pub shared_pages: Arc<tokio::sync::Semaphore>,
 }
 
 /// An environment variable. An empty one counts as not set: Compose passes on empty values.
@@ -239,11 +242,11 @@ pub async fn open_database() -> anyhow::Result<PgPool> {
     Ok(pool)
 }
 
-/// Everything that the server answers: the API, and the files of the web app if there are any.
+/// Everything that the server answers: the API, the public pages, and the files of the web app if there are any.
 fn app(state: &AppState, files: Option<axum::Router>) -> axum::Router {
     // The headers that a request asks for are named in the answer: `*` does not cover `Authorization` in every browser.
     let cors = CorsLayer::new().allow_origin(Any).allow_methods(Any).allow_headers(tower_http::cors::AllowHeaders::mirror_request());
-    let app = web::unknown_api(api::routes(state).0).layer(cors).with_state(state.clone());
+    let app = web::unknown_api(api::routes(state).0).layer(cors).merge(shares::page()).with_state(state.clone());
     match files {
         Some(files) => app.fallback_service(files),
         None => app,
@@ -286,7 +289,7 @@ async fn serve() -> anyhow::Result<()> {
     jobs::prune(&mut conn, 30, chrono::Utc::now()).await?;
     drop(conn);
     let auth = Arc::new(auth::Auth::new(setup_token(), trust_proxy));
-    let state = AppState { db: pool, http, data_dir, auth, open_registration, jobs: Arc::default(), turns: db::Turns::default(), importing: Arc::default(), imports: db::Turns::default(), opened: db::Opened::default(), live: events::Live::default() };
+    let state = AppState { db: pool, http, data_dir, auth, open_registration, jobs: Arc::default(), turns: db::Turns::default(), importing: Arc::default(), imports: db::Turns::default(), opened: db::Opened::default(), live: events::Live::default(), shared_pages: shares::turns() };
 
     // Before the worker and the first request: a file that no import knows is a leftover now, not an upload in progress.
     content::clean_up(&state).await;

@@ -7,7 +7,7 @@
 use crate::auth::{self, Caller, Scope, User, UserId};
 use crate::error::{ApiResult, AppError};
 use crate::filter::{push, Arg};
-use crate::{accounts, address, blobs, bulk, content, db, digest, events, exports, feeds, filter, full_text, import, jobs, notebooks, parser, review, sync, AppState};
+use crate::{accounts, address, blobs, bulk, content, db, digest, events, exports, feeds, filter, full_text, import, jobs, notebooks, parser, review, shares, sync, AppState};
 use axum::body::Body;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, State};
@@ -160,6 +160,9 @@ pub fn routes(state: &AppState) -> (Router<AppState>, Vec<Route>) {
         .add(User, POST, "/documents/{id}/retry", retry_document)
         .add(User, POST, "/documents/{id}/full-text", ask_full_text)
         .add(User, POST, "/documents/{id}/pdf-text", hurry_pdf_text)
+        .add(User, GET, "/documents/{id}/share", shares::preview)
+        .add(User, POST, "/documents/{id}/share", shares::create)
+        .add(User, DELETE, "/documents/{id}/share", shares::delete)
         .add(UserOrToken(Read), GET, "/documents/{id}/file", document_file)
         .add(UserOrToken(Read), GET, "/documents/{id}/images/{hash}", document_image)
         .add(UserOrToken(Read), GET, "/documents/{id}/highlights", list_doc_highlights)
@@ -250,6 +253,8 @@ pub struct Doc {
     pdf_text: Option<String>,
     /// The size of that text in bytes, so that a client can choose which ones to keep. Null for all others.
     text_size: Option<i64>,
+    /// When its public link was made, or null if it has none. See shares.rs.
+    shared_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     content_html: Option<String>,
     /// The images of the article that are stored here. Only together with the content.
@@ -275,7 +280,8 @@ pub const SELECT_DOC: &str = "SELECT d.id, d.url, d.title, d.author, d.site_name
     ARRAY(SELECT name FROM doc_tags t WHERE t.doc_id = d.id ORDER BY name COLLATE \"C\") AS tags,
     (SELECT count(*) FROM highlights h WHERE h.doc_id = d.id) AS highlight_count,
     d.status, d.error, d.full_text, d.pdf_text,
-    CASE WHEN d.category = 'pdf' THEN octet_length(d.content_html)::bigint END AS text_size, d.rev, d.content_rev
+    CASE WHEN d.category = 'pdf' THEN octet_length(d.content_html)::bigint END AS text_size,
+    (SELECT s.created_at FROM shares s WHERE s.doc_id = d.id AND s.user_id = d.user_id) AS shared_at, d.rev, d.content_rev
     FROM documents d";
 
 pub fn time(r: &PgRow, col: &str) -> sqlx::Result<Option<String>> {
@@ -316,6 +322,7 @@ pub fn row_to_doc(r: &PgRow) -> sqlx::Result<Doc> {
         full_text: r.try_get("full_text")?,
         pdf_text: r.try_get("pdf_text")?,
         text_size: r.try_get("text_size")?,
+        shared_at: time(r, "shared_at")?,
         content_html: None,
         images: None,
         rev: r.try_get("rev")?,
@@ -323,7 +330,7 @@ pub fn row_to_doc(r: &PgRow) -> sqlx::Result<Doc> {
     })
 }
 
-async fn load_doc(conn: &mut PgConnection, user: &UserId, id: &str, with_content: bool) -> sqlx::Result<Doc> {
+pub async fn load_doc(conn: &mut PgConnection, user: &UserId, id: &str, with_content: bool) -> sqlx::Result<Doc> {
     let sql = format!("{SELECT_DOC} WHERE d.id = $1 AND d.user_id = $2");
     let row = sqlx::query(AssertSqlSafe(sql)).bind(id).bind(user).fetch_one(&mut *conn).await?;
     let mut doc = row_to_doc(&row)?;
@@ -347,7 +354,7 @@ pub async fn load_docs(conn: &mut PgConnection, user: &UserId, ids: &[String]) -
 
 /// The status of a document of this user. The document stays locked until the transaction ends, so that
 /// two requests for the same document run one after the other. A document of another user is not found.
-async fn lock_doc(tx: &mut PgConnection, user: &UserId, id: &str) -> sqlx::Result<String> {
+pub async fn lock_doc(tx: &mut PgConnection, user: &UserId, id: &str) -> sqlx::Result<String> {
     sqlx::query_scalar("SELECT status FROM documents WHERE id = $1 AND user_id = $2 FOR NO KEY UPDATE").bind(id).bind(user).fetch_one(tx).await
 }
 
@@ -1175,7 +1182,10 @@ async fn delete_document(
     } else {
         let done = sqlx::query("UPDATE documents SET deleted_at = $1 WHERE id = $2 AND user_id = $3").bind(db::now()).bind(&id).bind(&user.id);
         found(done.execute(&mut *tx).await?)?;
+        // The client says that the link does not work in the Trash.
+        let shared = shares::among(&mut tx, &user.id, std::slice::from_ref(&id)).await? > 0;
         tx.commit().await?;
+        return Ok(Json(json!({ "ok": true, "shared": shared })));
     }
     Ok(Json(json!({ "ok": true })))
 }

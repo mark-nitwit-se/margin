@@ -181,8 +181,9 @@ export function appWorker({ version, files, viewer, caches, fetch, digest, wait 
    */
   function answer(request, origin) {
     const { pathname, origin: from } = new URL(request.url);
-    // Everything about the library goes to the server without a look at it here.
-    if (request.method !== 'GET' || from !== origin || /^\/api(\/|$)/.test(pathname) || request.headers.has('Authorization')) return null;
+    // Everything about the library goes to the server without a look at it here. So does the page of a public link (`/s/`):
+    // the app is no answer to it, also not when the server is away.
+    if (request.method !== 'GET' || from !== origin || /^\/(api|s)(\/|$)/.test(pathname) || request.headers.has('Authorization')) return null;
     let res;
     if (request.mode === 'navigate') res = serverFirst(request, () => cached(CACHE, '/'));
     // The data of pdf.js has the same names in each version.

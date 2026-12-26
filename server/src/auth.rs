@@ -546,6 +546,8 @@ pub const SIGN_IN_CLIENT: Limit = Limit::new("sign-in client", 50, 15);
 pub const SETUP: Limit = Limit::new("setup", 10, 15);
 /// Uses of an invitation or a reset link that failed.
 pub const LINKS: Limit = Limit::new("links", 30, 15);
+/// Public links that did not work. Only those count, and a link that works is never refused (`shares::read`).
+pub const SHARED: Limit = Limit::new("shared links", 30, 15);
 /// New accounts through open registration, also those that failed.
 pub const REGISTER: Limit = Limit::new("register", 10, 60);
 /// Wrong passwords of a user who is signed in, for a new password or to delete the account.

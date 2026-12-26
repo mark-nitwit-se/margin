@@ -42,6 +42,8 @@ To update: `git pull`, then `docker compose up -d --build`.
 
 Margin speaks plain HTTP. Put a reverse proxy with HTTPS in front of it before you use it over the internet, and set `MARGIN_TRUST_PROXY=true`.
 
+If the proxy has a sign-in page of its own, public links (addresses that start with `/s/`) need a rule that lets them through. The log of a proxy can have these addresses in it, and whoever reads one can open the page.
+
 ### Backups
 
 Everything is in `./margin-data`: `app` has the uploaded files, `postgres` has the database. Do not copy the `postgres` folder while the database runs. Use the script, in the folder with `docker-compose.yml`:
@@ -67,7 +69,7 @@ To put a backup back:
 ./scripts/restore.sh backups/margin-20260131T031500Z
 ```
 
-This replaces the library of all users with the one in the backup, and asks first. Margin stops for a moment. If something goes wrong before the new library is complete, the current one stays. It needs free space for a second copy of the library while it works. Passwords and API tokens are those from the time of the backup, so a token that you revoked after it works again. On a new machine, get the code, put your `.env` in place, run `docker compose up -d`, then restore. Use the same version of Margin or a newer one.
+This replaces the library of all users with the one in the backup, and asks first. Margin stops for a moment. If something goes wrong before the new library is complete, the current one stays. It needs free space for a second copy of the library while it works. Passwords and API tokens are those from the time of the backup, so a token that you revoked after it works again. So does a public link that you turned off after it. On a new machine, get the code, put your `.env` in place, run `docker compose up -d`, then restore. Use the same version of Margin or a newer one.
 
 The scripts are for the database in `docker-compose.yml`. With your own PostgreSQL, use its own tools.
 
@@ -269,6 +271,7 @@ The web app can start without a connection only if the address of your server st
 - Three layouts for articles and for the text of a PDF: scroll, pages, and two columns side by side. Print an article with its highlights and notes, or without them.
 - Highlights of text and images, by selection or by keyboard, with handles to change where they begin and end, notes, colours, a Notebook with Markdown export
 - A daily review: a few old highlights each day, the ones that you have not seen for the longest time first. You say which come back more often, less often or never.
+- A public link for a document, if you make one: it shows your highlights and notes to anyone who has it, but not the text of the article
 - Your own format for a Notebook in Markdown, with a template and a preview in Settings
 - Document tags, document notes, favourites, full text search, Trash, undo
 - Filtered views: saved queries such as `tag:favorite AND words__lt:1500`, pinned to the sidebar or to Home. The app has a query reference on the Views screen.

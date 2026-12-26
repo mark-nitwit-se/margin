@@ -4,6 +4,13 @@ What we want to build, and what we know is not right yet. Keep each item to one 
 
 The reference for features is Readwise Reader. AI and LLM features are out of scope, and so is EPUB in v1 (see `CLAUDE.md`).
 
+## First: a step back with the owner
+
+Before the next feature. The owner asked for this on 26 December 2026, after the Sharing work.
+
+- [ ] **Talk through the feature set, the code quality and the security.** Margin is first of all the owner's own replacement for Readwise Reader: one place for everything useful or interesting, often read a day or two later. So the weight goes on security and on sorting and finding what was saved, also old things, and on drawing conclusions from collections, not only on reading and the queue.
+- [ ] **Help from an LLM with the collection over the long term,** for example Claude Code looking through the saved links and helping to manage them. This is the owner's long term goal. `CLAUDE.md` says that AI and LLM features are out of scope on purpose: decide if that rule changes, or if the help stays outside Margin and works through the API and the command line tool (`docs/API.md`, `docs/CLI.md`), which a `read` token already allows.
+
 ## Features
 
 Larger pieces of work. Each one is its own iteration with a design and a brief. The order inside a group is the suggested order.
@@ -66,8 +73,8 @@ BookOrbit is the model for how the project is packaged and run, as well as for t
 - [ ] **Exports with an API token.** The exports by ticket stay closed to tokens, because a ticket is a second key. `GET /api/v1/notebooks` gives a token what the Markdown export has. Left: `margin export` cannot read the template in the settings, so it has `--template <file>`.
 - [ ] **Highlights to note services** (Notion, or an endpoint that speaks the API of Readwise). Not built: they need the account and the key of the owner. Tools that read Markdown files, such as Obsidian and Logseq, have `margin export` (`docs/CLI.md`), which asks only for what changed and can run by itself.
 - [ ] **More of `margin export`.** The `launchd` and `systemd` files in `docs/CLI.md` were not tried on a real login, and `--watch` was not tried on Windows. A document that only moved to another place or lost its tag keeps its file in an export with `--in` or `--tag`, and the tool does not say so.
-- [ ] **Send to Kindle.**
-- [ ] **Public link** to an annotated article, and a shared bundle of a view.
+- [ ] **Send to Kindle.** Not built, by a decision of the owner: it works by email, and the server sends none.
+- [ ] **A shared bundle of a view.** Not built, by a decision of the owner. One document can have a public link to its highlights and notes (`server/src/shares.rs`).
 
 ### Platforms and sync
 
@@ -97,6 +104,7 @@ No agent has heard a voice: the browser of an agent has voices, but no sound. Al
 No agent can see the app window, so a person must check these.
 
 - [ ] The app works with a server from before `/api/v1` (it asks there once, then uses `/api`) and with a new one. An agent tested this only in a browser, with a small proxy that answered 404 for `/api/v1`.
+- [ ] "Share highlights…" in the Info panel: the link starts with the address of the server, and "Copy" works.
 - [ ] The app connects to a server, signs in and loads the library (requests go through the Tauri HTTP plugin). An invitation link works in the server address field.
 - [ ] PDF text selection and highlights in the macOS WebKit engine. All tests so far were in Chromium.
 - [ ] The handles and the frame of an image in the macOS WebKit engine, in Safari and in Firefox: the words change colour while a handle moves (the CSS Custom Highlight API), `Alt` with the mouse goes by characters, and Escape gives the old range back. On paper the frame of an image shows, and not in "Print without annotations".
@@ -168,6 +176,7 @@ The phone layout was only seen in a browser pane of 375 and 320 px that emulates
 - [ ] "Find in document" in the "More" menu: the on-screen keyboard opens, the bar stays in view above the text, the current match is not behind the keyboard, and the buttons do not close the keyboard.
 - [ ] The handles of a highlight with a real finger: they can be caught, the text does not scroll, no magnifier or selection of the phone comes, and the words follow the finger. All tests used a mouse. The same in "Pages" and "Columns".
 - [ ] A tap on an image shows "Highlight", also on an image that is a link, and a long press still gives the menu of the browser.
+- [ ] A public link ("Share highlights…" in the "More" menu): "Copy" puts it on the clipboard, and the page opens in a browser without a sign-in, in the light and the dark mode of the phone.
 - [ ] The tags of a highlight in the Notebook: a tap on a suggestion adds it and keeps the keyboard open.
 - [ ] The layout "Pages": a swipe and a tap at the edge turn the page, a long press selects text and does not turn it, the text fits when the bars of the browser come and go, and a note of a highlight can be typed with the keyboard open.
 
@@ -206,7 +215,7 @@ The phone layout was only seen in a browser pane of 375 and 320 px that emulates
 - [ ] The PDF reader (`pdf-extract`) gives no text for some fonts, seen with Chinese in a PDF of XeLaTeX. That text is missing in the search. The text view says "Page 2 has no text.", also for a page that is really blank.
 - [ ] Running headers of a PDF that change often (a section of two pages), or that stand on few pages, can stay in the text view. A page number with no pattern too. The heading of a table that repeats on most pages goes.
 - [ ] Listening to the text view of a PDF also speaks the numbers of its footnotes. The PDF does not say which small number is a footnote.
-- [ ] No request log. Add a trace layer for debugging.
+- [ ] No request log. Add a trace layer for debugging. It must leave out what is secret in an address: all after `/s/` (public links) and the ticket of `/exports/download`.
 - [ ] Two servers on one database are not supported. The turns of the users (`db::Turns`) are in the memory of one server. With a second one, a change waits in the database with a connection, for up to 5 seconds, and then says "Try again in a moment". A second one could take jobs safely, but at its start it also queues the running jobs of the first again (`jobs::reset_running`).
 - [ ] In documents of more than 16,000 words, a search for joined words such as `read-later` finds the words anywhere in the text.
 - [ ] `scripts/backup.sh` and `scripts/restore.sh` were tested on macOS with Docker Desktop only. Try both once on a Linux server, and run `shellcheck`.

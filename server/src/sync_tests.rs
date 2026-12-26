@@ -734,7 +734,7 @@ async fn every_column_is_decided() {
         .fetch_all(&t.s.db.pool)
         .await
         .unwrap();
-    assert_eq!(tables, ["doc_tags", "document_images", "documents", "feeds", "highlights", "user_settings", "views"]);
+    assert_eq!(tables, ["doc_tags", "document_images", "documents", "feeds", "highlights", "shares", "user_settings", "views"]);
 }
 
 /// The furthest place gives a number by itself, and is not new content.
@@ -787,6 +787,13 @@ async fn requests_that_change_documents() {
     t.after("POST", "/api/documents/bulk", bulk(json!({ "seen": false })), changes(&["d2"], &[], &[])).await;
     t.after("POST", "/api/documents/bulk", bulk(json!({ "delete": true })), both()).await;
     t.after("POST", "/api/documents/bulk", bulk(json!({ "restore": true })), both()).await;
+
+    // A public link, a new one in its place, and none.
+    t.after("POST", "/api/documents/d1/share", json!(null), d1()).await;
+    t.after("POST", "/api/documents/d1/share", json!(null), d1()).await;
+    t.after("DELETE", "/api/documents/d1/share", json!(null), d1()).await;
+    t.after("DELETE", "/api/documents/d1/share", json!(null), none()).await;
+    t.call("POST", "/api/documents/d1/share", json!(null)).await;
 
     t.after("DELETE", "/api/documents/d1", json!(null), d1()).await;
     t.after("POST", "/api/documents/d1/restore", json!(null), d1()).await;
@@ -1210,6 +1217,10 @@ async fn rows_that_hang_on_a_document() {
         ("UPDATE highlights SET review = 'often'", changes(&[], &[], &["highlights:h"])),
         ("UPDATE highlights SET review = 'often', reviewed_at = now()", changes(&[], &[], &[])),
         ("DELETE FROM highlights", changes(&["d1"], &[], &["-highlights:h"])),
+        ("INSERT INTO shares (user_id, doc_id, token_hash, created_at) VALUES ('a', 'd1', '1', now()), ('a', 'd2', '2', now())", both()),
+        ("UPDATE shares SET token_hash = '3' WHERE doc_id = 'd1'", d1()),
+        ("DELETE FROM shares WHERE doc_id = 'none'", changes(&[], &[], &[])),
+        ("DELETE FROM shares", both()),
     ] {
         t.after_sql(sql, expected).await;
     }
@@ -1236,12 +1247,13 @@ async fn deleting_a_user_leaves_nothing() {
     }
     call(&t.s, &b, "POST", "/api/documents/bd1/highlights", json!({ "text": "x", "start_offset": 0, "end_offset": 1 })).await;
     call(&t.s, &b, "PATCH", "/api/documents/bd1", json!({ "tags": ["x"] })).await;
+    call(&t.s, &b, "POST", "/api/documents/bd1/share", json!(null)).await;
     call(&t.s, &b, "PUT", "/api/settings", json!({ "x": 1 })).await;
     call(&t.s, &b, "POST", "/api/views", json!({ "name": "V", "query": "tag:x" })).await;
     call(&t.s, &b, "DELETE", "/api/documents/bd2?permanent=true", json!(null)).await;
     assert_eq!(t.s.db.count("SELECT count(*) FROM sync_deleted WHERE user_id = 'b'").await, 1);
     t.after("DELETE", "/api/admin/users/b", json!(null), changes(&[], &[], &[])).await;
-    for sql in ["SELECT count(*) FROM sync_state WHERE user_id = 'b'", "SELECT count(*) FROM sync_deleted", "SELECT count(*) FROM documents WHERE user_id = 'b'"] {
+    for sql in ["SELECT count(*) FROM sync_state WHERE user_id = 'b'", "SELECT count(*) FROM sync_deleted", "SELECT count(*) FROM documents WHERE user_id = 'b'", "SELECT count(*) FROM shares WHERE user_id = 'b'"] {
         assert_eq!(t.s.db.count(sql).await, 0, "{sql}");
     }
     // The cascade alone, without the statements of the server before it.
@@ -1249,6 +1261,7 @@ async fn deleting_a_user_leaves_nothing() {
     documents(&t.s, "c", "cd", 3, "inbox", None).await;
     call(&t.s, &c, "POST", "/api/documents/cd1/highlights", json!({ "text": "x", "start_offset": 0, "end_offset": 1 })).await;
     call(&t.s, &c, "PATCH", "/api/documents/cd1", json!({ "tags": ["x"] })).await;
+    call(&t.s, &c, "POST", "/api/documents/cd1/share", json!(null)).await;
     call(&t.s, &c, "POST", "/api/views", json!({ "name": "V", "query": "tag:x" })).await;
     t.after_sql("DELETE FROM documents WHERE user_id = 'c' AND id != 'cd1'", changes(&[], &[], &[])).await;
     let gone = sqlx::query("DELETE FROM users WHERE id = 'c'").execute(&t.s.db.pool).await;
@@ -1642,7 +1655,7 @@ async fn random_step(s: &TestServer, user: &str, token: &str, dice: &mut Dice, s
         ("POST", "/api/documents/bulk".to_string(), json!({ "select": select, "action": action }))
     };
     let path = format!("/api/documents/{doc}");
-    let (method, path, body) = match dice.roll(28) {
+    let (method, path, body) = match dice.roll(30) {
         0 | 1 => ("PATCH", path, json!({ "location": place })),
         2 => ("PATCH", path, json!({ "tags": [tag, "x"] })),
         3 => ("PATCH", path, json!({ "tags": [] })),
@@ -1698,6 +1711,8 @@ async fn random_step(s: &TestServer, user: &str, token: &str, dice: &mut Dice, s
                 _ => ("PATCH", format!("/api/views/{v}"), json!({ "pinned": step % 2 == 0, "sort": "saved" })),
             }
         }
+        27 => ("POST", format!("{path}/share"), json!(null)),
+        28 => ("DELETE", format!("{path}/share"), json!(null)),
         _ => ("PUT", "/api/settings".into(), json!({ "step": step })),
     };
     let (status, v) = s.json(Some(token), method, &path, body).await;

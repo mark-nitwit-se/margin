@@ -65,6 +65,7 @@ const REGISTRY = [
   { id: 'reading.furthest', label: 'Jump to the furthest place, and back', keys: ['g'], fixed: [] },
   { id: 'reading.setFurthest', label: 'Set the furthest place here', keys: [], fixed: [] },
   { id: 'reading.print', label: 'Print', keys: [], fixed: [] },
+  { id: 'reading.share', label: 'Share highlights', keys: [], fixed: [] },
   { id: 'reading.panel', label: 'Toggle the right panel', keys: [']'], fixed: [] },
   { id: 'reading.archive', label: 'Archive', keys: ['e'], fixed: [] },
   { id: 'reading.later', label: 'Later', keys: ['l'], fixed: [] },

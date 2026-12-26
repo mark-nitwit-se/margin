@@ -13,6 +13,7 @@
     ['location', 'inbox, later, shortlist, archive or feed'],
     ['feed', 'true for Feed items, false for Library documents'],
     ['seen', 'true or false'],
+    ['shared', 'true for documents with a public link'],
     ['type', 'article, pdf or rss'],
     ['title, author, site, url, note', 'Text. Use __contains for a part of the text'],
     ['domain', 'A part of the address. domain:substack.com'],
