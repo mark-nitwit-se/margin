@@ -2,6 +2,12 @@ import type { Counts, Doc, Feed, Highlight, ImportRecord, ImportSummary, SavedVi
 
 export const isTauri = '__TAURI_INTERNALS__' in window;
 
+/** True when the page comes from a Margin server itself, not from the desktop app or the Vite dev server. */
+export const servedByServer = !isTauri && !import.meta.env.DEV && location.protocol.startsWith('http');
+
+/** The address to suggest on the connect screen: the server that served the page, or the local default. */
+export const defaultServer = servedByServer ? location.origin : 'http://127.0.0.1:7878';
+
 /**
  * In the app, requests go through the Rust side. The webview does not let a page
  * from the app's own scheme call a plain http server on a different host.

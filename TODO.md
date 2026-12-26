@@ -111,7 +111,6 @@ No agent can see the app window, so a person must check these.
 
 ### UI
 
-- [ ] The web app that a server serves suggests `http://127.0.0.1:7878` as the server address. It should suggest the address it was opened from.
 - [ ] Svelte compiler warnings: `class:` and `{@const}` are deprecated. About 40 warnings. Migrate in one pass.
 - [ ] The reading progress of a PDF is not exactly stable across zoom levels.
 - [ ] A PDF selection that crosses a page which is not rendered skips that page.

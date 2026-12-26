@@ -1,4 +1,4 @@
-import { api, ApiError, configure, type ListParams } from './api';
+import { api, ApiError, configure, defaultServer, servedByServer, type ListParams } from './api';
 import type { Counts, Doc, Feed, ImportRecord, LibraryMode, Location, SavedView, Settings, Tag, View } from './types';
 
 const CONN_KEY = 'margin.connection';
@@ -119,8 +119,12 @@ class AppState {
     if (saved) {
       const { server, token } = JSON.parse(saved);
       await this.connect(server, token);
+    } else if (servedByServer) {
+      // The server that served this page is the server to use. If it needs a token, the connect screen asks for it.
+      await this.connect(defaultServer, '');
+      if (!this.connected) this.connectError = '';
     } else {
-      this.server = 'http://127.0.0.1:7878';
+      this.server = defaultServer;
     }
   }
 

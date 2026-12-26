@@ -1,8 +1,9 @@
 <script lang="ts">
   import { app } from '../lib/state.svelte';
+  import { defaultServer } from '../lib/api';
   import { BookOpenText } from '@lucide/svelte';
 
-  let server = $state(app.server || 'http://127.0.0.1:7878');
+  let server = $state(app.server || defaultServer);
   let token = $state(app.token);
 </script>
 

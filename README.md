@@ -21,7 +21,7 @@ cp .env.example .env      # set MARGIN_TOKEN and POSTGRES_PASSWORD in it
 docker compose up -d      # the first start builds the image, which takes some minutes
 ```
 
-Open `http://<your server>:3030`. Type that same address as the server address, and the value of `MARGIN_TOKEN` as the token. `.env.example` explains the other settings, such as the port.
+Open `http://<your server>:3030`. The server address is filled in for you. Type the value of `MARGIN_TOKEN` as the token. `.env.example` explains the other settings, such as the port.
 
 Everything is in `./margin-data`: `app` has the uploaded files, `postgres` has the database. To back up while Margin runs:
 
