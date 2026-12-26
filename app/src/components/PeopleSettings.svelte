@@ -300,7 +300,7 @@
   }
   li.actions {
     display: grid;
-    background: rgba(4, 9, 16, 0.35);
+    background: var(--well);
   }
   .tag {
     padding: 1px 7px;
@@ -308,7 +308,7 @@
     font-size: 10.5px;
     font-weight: 650;
     color: var(--muted);
-    background: rgba(125, 170, 215, 0.12);
+    background: var(--tint);
   }
   .tag.accent {
     color: var(--accent);
@@ -316,7 +316,7 @@
   }
   .tag.red {
     color: var(--danger);
-    background: rgba(255, 107, 107, 0.13);
+    background: var(--danger-soft);
   }
   .toggle {
     display: flex;

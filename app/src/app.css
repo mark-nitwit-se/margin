@@ -1,24 +1,318 @@
+/*
+ * Every colour of the app is a token here, with a value for each theme. A component never has a colour of its own.
+ * `data-theme` on <html> says which theme it is (`lib/theme.ts`). The dark theme is the default.
+ */
 :root {
-  --bg: #060a11;
-  --panel: rgba(15, 23, 36, 0.74);
-  --panel-solid: #0d1522;
-  --panel-hover: rgba(34, 50, 74, 0.55);
-  --border: rgba(125, 170, 215, 0.13);
-  --border-strong: rgba(125, 170, 215, 0.26);
-  --text: #e7eef6;
-  --muted: #8d9db1;
-  --faint: #5a6a7f;
-  --accent: #2bb8f2;
-  --accent-soft: rgba(43, 184, 242, 0.14);
-  --accent-ink: #03131d;
-  --danger: #ff6b6b;
-  --ok: #4ad295;
   --radius: 12px;
   --radius-sm: 8px;
   --sans: -apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, sans-serif;
   --serif: 'Iowan Old Style', 'Charter', 'Palatino Linotype', Palatino, Georgia, serif;
   --mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+
+  /* The same in all themes. The page of a PDF is an image of the file, so what is painted on it does not change. */
+  --paper: #fff;
+  --paper-selection: rgba(43, 140, 242, 0.3);
+  --hl-yellow: 250, 204, 80;
+  --hl-green: 96, 211, 148;
+  --hl-blue: 80, 170, 255;
+  --hl-pink: 255, 120, 170;
+
+  --bg: #060a11;
+  --glow-top: rgba(34, 92, 150, 0.33);
+  --glow-bottom: rgba(24, 70, 120, 0.24);
+  --glow-middle: rgba(20, 40, 70, 0.18);
+
+  /* Surfaces. */
+  --panel: rgba(15, 23, 36, 0.74);
+  --panel-solid: #0d1522;
+  --panel-hover: rgba(34, 50, 74, 0.55);
+  --reader: rgba(10, 16, 26, 0.86);
+  --raised: #14213a;
+  --toast: #16233a;
+  --pill: rgba(6, 10, 17, 0.78);
+  --overlay: rgba(2, 5, 10, 0.6);
+  --drop: rgba(4, 14, 24, 0.82);
+
+  /* Fields, and boxes that lie deeper than their card. */
+  --field: rgba(4, 9, 16, 0.6);
+  --field-soft: rgba(4, 9, 16, 0.5);
+  --well-strong: rgba(4, 9, 16, 0.45);
+  --well: rgba(4, 9, 16, 0.35);
+  --well-soft: rgba(4, 9, 16, 0.3);
+
+  /* Buttons, keys, tags and tracks. */
+  --button: rgba(125, 170, 215, 0.06);
+  --button-hover: rgba(125, 170, 215, 0.14);
+  --key: rgba(125, 170, 215, 0.08);
+  --tint: rgba(125, 170, 215, 0.12);
+  --track: rgba(125, 170, 215, 0.16);
+  --track-hover: rgba(125, 170, 215, 0.3);
+
+  --border: rgba(125, 170, 215, 0.13);
+  --border-strong: rgba(125, 170, 215, 0.26);
+
+  /* Text, from strong to weak. The middle ones differ a little from place to place. */
+  --strong: #fff;
+  --quote: #f1f5fa;
+  --text: #e7eef6;
+  --excerpt: #e2e9f1;
+  --menu: #c9d4e1;
+  --detail: #c6d2df;
+  --nav: #c3cfdd;
+  --muted: #8d9db1;
+  --faint: #5a6a7f;
+
+  --accent: #2bb8f2;
+  --accent-hover: #55c8f6;
+  --accent-soft: rgba(43, 184, 242, 0.14);
+  --accent-faint: rgba(43, 184, 242, 0.07);
+  --accent-line: rgba(43, 184, 242, 0.3);
+  --accent-ink: #03131d;
+  /* A key on a button in the accent colour. */
+  --accent-key: rgba(0, 0, 0, 0.1);
+  --accent-key-line: rgba(0, 0, 0, 0.25);
+  --selection: rgba(43, 184, 242, 0.35);
+
+  --danger: #ff6b6b;
+  --danger-hover: #ff8585;
+  --danger-soft: rgba(255, 107, 107, 0.13);
+  --danger-line: rgba(255, 107, 107, 0.5);
+  --danger-text: #ffc4c4;
+  --danger-ink: #230606;
+  --ok: #4ad295;
+  --gold: #e9c46a;
+  --favorite: #ff7a9c;
+
+  /* The text of an article. */
+  --article: #dfe7f0;
+  --article-link: #7fd3f7;
+  --article-link-line: rgba(127, 211, 247, 0.4);
+  --article-quote: #b9c6d6;
+  --code: rgba(2, 6, 12, 0.7);
+  --query: #9fd8f5;
+  /* How strong a highlight is: its background, its line, and its background under the mouse. */
+  --hl-fill: 0.26;
+  --hl-line: 0.75;
+  --hl-strong: 0.48;
+  /* The bar or dot that shows the colour of a highlight beside its text. */
+  --bar-yellow: rgb(var(--hl-yellow));
+  --bar-green: rgb(var(--hl-green));
+  --bar-blue: rgb(var(--hl-blue));
+  --bar-pink: rgb(var(--hl-pink));
+  /* The colours that are not chosen, and the text of a done item. */
+  --dot-rest: 0.6;
+  --done-text: 0.65;
+
+  /* A cover without an image: saturation and lightness. Each document has its own hue. */
+  --cover-ink: 80%, 88%, 0.95;
+  --cover-glow: 70%, 52%, 0.75;
+  --cover-from: 45%, 24%;
+  --cover-to: 55%, 13%;
+  --cover-line: rgba(255, 255, 255, 0.07);
+
+  --shadow-dialog: 0 30px 80px rgba(0, 0, 0, 0.6);
+  --shadow-menu: 0 18px 50px rgba(0, 0, 0, 0.55);
+  --shadow-note: 0 16px 44px rgba(0, 0, 0, 0.6);
+  --shadow-toast: 0 12px 32px rgba(0, 0, 0, 0.5);
+  --shadow-row: 0 6px 18px rgba(0, 0, 0, 0.4);
+  --shadow-page: 0 6px 26px rgba(0, 0, 0, 0.45);
+  --shadow-card: none;
+  --glow: 0 0 8px var(--accent);
   color-scheme: dark;
+}
+
+:root[data-theme='light'] {
+  --bg: #e9eef3;
+  --glow-top: rgba(120, 180, 225, 0.3);
+  --glow-bottom: rgba(140, 185, 220, 0.24);
+  --glow-middle: rgba(255, 255, 255, 0.4);
+
+  --panel: rgba(252, 253, 253, 0.84);
+  --panel-solid: #fcfdfd;
+  --panel-hover: rgba(30, 80, 125, 0.08);
+  --reader: rgba(251, 251, 249, 0.96);
+  --raised: #ffffff;
+  --toast: #ffffff;
+  --pill: rgba(252, 253, 253, 0.88);
+  --overlay: rgba(28, 42, 58, 0.36);
+  --drop: rgba(240, 247, 251, 0.9);
+
+  --field: rgba(255, 255, 255, 0.85);
+  --field-soft: rgba(255, 255, 255, 0.7);
+  --well-strong: rgba(30, 70, 110, 0.06);
+  --well: rgba(30, 70, 110, 0.04);
+  --well-soft: rgba(30, 70, 110, 0.03);
+
+  --button: rgba(30, 70, 110, 0.04);
+  --button-hover: rgba(30, 70, 110, 0.1);
+  --key: rgba(30, 70, 110, 0.06);
+  --tint: rgba(30, 70, 110, 0.09);
+  --track: rgba(30, 70, 110, 0.16);
+  --track-hover: rgba(30, 70, 110, 0.32);
+
+  --border: rgba(30, 60, 95, 0.14);
+  --border-strong: rgba(30, 60, 95, 0.27);
+
+  --strong: #0b1420;
+  --quote: #16202c;
+  --text: #1a2431;
+  --excerpt: #1f2a38;
+  --menu: #2b3848;
+  --detail: #2b3848;
+  --nav: #303e4f;
+  --muted: #4f5f72;
+  --faint: #6b7a8c;
+
+  --accent: #04658f;
+  --accent-hover: #0a78a8;
+  --accent-soft: rgba(4, 118, 168, 0.12);
+  --accent-faint: rgba(4, 118, 168, 0.07);
+  --accent-line: rgba(4, 118, 168, 0.32);
+  --accent-ink: #ffffff;
+  --accent-key: rgba(0, 0, 0, 0.12);
+  --accent-key-line: rgba(255, 255, 255, 0.35);
+  --selection: rgba(43, 160, 220, 0.3);
+
+  --danger: #b3261e;
+  --danger-hover: #c93a31;
+  --danger-soft: rgba(179, 38, 30, 0.1);
+  --danger-line: rgba(179, 38, 30, 0.45);
+  --danger-text: #8f1d17;
+  --danger-ink: #ffffff;
+  --ok: #1b7f4f;
+  --gold: #8a6100;
+  --favorite: #c92a57;
+
+  --article: #222c38;
+  --article-link: #02506f;
+  --article-link-line: rgba(2, 80, 111, 0.4);
+  --article-quote: #4a596b;
+  --code: rgba(30, 70, 110, 0.06);
+  --query: #0a5a80;
+  --hl-fill: 0.38;
+  --hl-line: 0.95;
+  --hl-strong: 0.56;
+  /* The bar or dot that shows the colour of a highlight beside its text. */
+  --bar-yellow: #947215;
+  --bar-green: #258751;
+  --bar-blue: #1e7ad0;
+  --bar-pink: #e0296d;
+  /* The colours that are not chosen, and the text of a done item. */
+  --dot-rest: 1;
+  --done-text: 0.9;
+
+  --cover-ink: 65%, 17%, 0.95;
+  --cover-glow: 75%, 82%, 0.8;
+  --cover-from: 50%, 84%;
+  --cover-to: 45%, 74%;
+  --cover-line: rgba(20, 45, 75, 0.12);
+
+  --shadow-dialog: 0 24px 70px rgba(25, 45, 70, 0.28);
+  --shadow-menu: 0 14px 40px rgba(25, 45, 70, 0.22);
+  --shadow-note: 0 12px 36px rgba(25, 45, 70, 0.24);
+  --shadow-toast: 0 10px 28px rgba(25, 45, 70, 0.22);
+  --shadow-row: 0 4px 14px rgba(25, 45, 70, 0.16);
+  --shadow-page: 0 3px 16px rgba(25, 45, 70, 0.2);
+  --shadow-card: 0 1px 3px rgba(25, 45, 70, 0.07);
+  --glow: none;
+  color-scheme: light;
+}
+
+:root[data-theme='sepia'] {
+  --bg: #e6d9bd;
+  --glow-top: rgba(255, 240, 205, 0.5);
+  --glow-bottom: rgba(205, 170, 115, 0.18);
+  --glow-middle: rgba(255, 246, 224, 0.3);
+
+  --panel: rgba(248, 241, 224, 0.84);
+  --panel-solid: #f8f1e0;
+  --panel-hover: rgba(125, 85, 35, 0.1);
+  --reader: rgba(244, 236, 216, 0.96);
+  --raised: #fcf6e8;
+  --toast: #fcf6e8;
+  --pill: rgba(248, 241, 224, 0.9);
+  --overlay: rgba(62, 44, 22, 0.38);
+  --drop: rgba(248, 239, 217, 0.92);
+
+  --field: rgba(255, 251, 241, 0.75);
+  --field-soft: rgba(255, 251, 241, 0.6);
+  --well-strong: rgba(125, 85, 35, 0.08);
+  --well: rgba(125, 85, 35, 0.055);
+  --well-soft: rgba(125, 85, 35, 0.04);
+
+  --button: rgba(125, 85, 35, 0.05);
+  --button-hover: rgba(125, 85, 35, 0.13);
+  --key: rgba(125, 85, 35, 0.07);
+  --tint: rgba(125, 85, 35, 0.1);
+  --track: rgba(125, 85, 35, 0.2);
+  --track-hover: rgba(125, 85, 35, 0.36);
+
+  --border: rgba(110, 75, 30, 0.18);
+  --border-strong: rgba(110, 75, 30, 0.33);
+
+  --strong: #2a1c0e;
+  --quote: #35261a;
+  --text: #3a2b1c;
+  --excerpt: #3f2f1f;
+  --menu: #4a3826;
+  --detail: #4a3826;
+  --nav: #4e3c29;
+  --muted: #66523a;
+  --faint: #806a4e;
+
+  --accent: #8a430f;
+  --accent-hover: #a05418;
+  --accent-soft: rgba(160, 82, 20, 0.13);
+  --accent-faint: rgba(160, 82, 20, 0.08);
+  --accent-line: rgba(160, 82, 20, 0.35);
+  --accent-ink: #fff9ec;
+  --accent-key: rgba(0, 0, 0, 0.12);
+  --accent-key-line: rgba(255, 249, 236, 0.35);
+  --selection: rgba(200, 130, 50, 0.32);
+
+  --danger: #a3221b;
+  --danger-hover: #b8352d;
+  --danger-soft: rgba(163, 34, 27, 0.11);
+  --danger-line: rgba(163, 34, 27, 0.45);
+  --danger-text: #861a14;
+  --danger-ink: #fff9ec;
+  --ok: #4a6b1f;
+  --gold: #805500;
+  --favorite: #b32650;
+
+  --article: #3f2f1f;
+  --article-link: #743509;
+  --article-link-line: rgba(116, 53, 9, 0.4);
+  --article-quote: #644f37;
+  --code: rgba(125, 85, 35, 0.09);
+  --query: #7a3d10;
+  --hl-fill: 0.42;
+  --hl-line: 0.95;
+  --hl-strong: 0.6;
+  /* The bar or dot that shows the colour of a highlight beside its text. */
+  --bar-yellow: #927015;
+  --bar-green: #258550;
+  --bar-blue: #1d76ca;
+  --bar-pink: #df2067;
+  /* The colours that are not chosen, and the text of a done item. */
+  --dot-rest: 1;
+  --done-text: 0.9;
+
+  --cover-ink: 50%, 15%, 0.95;
+  --cover-glow: 60%, 78%, 0.7;
+  --cover-from: 38%, 77%;
+  --cover-to: 34%, 67%;
+  --cover-line: rgba(90, 60, 20, 0.16);
+
+  --shadow-dialog: 0 24px 70px rgba(70, 45, 15, 0.32);
+  --shadow-menu: 0 14px 40px rgba(70, 45, 15, 0.26);
+  --shadow-note: 0 12px 36px rgba(70, 45, 15, 0.28);
+  --shadow-toast: 0 10px 28px rgba(70, 45, 15, 0.26);
+  --shadow-row: 0 4px 14px rgba(70, 45, 15, 0.18);
+  --shadow-page: 0 3px 16px rgba(70, 45, 15, 0.24);
+  --shadow-card: 0 1px 3px rgba(70, 45, 15, 0.08);
+  --glow: none;
+  color-scheme: light;
 }
 
 * {
@@ -37,9 +331,9 @@ body {
   font-size: 13.5px;
   color: var(--text);
   background:
-    radial-gradient(1100px 600px at 78% -10%, rgba(34, 92, 150, 0.33), transparent 62%),
-    radial-gradient(800px 520px at 8% 108%, rgba(24, 70, 120, 0.24), transparent 60%),
-    radial-gradient(600px 400px at 50% 40%, rgba(20, 40, 70, 0.18), transparent 70%),
+    radial-gradient(1100px 600px at 78% -10%, var(--glow-top), transparent 62%),
+    radial-gradient(800px 520px at 8% 108%, var(--glow-bottom), transparent 60%),
+    radial-gradient(600px 400px at 50% 40%, var(--glow-middle), transparent 70%),
     var(--bg);
   background-attachment: fixed;
   -webkit-font-smoothing: antialiased;
@@ -70,7 +364,7 @@ a {
 }
 
 ::selection {
-  background: rgba(43, 184, 242, 0.35);
+  background: var(--selection);
 }
 
 ::-webkit-scrollbar {
@@ -78,13 +372,13 @@ a {
   height: 10px;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(125, 170, 215, 0.16);
+  background: var(--track);
   border-radius: 10px;
   border: 2px solid transparent;
   background-clip: padding-box;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(125, 170, 215, 0.3);
+  background: var(--track-hover);
   background-clip: padding-box;
   border: 2px solid transparent;
 }
@@ -93,6 +387,7 @@ a {
   background: var(--panel);
   border: 1px solid var(--border);
   border-radius: var(--radius);
+  box-shadow: var(--shadow-card);
   backdrop-filter: blur(18px);
   -webkit-backdrop-filter: blur(18px);
 }
@@ -105,13 +400,13 @@ a {
   padding: 0 12px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-strong);
-  background: rgba(125, 170, 215, 0.06);
+  background: var(--button);
   font-weight: 550;
   white-space: nowrap;
   transition: background 0.12s, border-color 0.12s;
 }
 .btn:hover {
-  background: rgba(125, 170, 215, 0.14);
+  background: var(--button-hover);
 }
 .btn.primary {
   background: var(--accent);
@@ -119,7 +414,7 @@ a {
   color: var(--accent-ink);
 }
 .btn.primary:hover {
-  background: #55c8f6;
+  background: var(--accent-hover);
 }
 .btn.danger {
   color: var(--danger);
@@ -151,7 +446,7 @@ a {
   padding: 0 11px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-strong);
-  background: rgba(4, 9, 16, 0.6);
+  background: var(--field);
   outline: none;
 }
 textarea.input {
@@ -173,7 +468,7 @@ kbd {
   padding: 2px 5px;
   border-radius: 5px;
   border: 1px solid var(--border-strong);
-  background: rgba(125, 170, 215, 0.08);
+  background: var(--key);
   color: var(--muted);
   text-align: center;
   display: inline-block;
@@ -208,7 +503,7 @@ kbd {
   display: grid;
   place-items: start center;
   padding-top: 14vh;
-  background: rgba(2, 5, 10, 0.6);
+  background: var(--overlay);
   backdrop-filter: blur(3px);
 }
 .dialog {
@@ -216,7 +511,7 @@ kbd {
   background: var(--panel-solid);
   border: 1px solid var(--border-strong);
   border-radius: 14px;
-  box-shadow: 0 30px 80px rgba(0, 0, 0, 0.6);
+  box-shadow: var(--shadow-dialog);
   overflow: hidden;
 }
 

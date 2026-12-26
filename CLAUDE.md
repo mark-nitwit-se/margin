@@ -7,7 +7,7 @@ A self-hosted read-later app in the style of Readwise Reader: save links, PDFs a
 - No AI or LLM features. They are out of scope on purpose.
 - No EPUB support in v1.
 - macOS first. Windows, Linux, Android and iOS come later, so do not add macOS-only code to the UI or the server.
-- The look follows BookOrbit: dark navy, cyan accent, glass cards, a serif face for reading and quotes. Reuse the tokens in `app/src/app.css`.
+- The look follows BookOrbit: dark navy, cyan accent, glass cards, a serif face for reading and quotes. That is the dark theme, which is the default. There is also a light and a sepia theme. Every colour is a token in `app/src/app.css`, with a value for each theme.
 
 ## Direction
 
@@ -56,6 +56,7 @@ A self-hosted read-later app in the style of Readwise Reader: save links, PDFs a
 | `app/src/lib/home.ts` | The sections of Home: the built-in ones, and their order from the settings and the views. Pure functions. |
 | `app/src/lib/shortcuts.ts` | The registry of keyboard shortcuts, and which key means which action for this user. Pure functions. |
 | `app/src/lib/layout.svelte.ts` | The widths of the layout for code (`phone`, `narrow`, `shortBar`). The styles have the same widths. |
+| `app/src/lib/theme.ts` | Shows the theme (`data-theme` on `<html>`), and keeps it on this device for the next start |
 | `app/src/lib/images.ts` | Puts the stored copies of images in an article |
 | `app/src/components/` | Screens and widgets. `Reader.svelte` is the reading view. |
 | `app/src-tauri/` | Tauri 2 shell. Thin: plugins only, no app logic. |
@@ -113,6 +114,7 @@ On this machine a hook blocks type checks, tests and builds unless the Bash time
 - **In the Tauri app**, requests go through `tauri-plugin-http` and external links through `tauri-plugin-opener`. `api.ts` and `util.ts` pick the right path; components must not call `fetch` or `window.open` themselves.
 - **Sign-in in the UI.** `app.screen` says what the window shows. A 401 for a session goes to the sign-in screen by itself. `reset()` in `state.svelte.ts` forgets everything of the user, so new state about a user must be cleared there too.
 - **Narrow windows.** Three widths. Up to 760 px: the phone layout, with the sidebar as a menu (`phone` in `layout.svelte.ts`). Up to 899 px, which is narrower than the smallest window of the desktop app: the panel of the reader opens over the text (`narrow`). Up to 1050 px: rows that do not fit beside the sidebar wrap (the search header, feeds, people). From 900 px the reader does not change, because nobody can look at the desktop window. Rules that several components need are at the end of `app.css` (dialogs, sizes for a finger, `.scroll-x` for a row that scrolls sideways, `.screen-title` for a heading that the top bar already shows). A rule for one component is in that component. No control may need hover: on a touch screen a visible button must reach it. Check each new screen at 375x812 and 320x640 with `resize_window`, and reload after the switch: the page must not scroll sideways (`document.documentElement.scrollWidth <= innerWidth`).
+- **Themes.** No component has a hard-coded colour, also not black or white: use a token of `app.css`, and give a new token a value in each theme. The setting `theme` belongs to the user. `margin.theme` in `localStorage` has a copy for this device: the script in `index.html` reads it before the first paint, and it stays after a sign-out. That script has a copy of `--bg` of each theme, so change both. Check a new screen in all three themes. Text needs a contrast of 4.5:1, and `--faint` 3:1.
 - **Keyboard first.** Each action has a single-key shortcut, and the user can change it. A new shortcut is a new entry in `shortcuts.ts`, and its handler (`App.svelte`, `DocList.svelte` or `Reader.svelte`) asks for the action with `app.actionFor`. No handler compares letters. Help and Settings show it by themselves. Text that names a key takes it from `app.keyOf` or `app.withKey`, because it can be another key or none. Add the action to the command palette when it fits.
 
 ## Conventions

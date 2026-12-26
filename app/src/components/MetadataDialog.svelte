@@ -143,10 +143,6 @@
     grid-template-columns: minmax(0, 1fr) 170px;
     gap: 12px;
   }
-  /* The calendar button of the browser. */
-  input[type='date'] {
-    color-scheme: dark;
-  }
   .err {
     color: var(--danger);
   }

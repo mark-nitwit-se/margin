@@ -2,6 +2,7 @@ import { api, ApiError, configure, defaultServer, isSessionError, servedByServer
 import { hideSection, homeSections, moveSection, putViewLast, readLayout, type HomeSection } from './home';
 import { findAction, mainKeySign, readShortcuts, resolveKeys, type ActionId, type Scope } from './shortcuts';
 import type { AccountLink, Counts, Digest, Doc, Feed, FeedFolder, HomeLayout, ImportRecord, LibraryMode, Location, Metadata, SavedView, Settings, Shortcuts, SignedIn, Tag, User, View } from './types';
+import { applyTheme, readTheme } from './theme';
 import { documents, parseAccountLink, today } from './util';
 
 const CONN_KEY = 'margin.connection';
@@ -21,6 +22,7 @@ export const LOCATION_LABEL: Record<Location, string> = {
 };
 
 const DEFAULT_SETTINGS: Settings = {
+  theme: 'dark',
   libraryMode: 'triage',
   font: 'serif',
   fontSize: 19,
@@ -371,8 +373,9 @@ class AppState {
     configure(this.server, this.token);
     const [user, settings] = await Promise.all([api.me(), api.settings()]);
     this.user = user;
-    this.settings = { ...DEFAULT_SETTINGS, ...settings, home: readLayout(settings.home), shortcuts: readShortcuts(settings.shortcuts) };
+    this.settings = { ...DEFAULT_SETTINGS, ...settings, theme: readTheme(settings.theme), home: readLayout(settings.home), shortcuts: readShortcuts(settings.shortcuts) };
     this.savedHome = this.settings.home;
+    applyTheme(this.settings.theme);
     this.screen = 'app';
     await this.refreshMeta();
   }
@@ -421,7 +424,10 @@ class AppState {
     }, () => {});
   }
 
-  /** Forgets everything of the user, so that the next one does not see it, or save it as their own. */
+  /**
+   * Forgets everything of the user, so that the next one does not see it, or save it as their own.
+   * The theme on the screen stays: it is a choice for this device too, and the sign-in screen has it.
+   */
   private reset() {
     clearTimeout(this.settingsTimer);
     clearTimeout(this.pollTimer);
@@ -1021,8 +1027,10 @@ class AppState {
   }
 
   /** Changes settings here, and saves them after a moment without another change. */
-  updateSettings(patch: Partial<Settings>, wait = 400) {
+  /** A theme is saved at once: after a reload the theme from the server wins over the one on the device. */
+  updateSettings(patch: Partial<Settings>, wait = patch.theme ? 0 : 400) {
     this.settings = { ...this.settings, ...patch };
+    if (patch.theme) applyTheme(patch.theme);
     clearTimeout(this.settingsTimer);
     this.settingsTimer = setTimeout(() => this.saveSettings(), wait);
   }

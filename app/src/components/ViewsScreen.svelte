@@ -162,7 +162,7 @@
     height: 34px;
   }
   code {
-    color: #9fd8f5;
+    color: var(--query);
   }
   .row {
     display: flex;

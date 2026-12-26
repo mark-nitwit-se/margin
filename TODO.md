@@ -38,7 +38,6 @@ BookOrbit is the model for how the project is packaged and run, as well as for t
 
 ### Reading
 
-- [ ] **Light and sepia themes.** The app is dark only. Also an automatic mode that follows the system.
 - [ ] **Find in document** (`Cmd+F`).
 - [ ] **Furthest progress and last position.** Reader keeps both, with a button to jump back. Margin stores the current position only.
 - [ ] **PDF text view.** Reflow a PDF into ordinary text, so that the typography settings apply. Also a snapshot tool for figures, and a download with annotations.
@@ -94,6 +93,7 @@ No agent can see the app window, so a person must check these.
 - [ ] `#` with Shift now deletes in a list and in the reader (on a US keyboard it did nothing before), and Undo (`Z`) brings the document back.
 - [ ] The single-key shortcuts work in the macOS WebKit engine, also `?`. In Settings, Keyboard, a changed key works at once and after a restart, and `⌘K` during "Press a key" does not open the palette.
 - [ ] `Shift+B` opens "Bulk actions" in a list. The arrow keys, Enter and Escape work in each step, the tag field suggests tags, Enter held down does not also confirm, and Undo (`Z`) brings everything back.
+- [ ] Each theme (Settings, General) in the app: the area behind the traffic light buttons, the scrollbars, the date picker and the menus of fields fit the theme, and Automatic follows the system. At the start the window is dark for a moment, because `backgroundColor` in `tauri.conf.json` is fixed.
 
 ### To check by hand in Chrome
 
@@ -113,6 +113,7 @@ The phone layout was only seen in a browser pane of 375 and 320 px that emulates
 - [ ] Select text in an article and in a PDF by a long press, move the ends, and tap "Highlight". The menu of the system must not cover the button, and the tap must not lose the selection.
 - [ ] The on-screen keyboard with a dialog open (Add a link, the palette, Edit metadata): the field and the buttons stay in reach. Safari must not zoom in on a field.
 - [ ] The notch and the home indicator: the top bar, the menu, the reader bar and the toasts stay clear of them, also when the bars of Safari come and go.
+- [ ] The bars of Safari take the colour of the theme, also after a change of the theme and in the automatic mode.
 - [ ] The menu: open it, scroll it, and close it with a tap beside it. The screen behind it must not scroll.
 - [ ] The Shortcut from "Save from an iPhone" in the README works from Safari on the owner's iPhone. Not tried: sharing from another app.
 - [ ] Scroll a list, the pinned views and a wide table with a finger, and zoom in with two fingers.
@@ -154,6 +155,7 @@ The phone layout was only seen in a browser pane of 375 and 320 px that emulates
 
 ### UI
 
+- [ ] In the dark theme, the weakest text (`--faint`) has a contrast below 3:1 on the page background and on the focused row (2.7:1), and an article text on a yellow highlight under the mouse has 4.1:1. The other themes pass.
 - [ ] Feed folders whose names differ only in capitals are two folders. Nothing warns about it.
 - [ ] A slow answer to a feed list request can put an older list back for a moment (no sequence counter for `feeds`).
 - [ ] A new subscription starts without a folder. Its folder is chosen in the list after that.
@@ -167,7 +169,7 @@ The phone layout was only seen in a browser pane of 375 and 320 px that emulates
 - [ ] Home reloads on each drop in the processing count during a large import.
 - [ ] The sections of Home are moved with buttons only. Drag them too.
 - [ ] The Daily Digest has no button for another selection, no choice of how many documents it has, and no email.
-- [ ] A save sends all settings, so a window that was open before a change on another device puts the old settings back (also the layout of Home and the changed keys) when something is changed in it.
+- [ ] A save sends all settings, so a window that was open before a change on another device puts the old settings back (also the layout of Home, the changed keys and the theme) when something is changed in it.
 - [ ] Imported feeds have no live progress in the import history.
 - [ ] Keyboard paragraph focus (arrow keys, then `H`) does not work in PDFs.
 - [ ] The reading view has no "next document" and "previous document" keys.
@@ -178,9 +180,11 @@ The phone layout was only seen in a browser pane of 375 and 320 px that emulates
 - [ ] The setting "Highlight on selection" does nothing for a finger: a finger selection always waits for the "Highlight" button.
 - [ ] The cover image of some documents is a low quality site logo. Prefer an image from the article.
 
+- [ ] The focus ring of a button (after Tab) is the one of the browser. On light and sepia its contrast with the panel is about 2:1. A ring in the accent colour would fix it, added so that dark does not change.
+- [ ] In light and sepia, the yellow dot and bar of a highlight are a brownish gold, so that they can be seen on paper. They do not look like the yellow of the highlight itself.
 - [ ] The default letters do not work on a keyboard layout without Latin letters, such as Russian or Greek. A user can give each action a key of that layout in Settings. A fallback to the place of the key (`e.code`) would fix it.
 - [ ] A sign that needs AltGr or Option, such as `]` or `#` on some layouts, is not seen as a key on macOS and Windows, because it comes with Alt. The user has to choose another key.
-- [ ] A save of changed keys that fails says nothing. The next save of any setting sends them again.
+- [ ] A save of changed keys or of the theme that fails says nothing. The next save of any setting sends them again. Without one, the old keys and the old theme are back at the next start.
 - [ ] Undo of an edit that was made before a retry, or before the full article of a feed item came, puts back the values from before that. The title can be the address again.
 - [ ] A row stays where it is after an edit of its metadata, also when it does not match the view or the search any more. The next load of the list moves it.
 - [ ] A change whose answer is lost (the connection breaks after the server did it) has no undo.

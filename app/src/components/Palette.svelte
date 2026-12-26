@@ -2,7 +2,8 @@
   import { onMount } from 'svelte';
   import { api } from '../lib/api';
   import { app, LOCATION_LABEL, MODES } from '../lib/state.svelte';
-  import type { Doc, LibraryMode } from '../lib/types';
+  import { THEMES } from '../lib/theme';
+  import type { Doc, LibraryMode, Theme } from '../lib/types';
   import { FileText, Search, Zap } from '@lucide/svelte';
 
   let { onupload }: { onupload: () => void } = $props();
@@ -43,6 +44,7 @@
     { label: 'Show keyboard shortcuts', keys: app.keyOf('everywhere.help'), run: () => (app.helpOpen = true) },
     { label: 'Change keyboard shortcuts', run: () => app.navigate({ kind: 'settings', tab: 'keyboard' }) },
     ...(Object.keys(MODES) as LibraryMode[]).map((m) => ({ label: `Library mode: ${MODES[m].label} (${MODES[m].blurb})`, run: () => app.setLibraryMode(m) })),
+    ...(Object.keys(THEMES) as Theme[]).map((theme) => ({ label: `Theme: ${THEMES[theme]}`, run: () => app.updateSettings({ theme }) })),
     ...app.views.map((v) => ({ label: `View: ${v.name}`, run: () => app.navigate({ kind: 'view', id: v.id }) })),
     { label: 'Manage filtered views', run: () => app.navigate({ kind: 'views' }) },
     ...app.folders.map((f) => ({ label: `Feed folder: ${f.name}`, run: () => app.navigate({ kind: 'feed', folder: f.name, unseenOnly: false }) })),
@@ -156,7 +158,7 @@
     padding: 0 10px;
     border-radius: 8px;
     text-align: left;
-    color: #c9d4e1;
+    color: var(--menu);
   }
   button :global(svg) {
     color: var(--faint);
@@ -170,7 +172,7 @@
   }
   button.on {
     background: var(--accent-soft);
-    color: #fff;
+    color: var(--strong);
   }
   button.on :global(svg) {
     color: var(--accent);

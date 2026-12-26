@@ -31,11 +31,11 @@
     place-items: center;
     overflow: hidden;
     border-radius: 8px;
-    color: hsla(var(--h), 80%, 88%, 0.95);
+    color: hsla(var(--h), var(--cover-ink));
     background:
-      radial-gradient(120% 90% at 20% 10%, hsla(var(--h), 70%, 52%, 0.75), transparent 60%),
-      linear-gradient(150deg, hsl(var(--h), 45%, 24%), hsl(calc(var(--h) + 50), 55%, 13%));
-    border: 1px solid rgba(255, 255, 255, 0.07);
+      radial-gradient(120% 90% at 20% 10%, hsla(var(--h), var(--cover-glow)), transparent 60%),
+      linear-gradient(150deg, hsl(var(--h), var(--cover-from)), hsl(calc(var(--h) + 50), var(--cover-to)));
+    border: 1px solid var(--cover-line);
   }
   .row {
     width: 76px;
@@ -45,6 +45,8 @@
     width: 100%;
     aspect-ratio: 16 / 10;
     border-radius: 10px;
+    /* The name is also the one of a glass card in app.css. */
+    box-shadow: none;
   }
   .hero {
     width: 132px;

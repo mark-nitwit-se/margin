@@ -13,6 +13,7 @@
     TriangleAlert, Heart, X, ZoomIn, ZoomOut,
   } from '@lucide/svelte';
   import TagEditor from './TagEditor.svelte';
+  import ThemeChoice from './ThemeChoice.svelte';
   import PdfView from './PdfView.svelte';
 
   let { id }: { id: string } = $props();
@@ -648,6 +649,7 @@
     {#if typeOpen}
       <div class="type card">
         {#if shortBar.current && doc}{@render shortBarActions(doc)}{/if}
+        <ThemeChoice />
         <div class="seg">
           {#each ['serif', 'sans', 'mono'] as const as f}
             <button class:on={s.font === f} onclick={() => app.updateSettings({ font: f })}>{f === 'serif' ? 'Serif' : f === 'sans' ? 'Sans' : 'Mono'}</button>
@@ -912,7 +914,7 @@
     flex-direction: column;
     min-height: 0;
     overflow: hidden;
-    background: rgba(10, 16, 26, 0.86);
+    background: var(--reader);
   }
   .bar {
     display: flex;
@@ -953,7 +955,7 @@
     position: relative;
   }
   .icon-btn.fav {
-    color: #ff7a9c;
+    color: var(--favorite);
   }
   .icon-btn.fav :global(svg) {
     fill: currentColor;
@@ -980,7 +982,7 @@
     display: block;
     height: 100%;
     background: var(--accent);
-    box-shadow: 0 0 8px var(--accent);
+    box-shadow: var(--glow);
     transition: width 0.15s;
   }
   .type-wrap {
@@ -996,7 +998,7 @@
     display: grid;
     gap: 10px;
     background: var(--panel-solid);
-    box-shadow: 0 18px 50px rgba(0, 0, 0, 0.55);
+    box-shadow: var(--shadow-menu);
   }
   .seg {
     display: grid;
@@ -1113,7 +1115,7 @@
     font-family: var(--rf);
     font-size: var(--rs);
     line-height: var(--rl);
-    color: #dfe7f0;
+    color: var(--article);
     overflow-wrap: break-word;
   }
   .article :global(:is(p, li, blockquote, h1, h2, h3, h4, h5, h6, pre, figure, td)) {
@@ -1126,7 +1128,7 @@
     margin: 1.7em 0 0.55em;
     line-height: 1.25;
     letter-spacing: -0.01em;
-    color: #fff;
+    color: var(--strong);
   }
   .article :global(h1) {
     font-size: 1.5em;
@@ -1138,8 +1140,8 @@
     font-size: 1.14em;
   }
   .article :global(a) {
-    color: #7fd3f7;
-    text-decoration-color: rgba(127, 211, 247, 0.4);
+    color: var(--article-link);
+    text-decoration-color: var(--article-link-line);
     text-underline-offset: 3px;
   }
   .article :global(img),
@@ -1161,12 +1163,12 @@
     margin: 1.3em 0;
     padding: 2px 0 2px 18px;
     border-left: 3px solid var(--border-strong);
-    color: #b9c6d6;
+    color: var(--article-quote);
   }
   .article :global(pre) {
     padding: 14px 16px;
     border-radius: 10px;
-    background: rgba(2, 6, 12, 0.7);
+    background: var(--code);
     border: 1px solid var(--border);
     overflow-x: auto;
     font-family: var(--mono);
@@ -1180,7 +1182,7 @@
   .article :global(:not(pre) > code) {
     padding: 1px 5px;
     border-radius: 5px;
-    background: rgba(125, 170, 215, 0.12);
+    background: var(--tint);
   }
   .article :global(table) {
     border-collapse: collapse;
@@ -1202,34 +1204,38 @@
   }
   .article :global(.focused) {
     position: relative;
-    background: rgba(43, 184, 242, 0.07);
-    box-shadow: -14px 0 0 rgba(43, 184, 242, 0.07), -17px 0 0 var(--accent);
+    background: var(--accent-faint);
+    box-shadow: -14px 0 0 var(--accent-faint), -17px 0 0 var(--accent);
     border-radius: 2px;
   }
 
   :global(.hl-yellow) {
-    --hl: 250, 204, 80;
+    --hl: var(--hl-yellow);
+    --bar: var(--bar-yellow);
   }
   :global(.hl-green) {
-    --hl: 96, 211, 148;
+    --hl: var(--hl-green);
+    --bar: var(--bar-green);
   }
   :global(.hl-blue) {
-    --hl: 80, 170, 255;
+    --hl: var(--hl-blue);
+    --bar: var(--bar-blue);
   }
   :global(.hl-pink) {
-    --hl: 255, 120, 170;
+    --hl: var(--hl-pink);
+    --bar: var(--bar-pink);
   }
   .article :global(mark.hl) {
     color: inherit;
-    background: rgba(var(--hl), 0.26);
-    border-bottom: 1.5px solid rgba(var(--hl), 0.75);
+    background: rgba(var(--hl), var(--hl-fill));
+    border-bottom: 1.5px solid rgba(var(--hl), var(--hl-line));
     padding: 1px 0;
     cursor: pointer;
     transition: background 0.2s;
   }
   .article :global(mark.hl:hover),
   .article :global(mark.hl.flash) {
-    background: rgba(var(--hl), 0.48);
+    background: rgba(var(--hl), var(--hl-strong));
   }
   .article :global(mark.has-note) {
     border-bottom-style: dashed;
@@ -1243,7 +1249,7 @@
     display: grid;
     gap: 7px;
     background: var(--panel-solid);
-    box-shadow: 0 16px 44px rgba(0, 0, 0, 0.6);
+    box-shadow: var(--shadow-note);
     border-color: var(--border-strong);
   }
   .pop-row {
@@ -1255,13 +1261,13 @@
     width: 18px;
     height: 18px;
     border-radius: 50%;
-    background: rgb(var(--hl));
-    opacity: 0.6;
+    background: var(--bar);
+    opacity: var(--dot-rest);
     border: 2px solid transparent;
   }
   .dot.on {
     opacity: 1;
-    border-color: #fff;
+    border-color: var(--strong);
   }
 
   aside {
@@ -1312,7 +1318,7 @@
   }
   dd {
     margin: 0;
-    color: #c6d2df;
+    color: var(--detail);
     overflow-wrap: anywhere;
   }
   .edit {
@@ -1334,14 +1340,14 @@
     display: grid;
     gap: 6px;
     padding-left: 11px;
-    border-left: 2.5px solid rgb(var(--hl));
+    border-left: 2.5px solid var(--bar);
   }
   .nb-text {
     text-align: left;
     font-family: var(--serif);
     font-size: 14.5px;
     line-height: 1.45;
-    color: #e2e9f1;
+    color: var(--excerpt);
   }
   .nb-page {
     color: var(--faint);
@@ -1423,7 +1429,7 @@
     transform: translateX(-50%);
     padding: 0 18px;
     border-radius: 999px;
-    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+    box-shadow: var(--shadow-toast);
   }
 
   /* The panel opens over the text, below the bar. `--bar` is the measured height of the bar, `--edge` the border above it. */
@@ -1443,7 +1449,7 @@
       z-index: 25;
       width: min(320px, 100%);
       background: var(--panel-solid);
-      box-shadow: 0 18px 50px rgba(0, 0, 0, 0.55);
+      box-shadow: var(--shadow-menu);
     }
     .close {
       margin: -4px 0 0 auto;

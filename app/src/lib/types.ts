@@ -168,7 +168,11 @@ export interface HomeLayout {
 /** The keys that differ from the defaults in `shortcuts.ts`, by the id of the action. Null means that the action has no key. */
 export type Shortcuts = Record<string, string | null>;
 
+/** `auto` is light or dark, like the system. */
+export type Theme = 'dark' | 'light' | 'sepia' | 'auto';
+
 export interface Settings {
+  theme: Theme;
   libraryMode: LibraryMode;
   font: 'serif' | 'sans' | 'mono';
   fontSize: number;

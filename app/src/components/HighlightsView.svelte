@@ -92,12 +92,12 @@
     padding: 14px 16px;
     border-radius: 10px;
     border: 1px solid var(--border);
-    border-left: 3px solid rgb(var(--hl));
-    background: rgba(4, 9, 16, 0.35);
+    border-left: 3px solid var(--bar);
+    background: var(--well);
   }
   .h:hover {
     border-color: var(--border-strong);
-    border-left-color: rgb(var(--hl));
+    border-left-color: var(--bar);
   }
   .text {
     font-family: var(--serif);

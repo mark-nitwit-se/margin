@@ -221,7 +221,7 @@
     place-items: center;
     border: 2px dashed var(--accent);
     border-radius: 16px;
-    background: rgba(4, 14, 24, 0.82);
+    background: var(--drop);
     color: var(--accent);
     font-size: 17px;
     font-weight: 600;
@@ -231,7 +231,7 @@
     position: fixed;
     inset: 0;
     z-index: 40;
-    background: rgba(2, 5, 10, 0.6);
+    background: var(--overlay);
   }
   @media (max-width: 760px) {
     /* A phone has no window to drag, and the strip would take the taps on the top bar. */

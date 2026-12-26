@@ -369,7 +369,7 @@
     border: 1.5px dashed var(--border-strong);
     border-radius: var(--radius);
     color: var(--muted);
-    background: rgba(4, 9, 16, 0.3);
+    background: var(--well-soft);
     transition: border-color 0.12s, background 0.12s;
   }
   .zone.over {
@@ -402,7 +402,7 @@
     padding: 16px 18px;
     border: 1px solid var(--border-strong);
     border-radius: var(--radius);
-    background: rgba(4, 9, 16, 0.35);
+    background: var(--well);
   }
   .file {
     display: flex;
@@ -548,7 +548,7 @@
     height: 6px;
     border-radius: 999px;
     overflow: hidden;
-    background: rgba(125, 170, 215, 0.14);
+    background: var(--button-hover);
   }
   .bar span {
     transition: width 0.4s ease;

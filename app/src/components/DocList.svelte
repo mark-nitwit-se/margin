@@ -369,7 +369,7 @@
   .vname input:hover,
   .vname input:focus {
     border-color: var(--border-strong);
-    background: rgba(4, 9, 16, 0.5);
+    background: var(--field-soft);
   }
   .vname .emoji {
     width: 38px;
@@ -435,7 +435,7 @@
     padding: 2px;
     border-radius: var(--radius-sm);
     border: 1px solid var(--border);
-    background: rgba(4, 9, 16, 0.45);
+    background: var(--well-strong);
   }
   .seg button {
     height: 24px;
@@ -466,9 +466,9 @@
     gap: 2px;
     padding: 3px;
     border-radius: 9px;
-    background: #14213a;
+    background: var(--raised);
     border: 1px solid var(--border-strong);
-    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.4);
+    box-shadow: var(--shadow-row);
   }
   .more,
   .actions span {

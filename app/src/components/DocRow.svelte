@@ -72,7 +72,7 @@
   }
   .unseen.on {
     background: var(--accent);
-    box-shadow: 0 0 8px var(--accent);
+    box-shadow: var(--glow);
   }
   .body {
     flex: 1;
@@ -144,7 +144,7 @@
     display: inline-flex;
     align-items: center;
     gap: 3px;
-    color: #e9c46a;
+    color: var(--gold);
   }
   .side {
     flex: none;
@@ -159,7 +159,7 @@
     width: 54px;
     height: 3px;
     border-radius: 3px;
-    background: rgba(125, 170, 215, 0.16);
+    background: var(--track);
     overflow: hidden;
   }
   .progress i {

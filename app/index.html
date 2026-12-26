@@ -3,7 +3,23 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content" />
+    <meta name="theme-color" content="#060a11" />
     <title>Margin</title>
+    <script>
+      // Sets the theme of this device before the first paint. `src/lib/theme.ts` does the rest.
+      // The colours are those of `--bg` in `src/app.css`, which is not loaded yet.
+      (function () {
+        var bars = { dark: '#060a11', light: '#e9eef3', sepia: '#e6d9bd' };
+        var theme;
+        try {
+          theme = localStorage.getItem('margin.theme');
+        } catch (e) {}
+        if (theme === 'auto' && matchMedia('(prefers-color-scheme: light)').matches) theme = 'light';
+        if (theme !== 'light' && theme !== 'sepia') theme = 'dark';
+        document.documentElement.dataset.theme = theme;
+        document.querySelector('meta[name="theme-color"]').content = bars[theme];
+      })();
+    </script>
   </head>
   <body>
     <div id="app"></div>

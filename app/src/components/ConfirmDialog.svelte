@@ -105,9 +105,9 @@
   .destroy {
     background: var(--danger);
     border-color: var(--danger);
-    color: #230606;
+    color: var(--danger-ink);
   }
   .destroy:hover:enabled {
-    background: #ff8585;
+    background: var(--danger-hover);
   }
 </style>

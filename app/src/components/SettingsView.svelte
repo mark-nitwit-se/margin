@@ -5,6 +5,7 @@
   import ImageCopies from './ImageCopies.svelte';
   import KeyboardSettings from './KeyboardSettings.svelte';
   import PeopleSettings from './PeopleSettings.svelte';
+  import ThemeChoice from './ThemeChoice.svelte';
 
   const tabs = $derived<[SettingsTab, string][]>([['general', 'General'], ['keyboard', 'Keyboard'], ['account', 'Account'], ...(app.isAdmin ? ([['people', 'People']] as [SettingsTab, string][]) : [])]);
   const tab = $derived((app.view.kind === 'settings' && tabs.find(([id]) => app.view.kind === 'settings' && id === app.view.tab)?.[0]) || 'general');
@@ -27,6 +28,12 @@
     {:else if tab === 'people'}
       <PeopleSettings />
     {:else}
+    <section>
+      <div class="eyebrow">Theme</div>
+      <div class="theme"><ThemeChoice /></div>
+      <p>Automatic is light or dark, like your system.</p>
+    </section>
+
     <section>
       <div class="eyebrow">Library configuration</div>
       <p>Each document is in one location. Choose the flow that fits how you read. Margin moves your documents when you change this.</p>
@@ -152,7 +159,7 @@
     text-align: left;
     border-radius: 10px;
     border: 1px solid var(--border-strong);
-    background: rgba(4, 9, 16, 0.35);
+    background: var(--well);
   }
   .modes button.on {
     border-color: var(--accent);
@@ -161,6 +168,9 @@
   .modes span {
     font-size: 12px;
     color: var(--muted);
+  }
+  .theme {
+    max-width: 360px;
   }
   .toggle {
     display: flex;

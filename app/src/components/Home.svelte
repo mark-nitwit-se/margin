@@ -359,7 +359,7 @@
     border-radius: 10px;
     color: var(--accent);
     background: var(--accent-soft);
-    border: 1px solid rgba(43, 184, 242, 0.3);
+    border: 1px solid var(--accent-line);
   }
   h1 {
     margin: 1px 0 0;
@@ -515,7 +515,7 @@
     align-self: stretch;
     height: 4px;
     border-radius: 4px;
-    background: rgba(125, 170, 215, 0.16);
+    background: var(--track);
     margin-bottom: 6px;
   }
   .bar i {
@@ -536,7 +536,7 @@
     font-family: var(--serif);
     font-size: 18px;
     line-height: 1.42;
-    color: #f1f5fa;
+    color: var(--quote);
   }
   cite {
     font-style: normal;
@@ -572,7 +572,7 @@
     text-align: left;
     border-radius: 9px;
     border: 1px solid var(--border);
-    background: rgba(4, 9, 16, 0.35);
+    background: var(--well);
   }
   .tiles button:hover {
     border-color: var(--border-strong);
@@ -649,8 +649,8 @@
     -webkit-line-clamp: 1;
     line-clamp: 1;
   }
-  .mini.done > :not(.check) {
-    opacity: 0.65;
+  .mini.done > .mt {
+    opacity: var(--done-text);
   }
   .check {
     display: grid;
@@ -667,7 +667,7 @@
     padding: 7px 6px 7px 10px;
     margin: 0 -6px;
     border-radius: 9px;
-    border-left: 2px solid #e9c46a;
+    border-left: 2px solid var(--gold);
     border-top-left-radius: 0;
     border-bottom-left-radius: 0;
   }

@@ -395,7 +395,7 @@
     bottom: 14px;
     padding: 4px 10px;
     border-radius: 999px;
-    background: rgba(6, 10, 17, 0.78);
+    background: var(--pill);
     border: 1px solid var(--border);
     color: var(--muted);
     font-size: 12px;
@@ -407,8 +407,8 @@
   .pdf-pages :global(.pdf-page) {
     position: relative;
     flex: none;
-    background: #fff;
-    box-shadow: 0 6px 26px rgba(0, 0, 0, 0.45);
+    background: var(--paper);
+    box-shadow: var(--shadow-page);
     --scale-round-x: 1px;
     --scale-round-y: 1px;
   }
@@ -465,7 +465,7 @@
     display: contents;
   }
   .pdf-pages :global(.textLayer ::selection) {
-    background: rgba(43, 140, 242, 0.3);
+    background: var(--paper-selection);
     color: transparent;
   }
   .pdf-pages :global(.textLayer br::selection) {

@@ -71,7 +71,7 @@
     align-items: center;
     gap: 10px;
     padding: 5px 0;
-    color: #c3cfdd;
+    color: var(--nav);
   }
   kbd {
     flex: none;

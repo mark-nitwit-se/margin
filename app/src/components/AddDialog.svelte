@@ -69,9 +69,9 @@
     color: var(--faint);
   }
   .btn kbd {
-    border-color: rgba(0, 0, 0, 0.25);
+    border-color: var(--accent-key-line);
     color: inherit;
-    background: rgba(0, 0, 0, 0.1);
+    background: var(--accent-key);
   }
   @media (max-width: 760px) {
     .btn {

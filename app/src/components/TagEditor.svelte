@@ -44,7 +44,7 @@
     min-height: 34px;
     border-radius: var(--radius-sm);
     border: 1px solid var(--border-strong);
-    background: rgba(4, 9, 16, 0.6);
+    background: var(--field);
   }
   .tags:focus-within {
     border-color: var(--accent);

@@ -32,15 +32,15 @@
     gap: 14px;
     padding: 9px 14px;
     border-radius: 10px;
-    background: #16233a;
+    background: var(--toast);
     border: 1px solid var(--border-strong);
-    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+    box-shadow: var(--shadow-toast);
     font-weight: 550;
     max-width: 520px;
   }
   .toast.error {
-    border-color: rgba(255, 107, 107, 0.5);
-    color: #ffc4c4;
+    border-color: var(--danger-line);
+    color: var(--danger-text);
   }
   button {
     color: var(--accent);

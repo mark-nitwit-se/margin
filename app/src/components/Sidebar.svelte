@@ -195,7 +195,7 @@
     padding: 0 9px;
     border-radius: var(--radius-sm);
     border: 1px solid var(--border);
-    background: rgba(4, 9, 16, 0.5);
+    background: var(--field-soft);
     color: var(--muted);
   }
   .search span {
@@ -244,7 +244,7 @@
     height: 29px;
     padding: 0 8px;
     border-radius: 7px;
-    color: #c3cfdd;
+    color: var(--nav);
     text-align: left;
     flex: none;
   }
@@ -257,7 +257,7 @@
   }
   .item.active {
     background: var(--accent-soft);
-    color: #fff;
+    color: var(--strong);
   }
   .item.active :global(svg) {
     color: var(--accent);
