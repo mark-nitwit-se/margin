@@ -87,6 +87,7 @@ A list of documents, without their text. All parameters are optional, and togeth
 | `feed_id` | The items of this feed. |
 | `folder` | The items of all feeds in this folder. |
 | `seen` | `true` or `false`. |
+| `id_prefix` | Documents whose id starts with this, such as the short ids of the command line tool. It has 6 to 36 characters: `0` to `9`, `a` to `f` and dashes. Anything else is an error. |
 | `q` | Words to search for, in the title, the author and the text. |
 | `filter` | A query, see "Filters". |
 | `sort` | `saved` (the newest first), `oldest`, `updated`, `opened`, `highlighted`, `longest`, `shortest`, `continue` (only what you are reading) or `relevance`. Without it: `relevance` for a search, else `saved`. With `q`, every other order works too, on the documents that match. `relevance` puts the best of the newest 2,000 matches first and older matches after them, by date. Without `q` it is the same as `saved`. |
@@ -210,14 +211,24 @@ The highlights of a document, in the order of the text.
 
 ### `GET /api/v1/highlights`
 
-The newest 500 highlights of the library, without those in the Trash. Each one also has `doc_title`. A highlight of an image has `image_hash`, which is null if there is no copy of the image.
+The highlights of the library, the newest first, without those in the Trash. Each one also has `doc_title`. A highlight of an image has `image_hash`, which is null if there is no copy of the image.
 
 | Parameter | |
 | --- | --- |
 | `tag` | Only highlights with this tag. |
 | `review` | `often`, `rarely` or `never`: only highlights with this value. |
+| `updated_after` | A time: only highlights that are new or changed after it. A change is one of the text, the range, the note, the colour, the tags or `review`. |
+| `limit` | How many highlights, from 1 to 1,000. Without it: 500. |
+| `offset` | How many to leave out at the start. |
 
-There are no pages here. For all highlights of a large library, list the documents with `filter=highlights__gt:0` and ask for the highlights of each one.
+Pages work as in the list of documents: ask for one more than you need.
+
+```bash
+curl 'https://margin.example.com/api/v1/highlights?updated_after=2026-12-26T09:30:00.000Z&limit=101&offset=0' \
+  -H 'Authorization: Bearer margin_0000example'
+```
+
+This list does not say which highlights were deleted. To keep a copy up to date, use the notebooks below.
 
 ### `GET /api/v1/highlights/tags`
 
@@ -226,6 +237,80 @@ The tags of highlights, each with the number of highlights.
 ```json
 [{ "name": "idea", "count": 21 }]
 ```
+
+### `GET /api/v1/notebooks`
+
+The documents that have a highlight or a note, each with its highlights: all that a file of notes needs. Documents in the Trash are left out, and items of the Feed are in here too. These are the same documents as in the Markdown export in Settings. Ask for all of them once, and after that only for what changed.
+
+| Parameter | |
+| --- | --- |
+| `changed_after` | `now` of an earlier answer: only documents that changed after it. Without it: all of them. |
+| `location`, `tag`, `filter` | As in the list of documents. |
+| `limit` | How many at most, from 1 to 200. Without it: 50. An answer can have fewer, although there are more. |
+| `after` | `next` of the page before. |
+
+```bash
+curl 'https://margin.example.com/api/v1/notebooks?changed_after=2026-12-26T09:30:00.000Z' \
+  -H 'Authorization: Bearer margin_0000example'
+```
+
+```json
+{
+  "library": "00000000000000000000000000000000",
+  "now": "2026-12-26T12:09:55.187Z",
+  "complete": true,
+  "notebooks": [
+    {
+      "id": "00000000-0000-4000-8000-000000000001",
+      "url": "https://example.com/harbour",
+      "title": "The old harbour",
+      "author": null,
+      "site_name": "example.com",
+      "note": null,
+      "tags": ["work"],
+      "published_at": null,
+      "saved_at": "2026-12-26T11:44:05.008Z",
+      "updated_at": "2026-12-26T12:09:22.753Z",
+      "highlights": [
+        {
+          "id": "00000000-0000-4000-8000-000000000003",
+          "doc_id": "00000000-0000-4000-8000-000000000001",
+          "text": "harbour",
+          "note": "Where is this?",
+          "color": "yellow",
+          "tags": ["idea"],
+          "start_offset": 8,
+          "end_offset": 15,
+          "page": null,
+          "text_page": null,
+          "image": null,
+          "review": null,
+          "created_at": "2026-12-26T12:09:22.753Z",
+          "updated_at": "2026-12-26T12:09:55.187Z"
+        }
+      ],
+      "more_highlights": false
+    }
+  ],
+  "next": null,
+  "removed": ["00000000-0000-4000-8000-000000000002"]
+}
+```
+
+- `library` names the library of the account that the token belongs to. It is the same in every answer for this account, and says nothing else. Store it with `now`. If it is another one than before, the token belongs to another account now, or the server is a new one: then `now` from before means nothing, so ask again without `changed_after`.
+- `now` is the time of the last change of your library that the answer knows, by the clock of the server. Send it back as it is. With several pages, keep the `now` of the first one, and store it only after the last page. A time of your own is fine too, as long as it is not later than `now` of the server. That can be a while ago, if nothing changed since.
+- `next` asks for the next page. Null on the last page. There is no `offset`: with `after` you miss nothing when a document goes away between two pages.
+- A document counts as changed when anything of it did: a highlight that is new, changed or deleted, its note, tags or title, and also how far you read. So it can come again with the same notebook.
+- `removed` has the ids of documents that changed after `changed_after` and have no notebook now: they are in the Trash, deleted for good, or without highlights and a note. The server does not know which of them had one before, so ignore the ids that you do not have. It is only on the first page, and empty without `changed_after`. The parameters `location`, `tag` and `filter` do not count for it: a document that only lost its tag is not in here.
+- `complete` is false if the server cannot say all that changed after `changed_after`:
+  - The time is too long ago. The server remembers for 90 days what was deleted for good, and it forgets all of it when a backup is restored.
+  - The time is later than `now`.
+  - More than 10,000 ids belong in `removed`. It then has only a part of them.
+
+  Do not use this answer then. Ask again without `changed_after` for all notebooks: what you have and does not come is gone. If you use `location`, `tag` or `filter`, ask without them too to find out what is gone.
+- `more_highlights` is true if the document has more highlights than these: an answer has at most 1,000 of one document, and at most about 4 MB. Get them all with `GET /api/v1/documents/{id}/highlights`.
+- `saved_at` is always a time in UTC here, also for an item of a feed.
+- A `filter` that counts the days from today, such as `saved__gt:2w`, also changes its documents without a change. With such a filter, do not use `changed_after`.
 
 ### `GET /api/v1/tags`
 

@@ -127,7 +127,7 @@ const COMMANDS: [&[&str]; 9] = [
     &["save", "https://a.test"],
     &["list"],
     &["show", "00000000-0000-4000-8000-000000000001"],
-    &["show", "0000"],
+    &["show", "000000"],
     &["highlights"],
     &["tags"],
     &["views"],
@@ -237,8 +237,10 @@ fn wrong_usage_sends_nothing() {
         &["list", "--limit", "0"],
         &["list", "--limit", "5", "--all"],
         &["show", "../x"],
-        &["show", "abc"],
-        &["show", "0000", "--text", "--html"],
+        &["show", "abcde"],
+        &["export", "x", "--every", "5m"],
+        &["export", "x", "--watch", "--every", "59s"],
+        &["show", "000000", "--text", "--html"],
         &["export", "x", "--in", "trash"],
         &["login", TOKEN],
         &[TOKEN],
@@ -345,6 +347,8 @@ fn library(size: usize) -> Server {
                 assert!((1..=1000).contains(&limit));
                 json(200, serde_json::Value::from((offset..size.min(offset + limit)).map(row).collect::<Vec<_>>()))
             }
+            // It is from before there were notebooks, and ignores `id_prefix`.
+            "/api/v1/notebooks" => json(404, r#"{"error":"This server does not know this request."}"#),
             "/api/v1/highlights" => json(200, serde_json::Value::from(vec![serde_json::json!({ "text": "words", "tags": [] }); 500])),
             path if path.ends_with("/highlights") => json(200, r#"[{"text":"a\nb","note":"n","tags":["two words"],"color":"yellow","page":null,"text_page":3,"created_at":"2026-01-05T00:00:00.000Z"}]"#),
             _ => json(200, row(1)),
@@ -384,7 +388,7 @@ fn short_ids_and_highlights() {
     assert_eq!(server.paths().last().unwrap(), "GET /api/v1/documents/0000000a-0000-4000-8000-000000000000");
     let done = with(&server, &home, &["show", "0000001"], "");
     assert!(done.code == 1 && done.err.contains("More than one") && done.err.contains("00000011-0000"), "{}", done.err);
-    assert!(with(&server, &home, &["show", "ffff"], "").err.contains("No document"));
+    assert!(with(&server, &home, &["show", "ffffff"], "").err.contains("No document"));
     let done = with(&server, &home, &["highlights", "0000000a", "--tag", "two words"], "");
     assert_eq!(done.out, "> a\n> b\nn\np. 3 · two words\n\n");
     assert_eq!(with(&server, &home, &["highlights", "0000000a", "--tag", "x"], "").out, "");
@@ -392,7 +396,7 @@ fn short_ids_and_highlights() {
 }
 
 #[test]
-fn an_export() {
+fn an_export_from_an_old_server() {
     let home = Home::new("export");
     let server = library(3);
     let folder = home.0.join("notes");
@@ -400,7 +404,9 @@ fn an_export() {
     let done = run(&["--filter", "a:1 OR b:2"]);
     assert_eq!(done.code, 0, "{}", done.err);
     assert!(done.err.ends_with("3 written, 0 the same as before, 0 not written.\n"), "{}", done.err);
-    assert_eq!(server.paths()[0], "GET /api/v1/documents?filter=%28a%3A1+OR+b%3A2%29+AND+highlights__gt%3A0&sort=oldest&limit=1000&offset=0");
+    assert_eq!(done.err.matches("This server is older than this tool").count(), 1, "{}", done.err);
+    assert_eq!(server.paths()[..2], ["GET /api/v1/notebooks?filter=a%3A1+OR+b%3A2&limit=200", "GET /api/v1"]);
+    assert_eq!(server.paths()[2], "GET /api/v1/documents?filter=%28a%3A1+OR+b%3A2%29+AND+highlights__gt%3A0&sort=oldest&limit=1000&offset=0");
     let file = folder.join("T [31m 1 (00000001).md");
     let expected = "---\ntitle: \"T\\u001b[31m 1\"\nsaved: 2026-01-05\n---\n\n# T\u{1b}[31m 1\n\n> a\n> b (p. 3)\n\nn\n\n#two-words\n\n";
     assert_eq!(fs::read_to_string(&file).unwrap(), expected);
@@ -458,7 +464,7 @@ fn where_the_token_comes_from() {
     {
         let config = home.0.join("config/config.toml");
         fs::set_permissions(&config, std::os::unix::fs::PermissionsExt::from_mode(0o644)).unwrap();
-        let done = tool(&home, &[], &["show", "0000"], "");
+        let done = tool(&home, &[], &["show", "000000"], "");
         assert_eq!(done.err.matches("Warning: others on this computer can read the token in ").count(), 1, "{}", done.err);
         // Not if another token is used.
         assert!(!tool(&home, &[], &["tags", "--token-file", file], "").err.contains("Warning"));
@@ -509,13 +515,15 @@ fn a_list_without_an_end() {
     let home = Home::new("endless");
     // Gives the same page, whatever the offset is.
     let page: Vec<_> = (0..1000).map(|i| serde_json::json!({ "id": format!("{i}"), "highlight_count": 1 })).collect();
-    let page = serde_json::Value::from(page).to_string();
-    let server = Server::start(move |_| json(200, &page));
-    for args in [&["list", "--all"][..], &["show", "abcd"], &["export", home.0.join("out").to_str().unwrap()]] {
+    let page = serde_json::Value::from(page);
+    let notebooks = serde_json::json!({ "library": "a", "now": "2026-01-05T00:00:00.000Z", "complete": true, "notebooks": page, "next": "x", "removed": [] });
+    let server = Server::start(move |a| json(200, if a.path.contains("/notebooks") { &notebooks } else { &page }));
+    for args in [&["list", "--all"][..], &["show", "abcdef"], &["export", home.0.join("out").to_str().unwrap()]] {
         let before = server.paths().len();
         let done = with(&server, &home, args, "");
         assert!(done.code == 1 && done.err.contains("the same documents again and again"), "{args:?}: {}", done.err);
-        assert_eq!(server.paths().len() - before, 2);
+        // A short id is first asked for by itself.
+        assert_eq!(server.paths().len() - before, if args[0] == "show" { 3 } else { 2 });
     }
     let done = with(&library(250_000), &home, &["list", "--all"], "");
     assert_eq!((done.code, done.out.lines().count()), (1, 200_000));
@@ -560,7 +568,7 @@ fn a_hostile_server_does_not_control_the_terminal() {
     }
     // The names in what `export` says.
     let title = row["title"].clone();
-    let server = Server::start(move |a| if a.path.ends_with("/highlights") { json(404, serde_json::json!({ "error": title })) } else if a.path == "/api/v1" { about() } else { json(200, serde_json::json!([{ "id": id, "title": title, "highlight_count": 1 }])) });
+    let server = Server::start(move |a| if a.path.ends_with("/highlights") || a.path.contains("/notebooks") { json(404, serde_json::json!({ "error": title })) } else if a.path == "/api/v1" { about() } else { json(200, serde_json::json!([{ "id": id, "title": title, "highlight_count": 1 }])) });
     let done = with(&server, &home, &["export", home.0.join("out").to_str().unwrap()], "");
     assert!(done.code == 1 && done.err.contains("not written: x 2J [31m y: x 2J [31m y\n"), "{:?}", done.err);
 }
@@ -585,4 +593,587 @@ fn the_waits_have_an_end() {
     let done = with(&server, &home, &args, "");
     assert!(done.code == 1 && done.err.contains("Try again in 61 minutes.\nThe last 10 of 10 links are not saved."), "{}", done.err);
     assert!(done.err.contains("not saved: https://a.test/9\n") && server.paths().len() == 1, "{}", done.err);
+}
+
+/// A library that changes, and a server that knows what changed. The number of a change is a time in seconds.
+#[derive(Default)]
+struct Library {
+    now: u32,
+    /// The id, the number of the last change, the title, the note, and the highlights. Without a note and highlights it has no notebook.
+    documents: Vec<(String, u32, String, String, Vec<String>)>,
+    /// The documents that were deleted for good.
+    deleted: Vec<(String, u32)>,
+    /// It does not remember what was before this number.
+    forgot: u32,
+    /// The documents in one answer.
+    page: usize,
+    broken: bool,
+    /// Whose library it is.
+    account: u32,
+    /// The answer to every address with this in it, instead of the right one.
+    instead: Option<(&'static str, u16, &'static str)>,
+}
+
+fn id(n: u32) -> String {
+    format!("{n:08x}-0000-4000-8000-000000000000")
+}
+
+impl Library {
+    fn set(&mut self, n: u32, title: &str, note: &str, highlights: &[&str]) {
+        self.now += 1;
+        self.documents.retain(|d| d.0 != id(n));
+        self.documents.push((id(n), self.now, title.into(), note.into(), highlights.iter().map(|h| h.to_string()).collect()));
+        self.documents.sort();
+    }
+
+    fn delete(&mut self, n: u32) {
+        self.now += 1;
+        self.documents.retain(|d| d.0 != id(n));
+        self.deleted.push((id(n), self.now));
+    }
+
+    fn answer(&self, a: &Asked) -> Answer {
+        let url = reqwest::Url::parse(&format!("http://x{}", a.path)).unwrap();
+        let query: HashMap<String, String> = url.query_pairs().into_owned().collect();
+        let time = |n: u32| format!("2026-01-05T00:{:02}:{:02}.000Z", n / 60, n % 60);
+        let marks = |d: &(String, u32, String, String, Vec<String>)| d.4.iter().map(|h| serde_json::json!({ "text": h, "tags": [], "color": "yellow", "created_at": time(0) })).collect::<Vec<_>>();
+        if self.broken {
+            return json(500, r#"{"error":"broken"}"#);
+        }
+        if let Some((_, status, body)) = self.instead.filter(|(part, ..)| a.path.contains(part)) {
+            return Answer { status, headers: vec![], body: body.into() };
+        }
+        match a.path.split('?').next().unwrap() {
+            "/api/v1" => about(),
+            "/api/v1/notebooks" => {
+                let since = query.get("changed_after").map(|t| t[14..16].parse::<u32>().unwrap() * 60 + t[17..19].parse::<u32>().unwrap());
+                let new = |n: u32| since.is_none_or(|s| n > s);
+                let has = |d: &(String, u32, String, String, Vec<String>)| !d.3.is_empty() || !d.4.is_empty();
+                let after = query.get("after").cloned().unwrap_or_default();
+                let tag = query.get("tag").cloned().unwrap_or_default();
+                let mut found: Vec<_> = self.documents.iter().filter(|d| has(d) && new(d.1) && d.0 > after && d.2.contains(&tag)).collect();
+                let more = found.len() > self.page;
+                found.truncate(self.page);
+                let rows: Vec<_> = found.iter().map(|d| serde_json::json!({ "id": d.0, "title": d.2, "note": d.3, "tags": [], "saved_at": time(0), "highlights": if d.4.len() > 3 { vec![] } else { marks(d) }, "more_highlights": d.4.len() > 3 })).collect();
+                let gone = self.documents.iter().filter(|d| !has(d) && new(d.1)).map(|d| &d.0).chain(self.deleted.iter().filter(|d| new(d.1)).map(|d| &d.0));
+                let removed: Vec<&String> = if since.is_some() && after.is_empty() { gone.collect() } else { vec![] };
+                json(200, serde_json::json!({ "library": format!("account {}", self.account), "now": time(self.now), "complete": since.is_none_or(|s| s >= self.forgot && s <= self.now), "notebooks": rows, "next": found.last().filter(|_| more).map(|d| &d.0), "removed": removed }))
+            }
+            path => {
+                let Some(d) = self.documents.iter().find(|d| path.contains(&d.0)) else { return json(404, r#"{"error":"not found"}"#) };
+                if path.ends_with("/highlights") {
+                    return json(200, serde_json::Value::from(marks(d)));
+                }
+                json(200, serde_json::json!({ "id": d.0, "note": d.3, "highlight_count": d.4.len(), "deleted_at": null }))
+            }
+        }
+    }
+}
+
+/// A folder with its export. `ask` runs it again and gives the end of what it said, and the number of requests.
+struct Notes {
+    library: Arc<Mutex<Library>>,
+    server: Server,
+    home: Home,
+}
+
+impl Notes {
+    fn new(name: &str) -> Notes {
+        let library = Arc::new(Mutex::new(Library { page: 200, ..Library::default() }));
+        let shared = library.clone();
+        let server = Server::start(move |a| shared.lock().unwrap().answer(a));
+        for (n, note, highlights) in [(1, "", &["one"][..]), (2, "", &["two"]), (3, "alone", &[])] {
+            library.lock().unwrap().set(n, "T", note, highlights);
+        }
+        Notes { library, server, home: Home::new(name) }
+    }
+
+    fn set(&self, n: u32, note: &str, highlights: &[&str]) {
+        self.library.lock().unwrap().set(n, "T", note, highlights);
+    }
+
+    fn folder(&self) -> PathBuf {
+        self.home.0.join("notes")
+    }
+
+    fn file(&self, n: u32) -> PathBuf {
+        self.folder().join(format!("T ({n:08x}).md"))
+    }
+
+    fn run(&self, flags: &[&str]) -> (i32, String, usize) {
+        let before = self.server.paths().len();
+        let done = with(&self.server, &self.home, &[&["export", self.folder().to_str().unwrap()], flags].concat(), "");
+        let said: Vec<&str> = done.err.lines().filter(|l| !l.starts_with("GET ")).collect();
+        (done.code, said.join("\n"), self.server.paths().len() - before)
+    }
+
+    fn names(&self) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(self.folder()).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).filter(|n| n.ends_with(".md")).collect();
+        names.sort();
+        names
+    }
+}
+
+const NOTHING_NEW: &str = "Nothing changed since the last export.";
+
+#[test]
+fn an_export_asks_for_what_changed() {
+    let t = Notes::new("changes");
+    assert_eq!(t.run(&[]), (0, "3 written, 0 the same as before, 0 not written.".into(), 1));
+    assert!(fs::read_to_string(t.file(3)).unwrap().ends_with("# T\n\nalone\n\n"), "a document with only a note");
+    let list = || fs::read_to_string(t.folder().join(".margin-export.json")).unwrap();
+    let before = list();
+    assert_eq!(t.run(&[]), (0, NOTHING_NEW.into(), 1));
+    assert_eq!(list(), before);
+    assert_eq!(t.server.paths()[1], "GET /api/v1/notebooks?limit=200&changed_after=2026-01-05T00%3A00%3A03.000Z");
+
+    t.set(2, "", &["two", "new"]);
+    let untouched = fs::metadata(t.file(1)).unwrap().modified().unwrap();
+    assert_eq!(t.run(&[]), (0, "1 written, 0 the same as before, 0 not written.".into(), 1));
+    assert!(fs::read_to_string(t.file(2)).unwrap().ends_with("> two\n\n> new\n\n"));
+    assert_eq!(fs::metadata(t.file(1)).unwrap().modified().unwrap(), untouched);
+    // More highlights than the server puts in one answer.
+    t.set(2, "", &["1", "2", "3", "4"]);
+    assert_eq!(t.run(&[]).2, 2);
+    assert!(fs::read_to_string(t.file(2)).unwrap().ends_with("> 4\n\n"));
+
+    let all = |flags: &[&str], requests: usize| assert_eq!(t.run(flags), (0, "0 written, 3 the same as before, 0 not written.".into(), requests), "{flags:?}");
+    all(&["--full"], 2);
+    assert_eq!(t.run(&[]).1, NOTHING_NEW);
+    // Other flags. One more request asks what is gone.
+    all(&["--tag", "T"], 3);
+    assert_eq!(t.run(&["--tag", "T"]), (0, NOTHING_NEW.into(), 1));
+    // A filter can mean something else tomorrow.
+    all(&["--filter", "saved__gt:2w"], 3);
+    all(&["--filter", "saved__gt:2w"], 3);
+    all(&[], 2);
+    // The same file with another template in it.
+    let template = t.home.0.join("template");
+    for (text, written) in [("{{title}}", 3), ("{{title}} 2", 3), ("{{title}} 2", 0)] {
+        fs::write(&template, text).unwrap();
+        let (_, said, _) = t.run(&["--template", template.to_str().unwrap()]);
+        assert_eq!(said, if written == 0 { NOTHING_NEW.to_string() } else { format!("{written} written, 0 the same as before, 0 not written.") });
+    }
+    assert!(t.run(&[]).1.starts_with("3 written"));
+
+    // A file that somebody deleted comes back.
+    fs::remove_file(t.file(1)).unwrap();
+    assert_eq!(t.run(&[]).1, "1 written, 2 the same as before, 0 not written.");
+    // The server does not know everything since then any more.
+    t.set(1, "", &["one", "more"]);
+    t.library.lock().unwrap().forgot = 6;
+    assert_eq!(t.run(&[]), (0, "1 written, 2 the same as before, 0 not written.".into(), 3));
+    t.library.lock().unwrap().forgot = 0;
+    // The server is an older copy of itself.
+    t.library.lock().unwrap().now -= 1;
+    assert_eq!(t.run(&[]).1, "0 written, 3 the same as before, 0 not written.");
+}
+
+#[test]
+fn a_run_that_fails_does_not_lose_a_change() {
+    let t = Notes::new("fails");
+    t.run(&[]);
+    t.set(1, "", &["new"]);
+    t.library.lock().unwrap().broken = true;
+    assert_eq!(t.run(&[]), (1, "margin: broken".into(), 1));
+    t.library.lock().unwrap().broken = false;
+    assert_eq!(t.run(&[]).1, "1 written, 0 the same as before, 0 not written.");
+    // A file of the user stays, also in the runs after it, and `--force` still finds the change.
+    fs::write(t.file(1), "mine").unwrap();
+    t.set(1, "", &["newer"]);
+    let (code, said, _) = t.run(&[]);
+    assert!(code == 1 && said.contains("changed it after the last export") && said.ends_with("0 written, 0 the same as before, 1 not written."), "{said}");
+    assert_eq!(t.run(&[]).1, NOTHING_NEW);
+    assert_eq!(t.run(&["--force"]).1, "1 written, 2 the same as before, 0 not written.");
+    assert!(fs::read_to_string(t.file(1)).unwrap().contains("newer"));
+}
+
+#[test]
+fn pages_of_an_export() {
+    let t = Notes::new("export-pages");
+    t.library.lock().unwrap().page = 2;
+    assert_eq!(t.run(&[]), (0, "3 written, 0 the same as before, 0 not written.".into(), 2));
+    assert_eq!(t.server.paths()[1], format!("GET /api/v1/notebooks?limit=200&after={}", id(2)));
+}
+
+#[test]
+fn documents_that_are_gone() {
+    let t = Notes::new("gone");
+    t.set(4, "", &["four"]);
+    t.run(&[]);
+    fs::write(t.folder().join("Mine.md"), "mine").unwrap();
+    fs::write(t.file(4), "edited").unwrap();
+    // Deleted for good, without its last highlight, and one whose file somebody changed.
+    t.library.lock().unwrap().delete(1);
+    t.set(2, "", &[]);
+    t.library.lock().unwrap().delete(4);
+    let (code, said, requests) = t.run(&[]);
+    assert_eq!((code, requests), (0, 1));
+    assert!(said.contains("gone: T (00000001).md\ngone: T (00000002).md\ngone: T (00000004).md\n3 files belong to documents that are deleted,") && said.contains("--prune deletes"), "{said}");
+    assert_eq!(t.names().len(), 5, "nothing is deleted");
+    // It says so again, and knows it also when nothing changed.
+    assert!(t.run(&[]).1.starts_with("3 files belong to"));
+    // This one comes back before the files go. With a tag that it does not have, the export itself does not see that.
+    t.library.lock().unwrap().set(2, "Other", "", &["two"]);
+    let (code, said, _) = t.run(&["--prune", "--tag", "T"]);
+    assert!(code == 0 && said.contains("not deleted: T (00000004).md: somebody changed it after the last export.") && said.contains("1 deleted."), "{said}");
+    assert_eq!(t.names(), ["Mine.md", "T (00000002).md", "T (00000003).md", "T (00000004).md"]);
+    assert_eq!(fs::read_to_string(t.file(4)).unwrap(), "edited");
+    // Also not with --force, and not without the list.
+    let (_, said, _) = t.run(&["--prune", "--force"]);
+    assert!(said.contains("not deleted: T (00000004).md"), "{said}");
+    fs::remove_file(t.folder().join(".margin-export.json")).unwrap();
+    t.library.lock().unwrap().delete(3);
+    t.run(&["--prune"]);
+    // One more: without the list, the tool does not know the old name of this one.
+    assert_eq!(t.names(), ["Mine.md", "Other (00000002).md", "T (00000002).md", "T (00000003).md", "T (00000004).md"]);
+}
+
+/// An export of a part says nothing about the files of the others.
+#[test]
+fn a_part_of_the_library_in_the_same_folder() {
+    let t = Notes::new("part");
+    t.library.lock().unwrap().set(5, "Work", "", &["w"]);
+    t.run(&[]);
+    let (_, said, _) = t.run(&["--tag", "Work", "--prune"]);
+    assert_eq!((said.as_str(), t.names().len()), ("0 written, 1 the same as before, 0 not written.", 4));
+    t.library.lock().unwrap().delete(1);
+    let (_, said, _) = t.run(&["--tag", "Work", "--prune"]);
+    assert_eq!((said.as_str(), t.names().len()), ("0 written, 0 the same as before, 0 not written, 1 deleted.", 3));
+    // Another server at another address knows none of the files.
+    let other = Notes::new("part-other");
+    other.library.lock().unwrap().documents.clear();
+    let folder = t.folder();
+    let done = with(&other.server, &t.home, &["export", folder.to_str().unwrap(), "--prune"], "");
+    assert_eq!((done.code, t.names().len()), (0, 3), "{}", done.err);
+}
+
+#[test]
+fn a_short_id_needs_one_request() {
+    let row = |n: u32| serde_json::json!({ "id": id(n), "title": "T", "status": "ready" });
+    let server = Server::start(move |a| {
+        let several = a.path.contains("id_prefix=000000&");
+        json(200, if a.path.contains("id_prefix") { serde_json::Value::from((if several { 1..13 } else { 10..11 }).map(row).collect::<Vec<_>>()) } else { row(1) })
+    });
+    let home = Home::new("short");
+    assert_eq!(with(&server, &home, &["show", "0000000A", "--json"], "").code, 0);
+    assert_eq!(server.paths()[0], "GET /api/v1/documents?id_prefix=0000000a&limit=11&offset=0");
+    let done = with(&server, &home, &["show", "000000"], "");
+    assert!(done.code == 1 && done.out.is_empty() && done.err.contains(&id(1)) && done.err.contains(&id(10)) && done.err.contains("and more") && !done.err.contains(&id(11)), "{}", done.err);
+}
+
+#[cfg(unix)]
+#[test]
+fn watching_stops_cleanly() {
+    for signal in ["INT", "TERM"] {
+        let t = Notes::new(&format!("watch{signal}"));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_margin"));
+        command.args(["export", t.folder().to_str().unwrap(), "--watch", "--every", "1m"]).env("MARGIN_CONFIG_DIR", &t.home.0).env("MARGIN_SERVER", &t.server.address).env("MARGIN_API_TOKEN", TOKEN).env("NO_PROXY", "*");
+        let mut child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        let mut said = BufReader::new(child.stderr.take().unwrap()).lines().map(Result::unwrap);
+        assert_eq!(said.next().unwrap(), "3 written, 0 the same as before, 0 not written.");
+        assert_eq!(said.next().unwrap(), "Looking for changes every 1 minute. Stop it with Ctrl+C.");
+        assert!(child.try_wait().unwrap().is_none(), "it goes on");
+        let start = std::time::Instant::now();
+        assert!(Command::new("kill").args([&format!("-{signal}"), &child.id().to_string()]).status().unwrap().success());
+        assert_eq!(said.collect::<Vec<_>>(), ["Stopping."]);
+        assert_eq!(child.wait().unwrap().code(), Some(0));
+        assert!(start.elapsed().as_secs() < 10);
+        // Nothing is half done.
+        assert_eq!((t.run(&[]).1.as_str(), t.names().len()), (NOTHING_NEW, 3));
+        assert!(fs::read_dir(t.folder()).unwrap().all(|f| !f.unwrap().file_name().to_string_lossy().ends_with(".tmp")));
+    }
+}
+
+/// Ctrl+C while a run asks for its second page: what came before is in the folder, and the next run gets the rest.
+#[cfg(unix)]
+#[test]
+fn watching_stops_in_the_middle_of_a_run() {
+    let library = Arc::new(Mutex::new(Library { page: 60, ..Library::default() }));
+    for n in 1..=100 {
+        library.lock().unwrap().set(n, "T", "", &["x"]);
+    }
+    let shared = library.clone();
+    let server = Server::start(move |a| {
+        if a.path.contains("after=") {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+        }
+        shared.lock().unwrap().answer(a)
+    });
+    let t = Notes { library, server, home: Home::new("middle") };
+    let mut command = Command::new(env!("CARGO_BIN_EXE_margin"));
+    command.args(["export", t.folder().to_str().unwrap(), "--watch"]).env("MARGIN_CONFIG_DIR", &t.home.0).env("MARGIN_SERVER", &t.server.address).env("MARGIN_API_TOKEN", TOKEN).env("NO_PROXY", "*");
+    let child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    while !t.folder().join(".margin-export.json").exists() {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(Command::new("kill").args(["-INT", &child.id().to_string()]).status().unwrap().success());
+    let output = child.wait_with_output().unwrap();
+    assert_eq!((output.status.code(), String::from_utf8(output.stderr).unwrap().as_str()), (Some(0), "Stopping.\n"));
+    assert_eq!(t.names().len(), 50, "the first 50 were written together");
+    let (code, said, _) = t.run(&[]);
+    assert_eq!((code, said.as_str(), t.names().len()), (0, "50 written, 50 the same as before, 0 not written.", 100));
+}
+
+const PROXY: (&str, u16, &str) = ("/documents/", 404, "404 page not found\n");
+
+/// While Margin starts again, a proxy answers for it. Its 404 says nothing about a document.
+#[test]
+fn a_404_of_a_proxy_is_no_answer() {
+    let t = Notes::new("proxy404");
+    t.run(&[]);
+    let instead = |a| t.library.lock().unwrap().instead = a;
+    // More highlights than fit in one answer: they are asked for by themselves.
+    t.set(1, "", &["1", "2", "3", "4"]);
+    instead(Some(PROXY));
+    let (code, said, _) = t.run(&[]);
+    assert!(code == 1 && said.contains("answered 404 Not Found, and not in the words of Margin"), "{said}");
+    instead(None);
+    assert_eq!(t.run(&[]).1, "1 written, 0 the same as before, 0 not written.", "the change is not lost");
+    assert!(fs::read_to_string(t.file(1)).unwrap().contains("> 4"));
+    // JSON that is not from Margin, too.
+    instead(Some(("/notebooks", 404, r#"{"message":"no route"}"#)));
+    let (code, said, _) = t.run(&[]);
+    assert!(code == 1 && !said.contains("older than this tool"), "{said}");
+}
+
+/// The last question before a file is deleted. Only a clear answer deletes it.
+#[test]
+fn pruning_needs_an_answer_of_margin() {
+    let t = Notes::new("prunecheck");
+    t.run(&[]);
+    t.set(1, "", &[]);
+    for (instead, expected) in [
+        (PROXY, "not in the words of Margin"),
+        (("/documents/", 500, r#"{"error":"broken"}"#), "margin: broken"),
+        (("/documents/", 401, r#"{"error":"no"}"#), "The token was refused"),
+        (("/documents/", 200, "[]"), "gave another document"),
+    ] {
+        t.library.lock().unwrap().instead = Some(instead);
+        let (code, said, _) = t.run(&["--prune"]);
+        assert!(code == 1 && said.contains(expected) && t.names().len() == 3, "{said}");
+    }
+    t.library.lock().unwrap().instead = None;
+    let (_, said, _) = t.run(&["--prune"]);
+    assert!(said.contains("1 deleted") && t.names().len() == 2, "{said}");
+}
+
+#[cfg(unix)]
+#[test]
+fn pruning_does_not_follow_a_link() {
+    let t = Notes::new("prunelink");
+    t.run(&[]);
+    // With the text of the tool in it.
+    let outside = t.home.0.join("outside.md");
+    fs::rename(t.file(1), &outside).unwrap();
+    std::os::unix::fs::symlink(&outside, t.file(1)).unwrap();
+    t.library.lock().unwrap().delete(1);
+    let (_, said, _) = t.run(&["--prune"]);
+    assert!(said.contains("not deleted: T (00000001).md: there is something else with this name."), "{said}");
+    assert!(outside.exists() && fs::symlink_metadata(t.file(1)).unwrap().is_symlink());
+}
+
+#[test]
+fn a_gone_file_that_the_user_deleted() {
+    let t = Notes::new("goneby");
+    t.run(&[]);
+    t.library.lock().unwrap().delete(1);
+    t.library.lock().unwrap().delete(2);
+    assert!(t.run(&[]).1.contains("2 files belong"));
+    fs::remove_file(t.file(1)).unwrap();
+    assert!(t.run(&[]).1.starts_with("1 file belongs"));
+    fs::remove_file(t.file(2)).unwrap();
+    assert_eq!(t.run(&[]).1, NOTHING_NEW);
+}
+
+/// The number of the last change of one library means nothing in another one.
+#[test]
+fn a_token_of_another_account() {
+    for flags in [&[][..], &["--tag", "T"]] {
+        let t = Notes::new(&format!("account{}", flags.len()));
+        t.run(flags);
+        {
+            let mut library = t.library.lock().unwrap();
+            // Older documents than the last change that the folder knows.
+            (library.account, library.documents) = (1, vec![(id(7), 1, "T".into(), "".into(), vec!["seven".into()])]);
+        }
+        let (code, said, _) = t.run(flags);
+        assert!(code == 0 && said.contains("3 files belong to documents that are deleted") && said.ends_with("1 written, 0 the same as before, 0 not written."), "{flags:?}: {said}");
+        assert!(t.file(7).exists() && t.file(1).exists());
+        assert_eq!(t.run(flags).2, 1, "from now on only what changes");
+    }
+}
+
+/// A wrong token must not empty the folder at once.
+#[test]
+fn no_pruning_when_the_account_changed() {
+    const NOT_PRUNED: &str = "Nothing was pruned, because the token is of another account";
+    for flags in [&["--prune"][..], &["--prune", "--tag", "T"]] {
+        let t = Notes::new(&format!("guard{}", flags.len()));
+        // The first run has nothing to compare with.
+        assert!(!t.run(flags).1.contains(NOT_PRUNED));
+        {
+            let mut library = t.library.lock().unwrap();
+            (library.account, library.documents) = (1, vec![(id(7), 1, "T".into(), "".into(), vec!["seven".into()])]);
+        }
+        // A run that fails does not count as the one that says it.
+        t.library.lock().unwrap().broken = true;
+        assert_eq!(t.run(flags).0, 1);
+        t.library.lock().unwrap().broken = false;
+        let (code, said, _) = t.run(flags);
+        assert!(code == 0 && said.contains("3 files belong to documents") && said.matches(NOT_PRUNED).count() == 1 && !said.contains("deleted."), "{said}");
+        assert_eq!(t.names().len(), 4);
+        assert!(!t.server.paths().iter().any(|p| p.contains("/documents/")), "it does not even ask");
+        let (code, said, _) = t.run(flags);
+        assert!(code == 0 && said.contains("3 deleted.") && !said.contains(NOT_PRUNED), "{said}");
+        assert_eq!(t.names(), ["T (00000007).md"]);
+    }
+}
+
+/// The same in the first run of `--watch`.
+#[test]
+fn no_pruning_with_watch_when_the_account_changed() {
+    let t = Notes::new("guardwatch");
+    t.run(&[]);
+    {
+        let mut library = t.library.lock().unwrap();
+        (library.account, library.documents) = (1, vec![]);
+    }
+    let mut child = watch(&t, &["--prune"]);
+    let said: Vec<String> = BufReader::new(child.stderr.take().unwrap()).lines().map(Result::unwrap).take_while(|l| !l.starts_with("Looking for changes")).collect();
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(said.iter().any(|l| l.starts_with("Nothing was pruned")), "{said:?}");
+    assert_eq!(t.names().len(), 3);
+}
+
+/// With flags, the answer does not say what is gone. If the server forgot, the tool looks for itself.
+#[test]
+fn what_is_gone_with_flags_after_the_server_forgot() {
+    for flags in [&["--tag", "T"][..], &["--filter", "x:1"], &["--in", "inbox"]] {
+        let t = Notes::new(&format!("forgot{}", flags[0]));
+        t.set(4, "", &["four"]);
+        t.library.lock().unwrap().page = 2;
+        t.run(flags);
+        {
+            let mut library = t.library.lock().unwrap();
+            library.delete(1);
+            library.deleted.clear();
+            library.forgot = library.now;
+            // This one only has another tag now.
+            library.set(3, "Other", "alone", &[]);
+        }
+        let (code, said, _) = t.run(flags);
+        assert!(code == 0 && said.contains("gone: T (00000001).md\n1 file belongs"), "{flags:?}: {said}");
+        assert_eq!(t.names().len(), 4);
+        t.run(&[flags, &["--prune"]].concat());
+        assert_eq!(t.names().len(), 3);
+    }
+}
+
+#[test]
+fn answers_of_another_shape() {
+    let t = Notes::new("shapes");
+    t.run(&[]);
+    for body in ["[]", "\"x\"", "7", "null", "{}", r#"{"notebooks":{}}"#, r#"{"notebooks":[],"now":"x","complete":true}"#] {
+        t.library.lock().unwrap().instead = Some(("/notebooks", 200, body));
+        let (code, said, _) = t.run(&[]);
+        assert!(code == 1 && said.contains("is not from Margin"), "{body}: {said}");
+    }
+    t.library.lock().unwrap().instead = None;
+    let list = t.folder().join(".margin-export.json");
+    let text = fs::read_to_string(&list).unwrap();
+    let mut value: serde_json::Value = serde_json::from_str(&text).unwrap();
+    value["last"] = "x".into();
+    fs::write(&list, value.to_string()).unwrap();
+    assert_eq!(t.run(&[]).1, "0 written, 3 the same as before, 0 not written.");
+    fs::write(&list, "[]").unwrap();
+    let (code, said, _) = t.run(&[]);
+    assert!(code == 1 && said.contains("has a mistake in it"), "{said}");
+}
+
+fn watch(t: &Notes, flags: &[&str]) -> std::process::Child {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_margin"));
+    command.args(["export", t.folder().to_str().unwrap(), "--watch"]).args(flags).env("MARGIN_CONFIG_DIR", &t.home.0).env("MARGIN_SERVER", &t.server.address).env("MARGIN_API_TOKEN", TOKEN).env("NO_PROXY", "*");
+    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap()
+}
+
+/// An error that stays ends the first run, and one that can go away does not.
+#[test]
+fn watching_ends_if_it_cannot_begin() {
+    let t = Notes::new("begin");
+    for (instead, flags, expected) in [
+        (Some(("/notebooks", 401, "{}")), &[][..], "The token was refused"),
+        (Some(("/notebooks", 400, r#"{"error":"unknown field"}"#)), &["--filter", "x:1"], "margin: unknown field"),
+        (None, &["--template", "/nowhere/at/all"], "Cannot read /nowhere/at/all"),
+    ] {
+        t.library.lock().unwrap().instead = instead;
+        let output = watch(&t, flags).wait_with_output().unwrap();
+        let said = String::from_utf8(output.stderr).unwrap();
+        assert!(output.status.code() == Some(1) && said.contains(expected) && !said.contains("Trying again"), "{said}");
+    }
+    t.library.lock().unwrap().instead = Some(PROXY).map(|(_, status, body)| ("/notebooks", status, body));
+    let mut child = watch(&t, &["--every", "1m"]);
+    let mut said = BufReader::new(child.stderr.take().unwrap()).lines().map(Result::unwrap);
+    assert!(said.next().unwrap().contains("not in the words of Margin"));
+    assert_eq!(said.next().unwrap(), "Trying again in 2 minutes.");
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
+/// The first run is good, the second fails with an error that would have ended the first, and the third is good again. It takes
+/// three minutes, so it runs only when somebody asks (cargo test -p margin-cli -- --ignored). `after_an_error` in export.rs is fast.
+#[test]
+#[ignore]
+fn watching_goes_on_after_an_error() {
+    let t = Notes::new("goes-on");
+    let mut child = watch(&t, &["--every", "1m", "--force"]);
+    let mut said = BufReader::new(child.stderr.take().unwrap()).lines().map(Result::unwrap);
+    assert!(said.next().unwrap().starts_with("3 written") && said.next().unwrap().starts_with("Looking for changes"));
+    assert!(!t.folder().join(".margin-export.lock").exists(), "not while it waits");
+    fs::write(t.file(1), "mine").unwrap();
+    t.set(1, "", &["new"]);
+    t.set(2, "", &["new"]);
+    t.library.lock().unwrap().instead = Some(("/notebooks", 401, "{}"));
+    assert!(said.next().unwrap().contains("The token was refused"));
+    assert_eq!(said.next().unwrap(), "Trying again in 2 minutes.");
+    t.library.lock().unwrap().instead = None;
+    // `--force` was only for the first run.
+    assert!(said.next().unwrap().starts_with("not written: T (00000001).md: somebody changed it"));
+    assert_eq!(said.next().unwrap(), "1 written, 0 the same as before, 1 not written.");
+    assert_eq!(fs::read_to_string(t.file(1)).unwrap(), "mine");
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
+#[test]
+fn one_export_at_a_time() {
+    let library = Arc::new(Mutex::new(Library { page: 200, ..Library::default() }));
+    library.lock().unwrap().set(1, "T", "", &["x"]);
+    let shared = library.clone();
+    // The first answer waits until the test is done with the second export.
+    let (go, wait) = std::sync::mpsc::channel::<()>();
+    let server = Server::start(move |a| {
+        let _ = wait.recv_timeout(std::time::Duration::from_secs(20));
+        shared.lock().unwrap().answer(a)
+    });
+    let t = Notes { library, server, home: Home::new("lock") };
+    let first = watch(&t, &[]);
+    let lock = t.folder().join(".margin-export.lock");
+    while fs::read(&lock).map_or(true, |text| text.is_empty()) {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let (code, said, requests) = t.run(&[]);
+    assert!(code == 1 && requests == 0 && said.contains(&format!("Another margin export works in this folder (process {}, since 20", first.id())), "{said}");
+    assert!(lock.exists());
+    // Killed: the lock stays, and the next one takes it over.
+    let mut first = first;
+    first.kill().unwrap();
+    first.wait().unwrap();
+    go.send(()).unwrap();
+    drop(go);
+    let (code, said, _) = t.run(&[]);
+    assert!(code == 0 && said.contains("An earlier export in this folder did not come to its end") && said.contains("that process is gone") && said.ends_with("1 written, 0 the same as before, 0 not written."), "{said}");
+    assert!(!lock.exists());
 }

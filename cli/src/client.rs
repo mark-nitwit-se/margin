@@ -3,6 +3,7 @@
 //! The tool never prints the token in its own messages, in errors or with `--verbose`. An error can have words of the server
 //! in it, and those go through `Token::hide`. The rows of the library are printed as they are.
 
+use crate::commands::strings;
 use crate::config::{is_here, shown, Token};
 use crate::text::one_line;
 use crate::{say, Fail};
@@ -16,7 +17,7 @@ use std::time::Duration;
 /// The largest number of documents in one answer.
 pub const PAGE: usize = 1000;
 /// The most documents that one command reads. A library is far smaller, so a server that gives more has a mistake.
-const MOST: usize = 200_000;
+pub const MOST: usize = 200_000;
 
 /// The largest answer with documents, and the largest of any other kind, in bytes and after unpacking.
 const LARGE: u64 = 256 * 1024 * 1024;
@@ -39,8 +40,14 @@ pub struct Client {
 pub enum Trouble {
     /// The server refused this request. Another one can work.
     Refused(String),
+    /// Margin has no such thing, or it is too old to know the route.
+    NotFound(String),
     /// Too many links. The number is the minutes to wait.
     TooMany(String, u64),
+    /// The server has a problem with this request. Another one can work, and this one later.
+    Broken(String),
+    /// No other request will work now, but later they can: nobody is there, or a proxy says that Margin is not.
+    Away(String),
     /// No other request will work either.
     Fatal(String),
 }
@@ -48,9 +55,24 @@ pub enum Trouble {
 impl From<Trouble> for Fail {
     fn from(t: Trouble) -> Fail {
         match t {
-            Trouble::Refused(text) | Trouble::TooMany(text, _) | Trouble::Fatal(text) => Fail::Error(text),
+            Trouble::Refused(text) | Trouble::NotFound(text) | Trouble::Fatal(text) => Fail::Error(text),
+            Trouble::Broken(text) | Trouble::TooMany(text, _) | Trouble::Away(text) => Fail::Later(text),
         }
     }
+}
+
+/// A page of the documents with highlights or a note.
+pub struct Notebooks {
+    /// Which library it is. Another account has another one, also on the same server.
+    pub library: String,
+    /// The time of the last change that the server knows, in a form where the later one is the larger text.
+    pub now: String,
+    /// False if the server does not know any more all that changed.
+    pub complete: bool,
+    pub rows: Vec<Value>,
+    pub next: Option<String>,
+    /// Documents without a notebook that changed or are deleted. Also some that never had one.
+    pub removed: Vec<String>,
 }
 
 /// The scope that a route needs.
@@ -100,7 +122,7 @@ impl Client {
             let status = answer.as_ref().map_or("no answer".into(), |a| a.status().as_u16().to_string());
             say(&format!("{method} {} {status}", one_line(&self.token.hide(url.path()))));
         }
-        let answer = answer.map_err(|e| Trouble::Fatal(format!("Cannot reach {}: {}", shown(&self.server), self.token.hide(&cause(&e)))))?;
+        let answer = answer.map_err(|e| Trouble::Away(format!("Cannot reach {}: {}", shown(&self.server), self.token.hide(&cause(&e)))))?;
         // A redirect is never followed. To another server it would carry the token there, and to the same one it can turn a
         // save into a read, which looks like a success.
         if answer.status().is_redirection() {
@@ -132,6 +154,10 @@ impl Client {
         if status == StatusCode::NOT_FOUND {
             // There is no such document, or the server does not have the route at all.
             self.about()?;
+            // Only Margin says this in JSON. While it starts again, a proxy has a 404 of its own, and that says nothing about a document.
+            if !value.as_ref().is_some_and(|v| v["error"].is_string()) {
+                return Err(Trouble::Away(format!("{} answered {status}, and not in the words of Margin. A proxy in front of it can do that while Margin starts.", shown(&self.server))));
+            }
         }
         let said = value.as_ref().and_then(|v| v["error"].as_str()).unwrap_or(if is_html { "" } else { &text });
         let said: String = one_line(&self.token.hide(said)).chars().take(500).collect();
@@ -142,6 +168,8 @@ impl Client {
                 let minutes = minutes_in(&said);
                 Trouble::TooMany(said, minutes)
             }
+            StatusCode::NOT_FOUND => Trouble::NotFound(said),
+            _ if status.is_server_error() => Trouble::Broken(said),
             _ => Trouble::Refused(said),
         })
     }
@@ -153,7 +181,7 @@ impl Client {
         }
         match read_up_to(answer, limit) {
             Ok(text) => text.ok_or_else(too_large),
-            Err(e) => Err(Trouble::Fatal(format!("The answer of {} broke off: {}", shown(&self.server), cause(&e)))),
+            Err(e) => Err(Trouble::Away(format!("The answer of {} broke off: {}", shown(&self.server), cause(&e)))),
         }
     }
 
@@ -172,7 +200,7 @@ impl Client {
             return Err(if margin { Trouble::Fatal(OLD_SERVER.into()) } else { self.not_margin() });
         }
         if !status.is_success() {
-            return Err(Trouble::Fatal(format!("{} answered {status}.", shown(&self.server))));
+            return Err(Trouble::Away(format!("{} answered {status}.", shown(&self.server))));
         }
         v.filter(|v| v["name"] == "Margin").map(|_| ()).ok_or_else(|| self.not_margin())
     }
@@ -199,6 +227,28 @@ impl Client {
         }
     }
 
+    pub fn notebooks(&self, query: &[(&str, &str)]) -> Result<Notebooks, Trouble> {
+        let mut v = self.get(&["notebooks"], query)?;
+        // Never `v["notebooks"]` here: to change a value like that ends the tool if the answer is no object.
+        let Some(Value::Array(rows)) = v.get_mut("notebooks").map(Value::take) else { return Err(self.not_margin()) };
+        let (Some(library), Some(now), Some(complete)) = (v["library"].as_str(), v["now"].as_str(), v["complete"].as_bool()) else { return Err(self.not_margin()) };
+        Ok(Notebooks { library: library.into(), now: now.into(), complete, rows, next: v["next"].as_str().map(str::to_string), removed: strings(&v["removed"]) })
+    }
+
+    /// The address of the server, for people and for the list of an export.
+    pub fn address_of_server(&self) -> String {
+        shown(&self.server)
+    }
+
+    /// The error for a list that does not go on.
+    pub fn same_again(&self) -> Fail {
+        self.no_end().into()
+    }
+
+    pub fn no_end(&self) -> Trouble {
+        Trouble::Fatal(format!("{} gives the same documents again and again, so the tool stopped.", shown(&self.server)))
+    }
+
     /// Up to `most` documents, and if there are more. Page after page: one row more than needed says if there is another one.
     pub fn documents(&self, query: &[(&str, &str)], most: usize, mut each: impl FnMut(Value) -> Result<(), Fail>) -> Result<bool, Fail> {
         // The list can change between two pages, and then a document can come twice.
@@ -220,7 +270,7 @@ impl Client {
                 }
             }
             if more && seen.len() == before {
-                return Err(Fail::Error(format!("{} gives the same documents again and again, so the tool stopped.", shown(&self.server))));
+                return Err(self.same_again());
             }
             offset += page;
             left -= page;

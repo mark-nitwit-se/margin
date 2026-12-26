@@ -63,9 +63,9 @@ BookOrbit is the model for how the project is packaged and run, as well as for t
 - [ ] **Ready programs of the command line tool** (`margin`, `docs/CLI.md`) for macOS, Linux and Windows, and a Homebrew formula. Today it needs `cargo install --locked --path cli`. Completions for shells too.
 - [ ] **An address for each document in the web app.** It has none today: every document is at the address of the app. With one, the tool can get `margin open <id>`, and links to a document can go in notes.
 - [ ] **The command line tool on Windows and Linux.** It is only tried on macOS. Its tests must run in CI on Linux at least: hidden typing of the token, the place of the settings, the names of files.
-- [ ] **`margin show` with a short id reads the whole list,** because the API knows only whole ids. A parameter for the start of an id would do.
-- [ ] **Exports with an API token.** Closed to tokens today, because a ticket is a second key. `margin export` reads the documents and highlights one by one, and does not see documents with only a note. It cannot read the template in the settings, so it has `--template <file>`. `GET /api/v1/highlights` gives the newest 500 and has no pages.
-- [ ] **Sync of highlights to note tools.** Settings has a ZIP with one Markdown file for each document, which Obsidian can read. `margin export` brings a folder up to date when somebody runs it, and asks for the highlights of every document each time. Left: do it by itself, and ask only for what is new.
+- [ ] **Exports with an API token.** The exports by ticket stay closed to tokens, because a ticket is a second key. `GET /api/v1/notebooks` gives a token what the Markdown export has. Left: `margin export` cannot read the template in the settings, so it has `--template <file>`.
+- [ ] **Highlights to note services** (Notion, or an endpoint that speaks the API of Readwise). Not built: they need the account and the key of the owner. Tools that read Markdown files, such as Obsidian and Logseq, have `margin export` (`docs/CLI.md`), which asks only for what changed and can run by itself.
+- [ ] **More of `margin export`.** The `launchd` and `systemd` files in `docs/CLI.md` were not tried on a real login, and `--watch` was not tried on Windows. A document that only moved to another place or lost its tag keeps its file in an export with `--in` or `--tag`, and the tool does not say so.
 - [ ] **Send to Kindle.**
 - [ ] **Public link** to an annotated article, and a shared bundle of a view.
 

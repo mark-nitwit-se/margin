@@ -12,7 +12,7 @@ use std::time::Duration;
 
 /// How many documents `list` shows without `--limit`.
 const LIST: usize = 50;
-/// The most highlights that the server gives for the whole library.
+/// How many highlights the server gives for the whole library when nobody says a number.
 const HIGHLIGHTS: usize = 500;
 
 fn env(name: &str) -> Option<String> {
@@ -204,7 +204,7 @@ fn save(args: &Parsed, client: &Client) -> Result<(), Fail> {
                 }
                 None
             }
-            Err(Trouble::Refused(text)) => {
+            Err(Trouble::Refused(text) | Trouble::NotFound(text) | Trouble::Broken(text)) => {
                 say(&format!("not saved: {}: {text}", one_line(link)));
                 failed = true;
                 None
@@ -217,7 +217,7 @@ fn save(args: &Parsed, client: &Client) -> Result<(), Fail> {
                 std::thread::sleep(Duration::from_secs(minutes * 60 + 1));
                 continue;
             }
-            Err(Trouble::TooMany(text, _) | Trouble::Fatal(text)) => Some(text),
+            Err(Trouble::TooMany(text, _) | Trouble::Away(text) | Trouble::Fatal(text)) => Some(text),
         };
         if let Some(text) = stop {
             for link in &links[i..] {
@@ -259,7 +259,12 @@ fn document_line(d: &Value) -> String {
     line
 }
 
-/// The whole id for the start of one. The server knows only whole ids, so this looks through the list.
+/// The shortest start of an id that the server takes.
+const SHORTEST_ID: usize = 6;
+/// How many documents an error lists when the start of an id fits more than one.
+const SHOWN: usize = 10;
+
+/// The whole id for the start of one.
 fn whole_id(client: &Client, id: &str) -> Result<String, Fail> {
     let id = id.trim();
     if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')) {
@@ -268,22 +273,32 @@ fn whole_id(client: &Client, id: &str) -> Result<String, Fail> {
     if id.len() >= 36 {
         return Ok(id.into());
     }
-    if id.len() < 4 {
-        return Err(Fail::Usage("An id needs at least 4 characters.".into()));
+    if id.len() < SHORTEST_ID {
+        return Err(Fail::Usage(format!("An id needs at least {SHORTEST_ID} characters.")));
     }
+    let start = id.to_ascii_lowercase();
+    let fits = |d: &Value| d["id"].as_str().is_some_and(|whole| whole.starts_with(&start));
     let mut found = vec![];
-    client.documents(&[], usize::MAX, |d| {
-        if d["id"].as_str().is_some_and(|whole| whole.starts_with(&id.to_ascii_lowercase())) {
-            found.push(d);
-        }
+    let mut more = client.documents(&[("id_prefix", &start)], SHOWN, |d| {
+        found.push(d);
         Ok(())
     })?;
+    // An older server does not know the parameter, and gives the newest documents.
+    if !found.iter().all(fits) {
+        (found, more) = (vec![], false);
+        client.documents(&[], usize::MAX, |d| {
+            if fits(&d) {
+                found.push(d);
+            }
+            Ok(())
+        })?;
+    }
     match found.as_slice() {
         [] => Err(Fail::Error(format!("No document has an id that starts with {id}. For one in the Trash, use its whole id: margin list --in trash --json"))),
         [one] => Ok(one["id"].as_str().unwrap_or_default().into()),
         several => {
             let lines: String = several.iter().map(|d| format!("\n  {}  {}", field(d, "id"), title(d))).collect();
-            Err(Fail::Error(format!("More than one document has an id that starts with {id}:{lines}")))
+            Err(Fail::Error(format!("More than one document has an id that starts with {id}:{lines}{}", if more { "\n  and more" } else { "" })))
         }
     }
 }
@@ -351,7 +366,7 @@ fn highlights(args: &Parsed, client: &Client) -> Result<(), Fail> {
         print(&if args.has("--json") { json_line(h) + "\n" } else { highlight_text(h) + "\n" })?;
     }
     if cut {
-        say(&format!("These are the newest {HIGHLIGHTS}, and the server gives no more here. For all of them: margin export <folder>"));
+        say(&format!("These are the newest {HIGHLIGHTS}. For all of them: margin export <folder>"));
     }
     Ok(())
 }

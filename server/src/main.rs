@@ -19,6 +19,7 @@ mod images;
 mod import;
 mod jobs;
 mod net;
+mod notebooks;
 mod parser;
 mod pdf;
 mod reflow;
@@ -47,6 +48,8 @@ mod highlight_tests;
 mod images_tests;
 #[cfg(test)]
 mod isolation_tests;
+#[cfg(test)]
+mod notebooks_tests;
 #[cfg(test)]
 mod metadata_tests;
 #[cfg(test)]

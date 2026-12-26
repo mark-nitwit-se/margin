@@ -7,7 +7,7 @@
 use crate::auth::{self, Caller, Scope, User, UserId};
 use crate::error::{ApiResult, AppError};
 use crate::filter::{push, Arg};
-use crate::{accounts, address, blobs, bulk, content, db, digest, events, exports, feeds, filter, full_text, import, jobs, parser, review, sync, AppState};
+use crate::{accounts, address, blobs, bulk, content, db, digest, events, exports, feeds, filter, full_text, import, jobs, notebooks, parser, review, sync, AppState};
 use axum::body::Body;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, State};
@@ -168,6 +168,7 @@ pub fn routes(state: &AppState) -> (Router<AppState>, Vec<Route>) {
         .add(UserOrToken(Read), GET, "/highlights/tags", list_highlight_tags)
         .add(User, PATCH, "/highlights/{id}", update_highlight)
         .add(User, DELETE, "/highlights/{id}", delete_highlight)
+        .add(UserOrToken(Read), GET, "/notebooks", notebooks::list)
         .add(UserOrToken(Read), GET, "/tags", list_tags)
         .add(UserOrToken(Read), GET, "/views", list_views)
         .add(User, POST, "/views", create_view)
@@ -359,13 +360,15 @@ fn found(done: PgQueryResult) -> ApiResult<()> {
 #[derive(Serialize, Deserialize, Default)]
 pub struct ListParams {
     /// inbox | later | shortlist | archive | feed | library (all except feed) | trash
-    location: Option<String>,
+    pub location: Option<String>,
     category: Option<String>,
-    tag: Option<String>,
+    pub tag: Option<String>,
     feed_id: Option<String>,
     /// Documents of all feeds in this folder. It does not limit the location: items that moved to the library are in it too.
     folder: Option<String>,
     seen: Option<bool>,
+    /// The start of an id, for people who type one. The app never sends it, so `lists.ts` does not have it.
+    id_prefix: Option<String>,
     pub q: Option<String>,
     /// A query in the language of filtered views.
     pub filter: Option<String>,
@@ -375,6 +378,29 @@ pub struct ListParams {
     /// At most 1,000 documents, and 200 without a value. A client that wants to know if there are more asks for one more than it shows.
     limit: Option<i64>,
     offset: Option<i64>,
+}
+
+/// The shortest start of an id that somebody can ask for. It has to mean one document in most cases.
+const SHORTEST_ID: usize = 6;
+
+/// Checks the start of an id. Ids have small letters.
+fn id_start(typed: &str) -> ApiResult<String> {
+    let good = (SHORTEST_ID..=36).contains(&typed.len()) && typed.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-');
+    if !good {
+        return Err(AppError::bad_request(format!("The start of an id has {SHORTEST_ID} to 36 characters: 0 to 9, a to f, and dashes.")));
+    }
+    Ok(typed.to_ascii_lowercase())
+}
+
+/// The pattern for LIKE that finds what starts with this text, whatever signs are in it.
+fn like_start(text: &str) -> String {
+    text.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_") + "%"
+}
+
+/// A time in a parameter, such as `2026-12-26T09:30:00.000Z`.
+pub fn time_param(name: &str, text: &str) -> ApiResult<DateTime<Utc>> {
+    let time = DateTime::parse_from_rfc3339(text).map(|t| t.with_timezone(&Utc));
+    time.map_err(|_| AppError::bad_request(format!("{name} must be a time such as 2026-12-26T09:30:00.000Z.")))
 }
 
 /// The SQL condition on `documents d` for the documents of a list, without its limit and offset. `GET /api/documents` and
@@ -405,6 +431,10 @@ pub fn list_condition(user: &UserId, p: &ListParams, args: &mut Vec<Arg>) -> Api
     }
     if let Some(s) = p.seen {
         wheres.push(format!("d.seen = {}", push(args, Arg::Bool(s))));
+    }
+    if let Some(start) = &p.id_prefix {
+        let start = push(args, Arg::Text(like_start(&id_start(start)?)));
+        wheres.push(format!("d.id LIKE {start}"));
     }
     if let Some(q) = p.q.as_deref().and_then(db::search_query) {
         let config = push(args, Arg::Text(db::search_config().into()));
@@ -1408,15 +1438,29 @@ struct HighlightParams {
     tag: Option<String>,
     /// `never`: only those that the daily review does not show any more, so that the user can find them again.
     review: Option<String>,
+    /// Only highlights that are new or changed after this time.
+    updated_after: Option<String>,
+    /// At most 1,000, and 500 without a value. As in the list of documents, one more than needed says if there are more.
+    limit: Option<i64>,
+    offset: Option<i64>,
 }
 
 async fn list_highlights(State(state): State<AppState>, user: Caller, Query(p): Query<HighlightParams>) -> ApiResult<Json<Vec<Highlight>>> {
+    let after = p.updated_after.as_deref().map(|t| time_param("updated_after", t)).transpose()?;
     let sql = format!(
         "{SELECT_HL_WITH_DOC} WHERE d.user_id = $1 AND d.deleted_at IS NULL AND ($2::text IS NULL OR $2 = ANY (h.tags))
-           AND ($3::text IS NULL OR h.review = $3)
-         ORDER BY h.created_at DESC, h.id LIMIT 500"
+           AND ($3::text IS NULL OR h.review = $3) AND ($4::timestamptz IS NULL OR h.updated_at > $4)
+         ORDER BY h.created_at DESC, h.id LIMIT $5 OFFSET $6"
     );
-    let rows = sqlx::query(AssertSqlSafe(sql)).bind(&user.id).bind(p.tag.map(db::clean)).bind(p.review.map(db::clean)).fetch_all(&state.db).await?;
+    let rows = sqlx::query(AssertSqlSafe(sql))
+        .bind(&user.id)
+        .bind(p.tag.map(db::clean))
+        .bind(p.review.map(db::clean))
+        .bind(after)
+        .bind(p.limit.unwrap_or(500).clamp(1, 1000))
+        .bind(p.offset.unwrap_or(0).max(0))
+        .fetch_all(&state.db)
+        .await?;
     Ok(Json(rows.iter().map(row_to_highlight_with_doc).collect::<sqlx::Result<_>>()?))
 }
 

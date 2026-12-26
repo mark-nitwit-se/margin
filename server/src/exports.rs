@@ -91,9 +91,9 @@ impl What {
     }
 }
 
-// What is in each export. The numbers in Settings use the same conditions.
+// What is in each export. The numbers in Settings use the same conditions, and `notebooks.rs` that of the Markdown files.
 const IN_LIBRARY: &str = "d.deleted_at IS NULL AND d.location != 'feed'";
-const WITH_NOTES: &str = "d.deleted_at IS NULL AND (coalesce(d.note, '') != '' OR EXISTS (SELECT 1 FROM highlights h WHERE h.doc_id = d.id))";
+pub const WITH_NOTES: &str = "d.deleted_at IS NULL AND (coalesce(d.note, '') != '' OR EXISTS (SELECT 1 FROM highlights h WHERE h.doc_id = d.id AND h.user_id = d.user_id))";
 const WITH_FILE: &str = "d.deleted_at IS NULL AND (d.file_hash IS NOT NULL OR d.file_path IS NOT NULL)";
 
 // ---------------------------------------------------------------- routes
@@ -386,7 +386,7 @@ impl From<HighlightRow> for Highlight {
     }
 }
 
-const TAGS: &str = "ARRAY(SELECT name FROM doc_tags t WHERE t.doc_id = d.id ORDER BY name COLLATE \"C\") AS tags";
+pub const TAGS: &str = "ARRAY(SELECT name FROM doc_tags t WHERE t.doc_id = d.id ORDER BY name COLLATE \"C\") AS tags";
 
 impl Export {
     async fn documents(self, out: Output) -> anyhow::Result<()> {

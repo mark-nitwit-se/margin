@@ -8,6 +8,7 @@ mod client;
 mod commands;
 mod config;
 mod export;
+mod lock;
 mod text;
 
 use args::Request;
@@ -17,6 +18,8 @@ use std::process::ExitCode;
 pub enum Fail {
     Usage(String),
     Error(String),
+    /// An error that can go away by itself.
+    Later(String),
     /// Everything is said already.
     Said,
     /// Whoever read the output has seen enough, such as `head`.
@@ -56,7 +59,7 @@ fn main() -> ExitCode {
     let (text, code) = match done {
         Ok(()) | Err(Fail::Closed) => return ExitCode::SUCCESS,
         Err(Fail::Said) => return ExitCode::from(1),
-        Err(Fail::Error(text)) => (text, 1),
+        Err(Fail::Error(text) | Fail::Later(text)) => (text, 1),
         Err(Fail::Usage(text)) => (text, 2),
     };
     say(&format!("margin: {}", hide_tokens(&text)));
@@ -64,7 +67,7 @@ fn main() -> ExitCode {
 }
 
 /// A last net: somebody can type a token where something else belongs, such as the name of a command.
-fn hide_tokens(text: &str) -> String {
+pub fn hide_tokens(text: &str) -> String {
     let mut parts = text.split("margin_");
     let mut out = parts.next().unwrap_or("").to_string();
     for part in parts {

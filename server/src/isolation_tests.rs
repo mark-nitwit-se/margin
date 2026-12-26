@@ -223,6 +223,7 @@ fn case(route: &Route, target: &Person) -> Case {
                 "seen=false".into(),
                 "seen=true".into(),
                 "category=pdf".into(),
+                format!("id_prefix={}", &t.ready[..8]),
                 "q=common".into(),
                 format!("q={}", t.mark),
                 "q=common&sort=relevance&limit=1&offset=1".into(),
@@ -307,10 +308,24 @@ fn case(route: &Route, target: &Person) -> Case {
         ("GET", "/documents/{id}/images/{hash}") => Id(of(&[&t.ready]), Send::Nothing),
         ("GET", "/documents/{id}/highlights") => Id(t.docs(), Send::Nothing),
         ("POST", "/documents/{id}/highlights") => Id(t.docs(), Send::Json(json!({ "text": "x", "start_offset": 0, "end_offset": 1 }))),
-        ("GET", "/highlights") => Whole(["".into(), "?tag=shared".into(), format!("?tag={}", t.mark)].map(|q: String| (q, Send::Nothing)).to_vec(), true),
+        ("GET", "/highlights") => Whole(["".into(), "?tag=shared".into(), format!("?tag={}", t.mark), "?limit=1000&offset=0&updated_after=2020-01-01T00:00:00Z".into()].map(|q: String| (q, Send::Nothing)).to_vec(), true),
         ("GET", "/highlights/tags") => Whole(plain(), true),
         ("PATCH", "/highlights/{id}") => Id(of(&[&t.highlight]), Send::Json(json!({ "note": "n", "color": "red", "tags": ["x"], "review": "never", "text": "x", "start_offset": 1, "end_offset": 2 }))),
         ("DELETE", "/highlights/{id}") => Id(of(&[&t.highlight]), Send::Nothing),
+        // Also the ids of what is gone. `after` is a place between two ids, of whomever they are.
+        ("GET", "/notebooks") => Whole(
+            [
+                String::new(),
+                "?changed_after=2020-01-01T00:00:00Z".into(),
+                format!("?user_id={}&changed_after=1970-01-01T00:00:00Z&limit=1", t.id.as_str()),
+                "?after=0".into(),
+                format!("?tag={}", t.mark),
+                format!("?filter=tag:{0}%20OR%20title:{0}%20OR%20NOT%20title:{0}&location=library", t.mark),
+            ]
+            .map(|q| (q, Send::Nothing))
+            .to_vec(),
+            true,
+        ),
         ("GET", "/tags") => Whole(plain(), true),
         ("GET", "/views") => Whole(plain(), true),
         ("POST", "/views") => Whole(

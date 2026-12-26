@@ -227,7 +227,7 @@ async fn saves_with_a_token_are_limited() {
 const ADD_OPENS: [&str; 2] = ["GET /token", "POST /documents"];
 /// The routes that a token with the scope `read` opens besides. They show the library, and must change nothing: a new one
 /// also needs a request in `a_token_that_reads_changes_nothing`.
-const READ_OPENS: [&str; 10] = [
+const READ_OPENS: [&str; 11] = [
     "GET /documents",
     "GET /documents/{id}",
     "GET /documents/{id}/file",
@@ -236,6 +236,7 @@ const READ_OPENS: [&str; 10] = [
     "GET /feeds",
     "GET /highlights",
     "GET /highlights/tags",
+    "GET /notebooks",
     "GET /tags",
     "GET /views",
 ];
@@ -371,6 +372,8 @@ async fn a_token_that_reads_changes_nothing() {
         ("GET /feeds", "/feeds".into()),
         ("GET /highlights", "/highlights?tag=idea".into()),
         ("GET /highlights/tags", "/highlights/tags".into()),
+        ("GET /notebooks", "/notebooks".into()),
+        ("GET /notebooks", "/notebooks?changed_after=2026-01-01T00:00:00Z&tag=one&limit=1".into()),
         ("GET /tags", "/tags".into()),
         ("GET /views", "/views".into()),
     ] {

@@ -14,6 +14,12 @@ margin-notebook = { path = "../notebook" }
 # With the certificates of the system: many people who run their own server have a certificate authority of their own.
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls-native-roots", "gzip"] }
 serde_json = "1"
-chrono = { version = "0.4", default-features = false, features = ["alloc"] }
+chrono = { version = "0.4", default-features = false, features = ["now"] }
 # Reads the token without showing it, on every system.
 rpassword = "7"
+# Ends `margin export --watch` between two files.
+ctrlc = { version = "3", features = ["termination"] }
+
+# Asks if the process of another export still runs. `ctrlc` brings it anyway.
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.32", default-features = false, features = ["signal"] }

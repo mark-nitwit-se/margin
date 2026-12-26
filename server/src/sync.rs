@@ -121,14 +121,14 @@ pub struct Page {
 }
 
 /// The last number of a user, and the highest number of a deletion that is forgotten.
-async fn state_of(conn: impl sqlx::PgExecutor<'_>, user: &UserId) -> sqlx::Result<(i64, i64)> {
+pub async fn state_of(conn: impl sqlx::PgExecutor<'_>, user: &UserId) -> sqlx::Result<(i64, i64)> {
     let state = sqlx::query_as("SELECT rev, pruned_rev FROM sync_state WHERE user_id = $1").bind(user).fetch_optional(conn).await?;
     // Nothing was ever there for this user.
     Ok(state.unwrap_or((0, 0)))
 }
 
 /// A transaction that sees the library as it is now until the end, also when it changes in the meantime.
-async fn snapshot(pool: &PgPool) -> sqlx::Result<Transaction<'static, Postgres>> {
+pub async fn snapshot(pool: &PgPool) -> sqlx::Result<Transaction<'static, Postgres>> {
     pool.begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY").await
 }
 

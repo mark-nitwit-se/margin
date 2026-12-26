@@ -88,7 +88,7 @@ margin show 1a2b3c4d --text    # the article as plain text
 margin show 1a2b3c4d --html    # the article as HTML
 ```
 
-The id is the short one from the list, or the whole one. For a short id the tool has to read the whole list first, because the server knows only whole ids. In a script, use the whole one from `--json`.
+The id is the whole one, or its start: at least 6 characters, such as the short id from the list. If it fits more than one document, the tool lists them and ends with 1. In a script, use the whole one from `--json`.
 
 ### `margin highlights`
 
@@ -98,7 +98,7 @@ margin highlights 1a2b3c4d       # of one document
 margin highlights --tag idea
 ```
 
-The server gives at most the newest 500 of the library, and the tool says so. For all of them, use `margin export`.
+Without an id you get the newest 500 of the library, and the tool says so. For all of them, use `margin export`.
 
 ### `margin tags`, `margin views`, `margin feeds`
 
@@ -115,15 +115,135 @@ The tags of documents with their numbers, your filtered views with their queries
 ```bash
 margin export ~/notes/margin
 margin export ~/notes/work --tag work --filter "saved__gt:4w"
+margin export ~/notes/margin --prune          # also delete the files of documents that are gone
+margin export ~/notes/margin --watch          # keep running
 ```
 
-Writes a Markdown file for each document that has highlights, in the same format as the export in Settings. A document with only a note gets no file. `--in`, `--tag` and `--filter` choose documents as in `margin list`.
+Writes a Markdown file for each document that has highlights or a note, in the same format as the export in Settings. `--in`, `--tag` and `--filter` choose documents as in `margin list`.
 
-Run it again to bring the folder up to date. The name of a file is the title and the short id, and it stays the same when the title changes, so links to it still work.
+Run it again to bring the folder up to date. It then asks only for what changed since the last run, which is one request if nothing did. It looks at every document again if you use other flags, another template, another server or a token of another account than the last time, with `--filter` (a filter can mean something else tomorrow), with `--force` or `--full`, and if a file of an earlier run is missing. The name of a file is the title and the short id, and it stays the same when the title changes, so links to it still work.
 
 - **Your own files are safe.** The tool replaces a file only if it wrote the file and nobody changed it since. It lists the others as "not written". `--force` replaces them too. The file `.margin-export.json` in the folder says which files are its own. You can stop an export at any time: the next one goes on. A file that cannot be written does not stop the others.
-- It deletes nothing: the file of a document without highlights stays as it was.
+- **Documents that are gone.** The tool says when a document of a file is deleted, in the Trash, or without highlights and a note, and leaves the file as it is. `--prune` deletes these files, but only those that the tool wrote and nobody changed since. It asks the server for each of these documents again first. A document that only moved to another place or lost its tag is not gone, and its file stays. With a token of another account, or with a new server at the same address, all files of the old library count as gone, because that server does not have their documents. The first run after such a change reports them and deletes nothing, also with `--prune`, and says so. The next one with `--prune` deletes them, also the next one of `--watch` or of a timer. If the token was a mistake, put the right one back before that. To keep both libraries, use a folder for each. A file that you delete yourself is forgotten.
 - **Your own format.** The tool cannot read the template in your settings, because a token does not open the settings. Copy it from Settings, General to a file and use `--template <file>`.
+- **One export at a time.** A run locks the folder with the file `.margin-export.lock`, and a second one says so and does nothing. With `--watch` the lock is there only during a run, not between two of them. The lock of a run that was killed does not count, and the tool says that it took it over. On Windows, and in a folder that several computers share, the tool cannot always see that such a run is gone: there it waits until the lock is an hour old, or until you delete the file.
+- **A change during the export.** If you save a file while the tool works, your text stays, and the tool says that it did not write the file.
+- **An older server** cannot say what changed. The tool says so, asks for the highlights of each document, and leaves out documents with only a note. It does not find out what is gone then.
+
+#### By itself
+
+`margin export <folder> --watch` keeps running and looks for changes every 15 minutes, or as often as `--every` says (`90s`, `15m`, `2h`; at least a minute). After an error it waits twice as long each time, up to an hour. If the very first run fails because of something that does not go away by itself, such as a wrong flag, a filter with a mistake or a refused token, it ends with the error. `--force` and `--full` count only until the first run that works: after that, your changes are safe again. It prints a line only when something changed. Ctrl+C stops it between two files.
+
+It also ends when its terminal closes, also with `nohup`. To run it in the background, use the timers below.
+
+To run it at login without an open terminal, let the system start `margin export` every 15 minutes. No `--watch` is needed then, and nothing runs in between. Do `margin login` first: the token stays in the settings file of the tool, and must not be in the files below.
+
+On macOS, save this as `~/Library/LaunchAgents/margin-export.plist`. Use your own paths, because `~` does not work in it:
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>margin-export</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Users/you/.cargo/bin/margin</string>
+    <string>export</string>
+    <string>/Users/you/notes/margin</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>StartInterval</key><integer>900</integer>
+  <key>StandardErrorPath</key><string>/Users/you/Library/Logs/margin-export.log</string>
+</dict>
+</plist>
+```
+
+```bash
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/margin-export.plist   # start
+launchctl bootout gui/$(id -u)/margin-export                                  # stop
+```
+
+On Linux with systemd, save these two in `~/.config/systemd/user/`:
+
+```ini
+# margin-export.service
+[Unit]
+Description=Margin highlights as Markdown
+
+[Service]
+Type=oneshot
+ExecStart=%h/.cargo/bin/margin export %h/notes/margin
+```
+
+```ini
+# margin-export.timer
+[Unit]
+Description=Margin highlights as Markdown, every 15 minutes
+
+[Timer]
+OnStartupSec=1min
+OnUnitActiveSec=15min
+
+[Install]
+WantedBy=timers.target
+```
+
+```bash
+systemctl --user daemon-reload
+systemctl --user enable --now margin-export.timer
+journalctl --user -u margin-export      # what it said
+```
+
+#### Highlights in Obsidian
+
+Export to a folder inside your vault. Obsidian reads the files as they are: the title, the address and the tags are the properties of the note, and each highlight is a quote. Logseq and other tools that read Markdown files work the same way.
+
+For a form of your own, save a template, for example as `~/notes/margin-template.md`:
+
+```
+---
+title: |-
+  {{title}}
+{{#author}}
+author: |-
+  {{author}}
+{{/author}}
+{{#url}}
+source: |-
+  {{url}}
+{{/url}}
+saved: {{saved}}
+highlights: {{count}}
+---
+
+{{#tags}}
+{{tags}}
+
+{{/tags}}
+{{#note}}
+{{note}}
+
+{{/note}}
+{{#highlights}}
+{{quote}}
+
+{{#note}}
+**Note:** {{note}}
+
+{{/note}}
+{{#tags}}
+{{tags}}
+
+{{/tags}}
+{{/highlights}}
+```
+
+```bash
+margin export ~/vault/Margin --template ~/notes/margin-template.md
+```
+
+A template that begins with `---` brings its own properties. The `|-` keeps a title with a colon or quotes in it valid. Write your own thoughts in other notes, and link to these files: the tool does not write a file any more that you changed. Settings, General lists all names for a template.
 
 ### `margin login`, `margin logout`, `margin help`
 
