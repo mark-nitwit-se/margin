@@ -5,7 +5,7 @@
   import type { HomeSection } from '../lib/home';
   import type { DigestItem, Doc, Highlight } from '../lib/types';
   import { dayInWords, focusAfterKey, greeting, readingTime, relativeDate, timeLeft } from '../lib/util';
-  import { ArrowDown, ArrowUp, BookOpen, CalendarDays, Check, ChevronLeft, ChevronRight, Clock, EyeOff, Highlighter, Library, Play, Quote, Radio, RefreshCw, Sparkles } from '@lucide/svelte';
+  import { ArrowDown, ArrowUp, BookOpen, CalendarDays, Check, ChevronLeft, ChevronRight, Clock, EyeOff, GalleryHorizontalEnd, Highlighter, Library, Play, Quote, Radio, RefreshCw, Sparkles } from '@lucide/svelte';
   import ConfirmDialog from './ConfirmDialog.svelte';
   import Cover from './Cover.svelte';
   import HighlightImage from './HighlightImage.svelte';
@@ -29,6 +29,10 @@
   const viewQueries = $derived(JSON.stringify(app.views.filter((v) => v.on_home).map((v) => [v.id, v.query, v.sort])));
   const digest = $derived(app.digest);
   const digestShown = $derived(app.home.shown.some((s) => s.key === 'digest'));
+  const review = $derived(app.review);
+  const reviewShown = $derived(app.home.shown.some((s) => s.key === 'review'));
+  /** What is left of the daily review. */
+  const toReview = $derived(review && 'items' in review ? review.items.filter((h) => !h.done) : []);
   const editing = $derived(loaded && app.viewsLoaded && app.editingHome);
 
   $effect(() => {
@@ -44,6 +48,11 @@
   $effect(() => {
     app.revision;
     if (digestShown) app.loadDigest();
+  });
+
+  $effect(() => {
+    app.revision;
+    if (reviewShown) app.loadReview();
   });
 
   $effect(() => () => {
@@ -155,6 +164,27 @@
   {/if}
 {/snippet}
 
+{#snippet reviewCard()}
+  <div class="head"><GalleryHorizontalEnd size={14} /> <b>Daily review</b></div>
+  {#if !review}
+    <div class="none">Loading…</div>
+  {:else if 'error' in review}
+    <div class="none">{review.offline ? 'The review needs a connection.' : `Could not load the review. ${review.error}`}</div>
+  {:else if !review.items.length}
+    <div class="none">Nothing to review today. Your highlights come back here, a few each day: first two days after you make them, and then at longer intervals.</div>
+  {:else if !toReview.length}
+    <div class="none">Done for today.</div>
+  {:else}
+    <button class="q" onclick={() => app.navigate({ kind: 'review' })}>
+      <span class="sub">{toReview.length} {toReview.length === 1 ? 'highlight' : 'highlights'} to review</span>
+      {#if toReview[0].image}<HighlightImage h={toReview[0]} />{/if}
+      <span class="ht">{toReview[0].text}</span>
+      <cite>{toReview[0].doc_title}</cite>
+    </button>
+    <button class="btn primary start" onclick={() => app.navigate({ kind: 'review' })}><Play size={13} /> Review</button>
+  {/if}
+{/snippet}
+
 {#snippet digestPart(name: string, items: DigestItem[])}
   {#if items.length}
     <div class="part">
@@ -221,6 +251,8 @@
           <div class={['content', editing && 'dim']} inert={editing}>
             {#if section.key === 'digest'}
               {@render digestCard()}
+            {:else if section.key === 'review'}
+              {@render reviewCard()}
             {:else if section.key === 'continue'}
               <div class="head">
                 <BookOpen size={14} /> <b>Continue reading</b>
@@ -554,6 +586,10 @@
     letter-spacing: 0.06em;
     text-transform: uppercase;
     color: var(--muted);
+  }
+  .start {
+    align-self: flex-start;
+    margin-top: 8px;
   }
   .big {
     font-size: 40px;

@@ -1,12 +1,13 @@
 import type { Shortcuts } from './types';
 
-/** Where an action works. `everywhere` is also active in a list and in the reader. */
-export type Scope = 'everywhere' | 'lists' | 'reading';
+/** Where an action works. `everywhere` is also active in the others. */
+export type Scope = 'everywhere' | 'lists' | 'reading' | 'review';
 
 export const SCOPES: { id: Scope; name: string }[] = [
   { id: 'everywhere', name: 'Everywhere' },
   { id: 'lists', name: 'Lists' },
   { id: 'reading', name: 'Reading' },
+  { id: 'review', name: 'Daily review' },
 ];
 
 /**
@@ -22,6 +23,7 @@ const REGISTRY = [
   { id: 'everywhere.add', label: 'Add a link', keys: ['a'], fixed: [] },
   { id: 'everywhere.upload', label: 'Upload a PDF', keys: ['u'], fixed: [] },
   { id: 'everywhere.search', label: 'Search', keys: ['/'], fixed: [] },
+  { id: 'everywhere.review', label: 'Open the daily review', keys: ['shift+r'], fixed: [] },
   { id: 'everywhere.undo', label: 'Undo', keys: ['z'], fixed: [] },
   { id: 'everywhere.help', label: 'Show the keyboard shortcuts', keys: ['?'], fixed: [] },
 
@@ -72,6 +74,15 @@ const REGISTRY = [
   { id: 'reading.retry', label: 'Retry a document that failed', keys: ['r'], fixed: [] },
   { id: 'reading.delete', label: 'Delete', keys: ['#'], fixed: [] },
   { id: 'reading.back', label: 'Back to the list', keys: [], fixed: ['Escape'] },
+
+  { id: 'review.next', label: 'Next highlight', keys: ['j'], fixed: ['ArrowRight'] },
+  { id: 'review.often', label: 'More often', keys: ['+'], fixed: [] },
+  { id: 'review.rarely', label: 'Less often', keys: ['-'], fixed: [] },
+  { id: 'review.never', label: 'Never again', keys: ['x'], fixed: [] },
+  { id: 'review.copy', label: 'Copy', keys: ['c'], fixed: [] },
+  { id: 'review.open', label: 'Open the document', keys: ['o'], fixed: [] },
+  { id: 'review.note', label: 'Note', keys: ['n'], fixed: [] },
+  { id: 'review.tags', label: 'Tags', keys: ['t'], fixed: [] },
 ] as const satisfies { id: `${Scope}.${string}`; label: string; keys: readonly string[]; fixed: readonly string[] }[];
 
 export type ActionId = (typeof REGISTRY)[number]['id'];

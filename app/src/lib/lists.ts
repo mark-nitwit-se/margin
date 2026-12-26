@@ -188,9 +188,9 @@ function shownHighlights(library: Library): Highlight[] {
 
 export const highlightTags = (library: Library) => countTags(shownHighlights(library).map((h) => h.tags));
 
-export function allHighlights(library: Library, tag?: string): Highlight[] {
+export function allHighlights(library: Library, tag?: string, review?: 'never'): Highlight[] {
   return shownHighlights(library)
-    .filter((h) => !tag || h.tags.includes(tag))
+    .filter((h) => (!tag || h.tags.includes(tag)) && (!review || h.review === review))
     .sort((a, b) => time(b.created_at)! - time(a.created_at)! || byCodePoint(a.id, b.id))
     .slice(0, 500);
 }

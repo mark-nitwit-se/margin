@@ -1,11 +1,11 @@
 <script lang="ts">
   import { flushSync, onMount, tick, untrack } from 'svelte';
-  import { api, ApiError, isAnswer, isSessionError, madeOf, settled } from '../lib/api';
+  import { api, ApiError, isSessionError, madeOf } from '../lib/api';
   import { connection } from '../lib/connection.svelte';
   import { copy as localCopy, NotHere } from '../lib/copy';
   import { anchorAt, anchorsIn, boxOf, elementAt, flowBoxes, gapsIn, topOfAnchor, type Anchor, type Anchors, type Box } from '../lib/anchor';
   import { ArticleFinder, isFindSelection, NOTHING, rangeOf, type Finder, type FindState } from '../lib/find';
-  import { addressOfImage, byPosition, elementOffsets, flatText, imageText, notebookMarkdown, pageOfOffset, paint, rangeOffsets, spanOf, textMarksIn, type Flat } from '../lib/highlight';
+  import { addressOfImage, byPosition, elementOffsets, flatText, imageText, pageOfOffset, paint, rangeOffsets, spanOf, textMarksIn, type Flat } from '../lib/highlight';
   import { adoptCopies, prepareArticle, StoredImages } from '../lib/images';
   import { narrow, phone, shortBar, tightBar } from '../lib/layout.svelte';
   import type { PageAnchor } from '../lib/pdftext';
@@ -13,15 +13,17 @@
   import { followTop, offsetOf, sentenceAt, startsAtPicked, type Utterance } from '../lib/speech';
   import { firstSentence, markSpoken, readAloud, spokenRange, type Spoken } from '../lib/spoken';
   import { between, clickEdge, edgeAt, fits, LAYOUTS, linesOf, nextLayout, pageAt, pageAtMiddle, pageCount, pageTops, perPage, pressEdge, reachesLast, sheetOf, swipeOf, TWO_COLUMNS, unread, wheelPixels, wheelTurn, type Clicks, type Lines, type Sheet, type Wheel } from '../lib/pages';
-  import { atTheEnd, FAR, farOf, heardPlace, isSummary, spokenPlace, placeAfterAnswer, placeOf, readPage, readUpTo, renew, runFrom, SAME_PLACE, screenOf, STAY, topOf, visit, type Gap, type Run, type Visits } from '../lib/place';
+  import { atTheEnd, FAR, farOf, heardPlace, isSummary, spokenPlace, placeAfterAnswer, placeOf, placeToSave, readPage, readUpTo, renew, runFrom, SAME_PLACE, screenOf, STAY, topOf, visit, type Gap, type Run, type Visits } from '../lib/place';
   import { mapOf, mostlyEmpty, screenInPages, toPages, toText, type PlaceMap } from '../lib/textplace';
-  import { applyTags, markRange, newId, tagChange, type MarkRange, type NewHighlight } from '../lib/queue';
+  import { applyTags, FREQUENCIES, markRange, mergedReview, newId, tagChange, type MarkRange, type NewHighlight } from '../lib/queue';
   import { endMoving, lineAt, offsetAt, showMoving } from '../lib/range';
   import { isFindKey, isPrintKey, readRangeKey } from '../lib/shortcuts';
   import { app, LOCATION_LABEL, withTimeout, type OpenReader } from '../lib/state.svelte';
   import { noteKey } from '../lib/local';
+  import { saveNote } from '../lib/notes';
+  import { notebook } from '../lib/template';
   import { afterSync, furthestOf, mergeDocument, mergeHighlights, type Changed } from '../lib/syncrules';
-  import type { Doc, Highlight, Layout, Location, PdfMode } from '../lib/types';
+  import type { Doc, Frequency, Highlight, Layout, Location, PdfMode } from '../lib/types';
   import { rangeBack, roomFor, textOf, Words, type Side, type Span } from '../lib/words';
   import { closePdfPrint, printBegins, copyText, isTyping, MAC, openExternal, PRINT_KEY, printPage, printPdf, publishedInWords, readingTime, relativeDate, saveFile } from '../lib/util';
   import {
@@ -188,6 +190,9 @@
       synced,
       back,
       noteSent,
+      markSet: (hid, values) => {
+        if (highlights.some((h) => h.id === hid)) showChange(hid, values);
+      },
       rangeSet: (hid, range) => {
         if (highlights.some((h) => h.id === hid)) showRange(hid, range);
       },
@@ -235,6 +240,7 @@
         doc = local.kept;
         openView();
         progress = doc.reading_progress;
+        showAsked(false);
       }
     }
     try {
@@ -258,6 +264,7 @@
         looking = true;
       }
       const at = place === 'server' ? d.reading_progress : progress;
+      if (glance !== null && !readHere) glance = d.reading_progress;
       if (shown && sameText) {
         // The same text stays as it is on the screen, with its selection and its images.
         const { content_html, images, ...fields } = now;
@@ -301,15 +308,41 @@
       }
       if (pdfPages) await loadFile();
       if (closed) return;
+      showAsked(true);
       const ask = d.full_text === null && !hl.length && /^https?:/i.test(d.url ?? '');
       if (d.category === 'rss' && !d.deleted_at && !loadingFull && !connection.offline && (ask || d.full_text === 'pending')) waitForFullText();
     } catch (e) {
       if (closed) return;
       // The text of the copy stays on the screen, unless the server says that the document is gone.
-      if (doc?.content_html && !(e instanceof ApiError && e.status === 404)) return app.error(e);
+      if (doc?.content_html && !(e instanceof ApiError && e.status === 404)) {
+        showAsked(true);
+        return app.error(e);
+      }
       error = { title: e instanceof NotHere ? e.title : 'This document did not open', text: (e as Error).message };
     }
   }
+
+  /** The highlight that another screen opened this document for. */
+  let askedMark = app.takeAskedHighlight();
+  /** `answered`: these are the highlights of the server. Those of the copy can be without it. */
+  async function showAsked(answered: boolean) {
+    const h = highlights.find((x) => x.id === askedMark);
+    if (h || answered) askedMark = null;
+    if (!h) return;
+    // The text view of a PDF does not wait for its file.
+    if (h.page != null && pdfPages) await loadFile();
+    // First the text is made, and then it goes to its old place.
+    await tick();
+    await tick();
+    if (h.page != null) await pdfView?.whenOpen();
+    // Who scrolled in the meantime reads already.
+    if (!closed && !byHand) jumpTo(h, true);
+  }
+
+  /** The stored place, if this visit began with a jump to a highlight. See `placeToSave`. */
+  let glance: number | null = null;
+  /** The user read here, so a later jump to a highlight is a part of the reading. */
+  let readHere = false;
 
   // ------------------------------------------------------------ the two views of a PDF
 
@@ -1170,6 +1203,7 @@
     jumping();
     // The user knows this place, so it is saved at once. It is not read again only because the reader is there.
     looking = false;
+    if (glance !== null && !back) glance = Math.min(glance, furthest);
     fitPages();
     const waiting = gaps();
     if (sheet && toEnd) showPage(lastPage());
@@ -1208,6 +1242,7 @@
       reached = read = 0;
       offer = null;
       looking = false;
+      glance = null;
       takeFields(updated);
       app.patchLocal(updated);
       // The server leaves out a place in the text of the feed when it has the full article already.
@@ -1216,7 +1251,7 @@
     } catch (e) {
       // What was not saved yet, still is not. A reader that closed before the request has saved it itself.
       if (!closed && (waits || unsaved)) saveProgress();
-      else if (waits) app.progressSave = api.saveProgress(of, place, read, summary).catch(() => {});
+      else if (waits) app.progressSave = api.saveProgress(of, placeToSave(glance, place), read, summary).catch(() => {});
       app.error(e);
     }
   }
@@ -1229,6 +1264,7 @@
     looking = true;
     forgetVisits();
     progress = reached = read = 0;
+    glance = null;
     offer = null;
   }
 
@@ -1357,7 +1393,8 @@
     read = Math.max(read, stayedAt() ?? 0);
     if (sheet && (visits.length || stayedAt() !== null)) progress = placeNow();
     reached = Math.max(reached, read);
-    app.progressSave = api.saveProgress(id, progress, read, feedText).catch(() => {});
+    readHere = true;
+    app.progressSave = api.saveProgress(id, placeToSave(glance, progress), read, feedText).catch(() => {});
     read = 0;
     unsaved = false;
     const last = visits.at(-1);
@@ -1697,7 +1734,7 @@
     if (!text.trim()) return;
     const tags = [...new Set(touching.flatMap((h) => h.tags))];
     const text_page = (textView && articleEl && pageOfOffset(textNow(), start)) || undefined;
-    const body = { text, start_offset: start, end_offset: end, page: page ?? undefined, text_page, note, color: touching[0]?.color, tags, feed_text: feedText };
+    const body = { text, start_offset: start, end_offset: end, page: page ?? undefined, text_page, note, color: touching[0]?.color, review: mergedReview(touching), tags, feed_text: feedText };
     return makeHighlight(body, touching);
   }
 
@@ -2493,45 +2530,12 @@
     for (const h of highlights) if (draftOf('highlight', h.id)?.text === (h.note ?? '')) localCopy.setDraft(noteKey('highlight', h.id), null);
   }
 
-  /**
-   * Sends a note. Until the server has it, the device keeps it as a draft, also when the window closes in the meantime. Without
-   * a connection it stays one, and the next sync sends it.
-   */
-  async function saveNote(kind: 'document' | 'highlight', of: string, text: string, base: string) {
-    const key = noteKey(kind, of);
-    // While other changes wait, the highlight of the note can be one of them.
-    const waits = () => localCopy.able && (connection.offline || localCopy.holds);
-    localCopy.setDraft(key, { text, base });
-    if (waits()) return;
-    const saved = localCopy.drafts.get(key);
-    // The highlight can be on its way to the server just now.
-    await settled(of);
-    // It waits now, or the user wrote something else or is gone.
-    if (waits() || localCopy.drafts.get(key) !== saved) return;
-    localCopy.sendDraft(key, { text, base });
-    try {
-      if (kind === 'highlight') {
-        const { note, updated_at } = await api.sendNote('highlight', of, text);
-        showChange(of, { note, updated_at });
-      }
-      else {
-        const updated = await api.sendNote('document', of, text);
-        takeFields(updated);
-        app.patchLocal(updated);
-      }
-      localCopy.draftSent(key, text, true);
-    } catch (e) {
-      // The drafts can be those of another user by now.
-      if (isSessionError(e)) return;
-      localCopy.draftSent(key, text, false);
-      // Nobody can see the note of something that is gone.
-      if (e instanceof ApiError && e.status === 404) localCopy.setDraft(key, null);
-      // Without an answer, the next sync sends it again.
-      if (!localCopy.ready || isAnswer(e)) app.error(e);
-    }
-  }
-  const saveDocumentNote = (of: string, note: string, base: string) => saveNote('document', of, note, base);
-  const saveHighlightNote = (of: string, note: string, base: string) => saveNote('highlight', of, note, base);
+  const saveDocumentNote = (of: string, note: string, base: string) =>
+    saveNote('document', of, note, base, (updated) => {
+      takeFields(updated);
+      app.patchLocal(updated);
+    });
+  const saveHighlightNote = (of: string, note: string, base: string) => saveNote('highlight', of, note, base, ({ note, updated_at }) => showChange(of, { note, updated_at }));
 
   /** The title and the author can be edited in the panel too. */
   async function editField(input: HTMLInputElement, field: 'title' | 'author') {
@@ -2554,8 +2558,12 @@
     if (updated) takeFields(updated);
   }
 
+  /** In the format of the user. If that does not work, the user hears about it and has the built-in one. */
   function markdown() {
-    return doc ? notebookMarkdown(doc.title, doc.url, doc.note, highlights) : '';
+    if (!doc) return '';
+    const { text, failed } = notebook(s.notebookTemplate, doc, highlights);
+    if (failed) app.toast('Your notebook template did not work, so this is the built-in format. See "Format of a notebook" in Settings.', 'error');
+    return text;
   }
 
   async function copy(text: string, done: string) {
@@ -2680,8 +2688,11 @@
     });
   }
 
-  async function jumpTo(h: Highlight) {
+  /** `atOnce`: the document opens here, so there is no way to show. */
+  async function jumpTo(h: Highlight, atOnce = false) {
     if (narrow.current) setPanel(null);
+    // Nothing was saved here yet, so the document has the stored place. After a jump of the search, `progress` is another one.
+    const looks = glance ?? (readHere || unsaved || hasRead() ? null : (doc?.reading_progress ?? null));
     let marks: HTMLElement[] = [];
     // Each view of a PDF shows its own highlights.
     const view: PdfMode = h.page == null ? 'text' : 'pages';
@@ -2692,14 +2703,18 @@
       if (closed || view !== (textView ? 'text' : 'pages')) return;
     }
     if (pdfView) {
+      glance = looks;
       // The page may need to render first.
       await pdfView.reveal(h);
       marks = Array.from(scrollEl?.querySelectorAll<HTMLElement>(`mark[data-hid="${h.id}"]`) ?? []);
     } else {
       const mark = articleEl?.querySelector<HTMLElement>(`[data-hid="${h.id}"]`);
-      if (mark) jumping();
+      if (mark) {
+        glance = looks;
+        jumping();
+      }
       if (mark && sheet) landOn(pageOf(mark));
-      else mark?.scrollIntoView({ block: 'center', behavior: other ? 'auto' : 'smooth' });
+      else mark?.scrollIntoView({ block: 'center', behavior: other || atOnce ? 'auto' : 'smooth' });
       if (mark) marks = [mark];
     }
     for (const m of marks) m.classList.add('flash');
@@ -2732,6 +2747,24 @@
           <button class="icon-btn" title="Delete the highlight" onclick={() => removeHighlight(active!)}><Trash2 size={14} /></button>
         </span>
       </div>
+      {#if s.dailyReview}
+        <label class="pop-review">
+          Daily review
+          <select
+            class="input"
+            value={app.frequency(active)}
+            onchange={(e) => {
+              app.setFrequency(active!, e.currentTarget.value as Frequency);
+              // Offline without a copy, nothing changed.
+              e.currentTarget.value = app.frequency(active!);
+              // The keys of the reader work again.
+              e.currentTarget.blur();
+            }}
+          >
+            {#each Object.entries(FREQUENCIES) as [id, label] (id)}<option value={id}>{label}</option>{/each}
+          </select>
+        </label>
+      {/if}
     </div>
   {/if}
 {/snippet}
@@ -3801,6 +3834,18 @@
     flex-wrap: wrap;
     align-items: center;
     gap: 6px;
+  }
+  .pop-review {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .pop-review .input {
+    flex: 1;
+    min-width: 0;
+    height: 30px;
   }
   /* They go to a line of their own together. */
   .pop-tools {

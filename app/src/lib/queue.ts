@@ -1,7 +1,7 @@
 import { isConflict, type Draft } from './drafts.ts';
 import { fieldsOf } from './filter.ts';
 import { byCodePoint, type Library } from './lists.ts';
-import type { Doc, Highlight, ListParams, Location, Metadata } from './types';
+import type { Doc, Frequency, Highlight, ListParams, Location, Metadata } from './types';
 
 /**
  * The changes that wait on this device until the server is there again: what goes in, what the lists show in the meantime,
@@ -29,6 +29,8 @@ export interface NewHighlight {
   note?: string;
   color?: string;
   tags?: string[];
+  /** How often the daily review shows it. */
+  review?: Frequency;
   feed_text?: boolean;
 }
 
@@ -48,6 +50,19 @@ export const markRange = ({ start_offset, end_offset, text, text_page }: Pick<Hi
   ...(text_page != null && { text_page }),
 });
 
+export const frequencyOf = (h: Pick<Highlight, 'review'>): Frequency => h.review ?? 'normal';
+/**
+ * The frequency of a highlight that takes the place of others. "Never" was said about one text, so the new one has it only if all had
+ * it. Else the first of the others counts.
+ */
+export function mergedReview(old: Pick<Highlight, 'review'>[]): Frequency | undefined {
+  if (!old.length) return undefined;
+  const first = old.find((h) => h.review !== 'never') ?? old[0];
+  return first.review ?? undefined;
+}
+/** As a row has it. */
+export const storedReview = (review: Frequency | undefined) => (!review || review === 'normal' ? null : review);
+
 const sameRange = (a: MarkRange, b: MarkRange | undefined) => a.start_offset === b?.start_offset && a.end_offset === b.end_offset;
 
 /** `target` is the id of the document or of the highlight. */
@@ -61,8 +76,8 @@ export type Change =
   | { kind: 'seen'; target: ''; ids: string[]; seen: boolean }
   /** `replaces`: the highlights that it was merged from. They are deleted by changes of their own, but only if this one works. */
   | { kind: 'highlight'; target: string; doc: string; body: NewHighlight; replaces?: string[] }
-  /** `from` and `fromRange` are what the user saw. The two for the range are missing in a queue of an older version. */
-  | { kind: 'mark'; target: string; doc: string; quote: string; color?: string; from?: string; add: string[]; remove: string[]; range?: MarkRange; fromRange?: MarkRange }
+  /** `from`, `fromRange` and `fromReview` are what the user saw. Those of the range and the review are missing in a queue of an older version. */
+  | { kind: 'mark'; target: string; doc: string; quote: string; color?: string; from?: string; add: string[]; remove: string[]; range?: MarkRange; fromRange?: MarkRange; review?: Frequency; fromReview?: Frequency }
   | { kind: 'unmark'; target: string; doc: string };
 
 export type Queued = Change & {
@@ -286,7 +301,7 @@ function join(queue: Queued[], change: Change, more: More): Queued[] {
       if (queue.some((e) => e.kind === 'unmark' && e.target === change.target)) return queue;
       const made = queue.find((e) => e.kind === 'highlight' && e.target === change.target);
       if (made?.kind === 'highlight' && !made.tried && !more.tried) {
-        const body = { ...made.body, ...(change.color !== undefined && { color: change.color }), tags: applyTags(made.body.tags ?? [], change), ...(change.range && { text_page: undefined, ...change.range }) };
+        const body = { ...made.body, ...(change.color !== undefined && { color: change.color }), tags: applyTags(made.body.tags ?? [], change), ...(change.review !== undefined && { review: change.review }), ...(change.range && { text_page: undefined, ...change.range }) };
         // A new id, because another tab can be about to send the entry as it was.
         return queue.map((e) => (e === made ? { ...made, body, id: more.id } : e));
       }
@@ -301,7 +316,12 @@ function join(queue: Queued[], change: Change, more: More): Queued[] {
       delete next.range;
       delete next.fromRange;
       if (range && !(open && sameRange(range, fromRange))) Object.assign(next, { range, fromRange });
-      return put(next.color !== undefined || next.range || next.add.length + next.remove.length ? next : null);
+      const review = change.review ?? old?.review;
+      const fromReview = old?.fromReview ?? change.fromReview;
+      delete next.review;
+      delete next.fromReview;
+      if (review && !(open && review === fromReview)) Object.assign(next, { review, fromReview });
+      return put(next.color !== undefined || next.range || next.review || next.add.length + next.remove.length ? next : null);
     }
     case 'unmark': {
       const made = queue.find((e) => e.kind === 'highlight' && e.target === change.target);
@@ -391,6 +411,12 @@ export function inOrder(queue: Queued[]): Queued[] {
   return [...queue].sort((a, b) => place(a) - place(b));
 }
 
+/** Highlights of any documents with the changes that wait, in their order. Those that are deleted here are left out, and new ones too. */
+export function marksWith(highlights: Highlight[], queue: Queued[]): Highlight[] {
+  const ids = new Set(highlights.map((h) => h.id));
+  return apply({ documents: [], highlights, feeds: [], views: [] }, waiting(queue)).highlights.filter((h) => ids.has(h.id));
+}
+
 /**
  * The library with the waiting changes on top. The rows of `library` stay as they are: a row that is different is a new
  * object. A note that waits is there too, if nobody else changed that note. A change of a row that is not here does nothing.
@@ -448,8 +474,8 @@ export function apply(library: Library, queue: Queued[], drafts: Iterable<[strin
       case 'highlight': {
         // The row of the server can be here already.
         if (h) break;
-        const { text, note, color, tags, start_offset, end_offset, page, text_page, image } = e.body;
-        highlights.set(e.target, { id: e.target, doc_id: e.doc, text, note: note ?? null, color: color ?? 'yellow', tags: cleanTags(tags ?? []), start_offset, end_offset, page: page ?? null, text_page: text_page ?? null, image: image ?? null, created_at: e.at, updated_at: e.at });
+        const { text, note, color, tags, start_offset, end_offset, page, text_page, image, review } = e.body;
+        highlights.set(e.target, { id: e.target, doc_id: e.doc, text, note: note ?? null, color: color ?? 'yellow', tags: cleanTags(tags ?? []), start_offset, end_offset, page: page ?? null, text_page: text_page ?? null, image: image ?? null, review: storedReview(review), created_at: e.at, updated_at: e.at });
         if (d) d.highlight_count++;
         touch(d, e.at);
         break;
@@ -459,6 +485,7 @@ export function apply(library: Library, queue: Queued[], drafts: Iterable<[strin
         if (e.color !== undefined) h.color = e.color;
         h.tags = applyTags(h.tags, e);
         if (e.range) Object.assign(h, { text_page: null, ...e.range });
+        if (e.review) h.review = storedReview(e.review);
         h.updated_at = later(h.updated_at, e.at);
         break;
       case 'unmark':
@@ -509,7 +536,7 @@ export function requestsOf(e: Queued): QueueRequest[] {
     case 'highlight':
       return [{ method: 'POST', path: `/api/documents/${e.doc}/highlights`, body: { ...e.body, id: e.target } }];
     case 'mark':
-      return [{ method: 'PATCH', path: `/api/highlights/${e.target}`, body: { color: e.color, add_tags: e.add, remove_tags: e.remove, ...e.range } }];
+      return [{ method: 'PATCH', path: `/api/highlights/${e.target}`, body: { color: e.color, add_tags: e.add, remove_tags: e.remove, ...(e.review && { review: e.review }), ...e.range } }];
     case 'unmark':
       return [{ method: 'DELETE', path: `/api/highlights/${e.target}` }];
   }
@@ -596,6 +623,9 @@ function needs(e: Queued, before: Queued): boolean {
 
 const PLACES: Record<Location, string> = { inbox: 'Inbox', later: 'Later', shortlist: 'Shortlist', archive: 'Archive', feed: 'Feed' };
 
+/** How the user reads them, also in the menu of a highlight. */
+export const FREQUENCIES: Record<Frequency, string> = { normal: 'Normal', often: 'More often', rarely: 'Less often', never: 'Never again' };
+
 const nameOf = (e: Queued) => (e.title ? `"${e.title}"` : 'a document');
 const upper = (text: string) => text[0].toUpperCase() + text.slice(1);
 
@@ -619,7 +649,7 @@ export function valuesOf(e: Queued): [string, string][] {
     case 'highlight':
       return [...(e.body.color ? [['Color', e.body.color] as [string, string]] : []), ...tags({ add: e.body.tags ?? [], remove: [] })];
     case 'mark':
-      return [...(e.range ? [['New text', e.range.text] as [string, string]] : []), ...(e.color ? [['Color', e.color] as [string, string]] : []), ...tags(e)];
+      return [...(e.range ? [['New text', e.range.text] as [string, string]] : []), ...(e.color ? [['Color', e.color] as [string, string]] : []), ...(e.review ? [['Daily review', FREQUENCIES[e.review]] as [string, string]] : []), ...tags(e)];
     case 'unmark':
       return [];
   }

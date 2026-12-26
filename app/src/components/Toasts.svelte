@@ -70,6 +70,20 @@
   :global(body:has(.pager)) .toasts {
     bottom: calc(60px + env(safe-area-inset-bottom, 0px));
   }
+  /* Above the buttons of the daily review, which take more rows in a narrow window. */
+  :global(body:has(.review-buttons)) .toasts {
+    bottom: calc(92px + env(safe-area-inset-bottom, 0px));
+  }
+  @media (max-width: 1050px) {
+    :global(body:has(.review-buttons)) .toasts {
+      bottom: calc(130px + env(safe-area-inset-bottom, 0px));
+    }
+  }
+  @media (max-width: 760px) {
+    :global(body:has(.review-buttons)) .toasts {
+      bottom: calc(196px + env(safe-area-inset-bottom, 0px));
+    }
+  }
   /* Above the bar of the voice, whatever else is there. */
   :global(body:has(.listen-place)) .toasts {
     margin-bottom: 52px;

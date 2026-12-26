@@ -5,7 +5,7 @@
   import type { Feed, FeedFolder, Location, View } from '../lib/types';
   import StatusLine from './StatusLine.svelte';
   import {
-    Archive, BookOpenText, ChevronRight, Clock, Highlighter, House, Inbox, Plus, Rss, Search, Settings, Star, Tag, Trash2, Upload, Radio, X,
+    Archive, BookOpenText, ChevronRight, Clock, GalleryHorizontalEnd, Highlighter, House, Inbox, Plus, Rss, Search, Settings, Star, Tag, Trash2, Upload, Radio, X,
   } from '@lucide/svelte';
 
   let { onupload, onclose }: { onupload: () => void; /** Closes the menu of the phone layout. */ onclose: () => void } = $props();
@@ -100,6 +100,7 @@
 
   <nav>
     {@render item({ kind: 'home' }, 'Home', House)}
+    {#if app.settings.dailyReview}{@render item({ kind: 'review' }, 'Daily review', GalleryHorizontalEnd)}{/if}
 
     <div class="eyebrow">Library</div>
     {#each app.locations as loc}

@@ -286,6 +286,8 @@ pub enum Lock {
     ViewOrder = 7_002,
     /// Making the Daily Digest: "is there one for this day?" and the selection belong together.
     Digest = 7_006,
+    /// The daily review: the same for its selection, and for what is done of it.
+    Review = 7_007,
 }
 
 pub async fn lock(tx: &mut PgConnection, lock: Lock, user: &UserId) -> sqlx::Result<()> {

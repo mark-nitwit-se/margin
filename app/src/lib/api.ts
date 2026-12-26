@@ -2,10 +2,10 @@ import { connection } from './connection.svelte';
 import { copy, NotHere } from './copy';
 import { PDF } from './files';
 import { NOT_YET, Order, type Flush } from './order';
-import { cleanTags, inScope, metadataProblem, markRange, scopeOfBulk, scopeOfList, tagChange, waiting, type Change, type MarkRange, type NewHighlight, type QueueRequest, type Scope } from './queue';
+import { cleanTags, frequencyOf, inScope, metadataProblem, markRange, scopeOfBulk, scopeOfList, storedReview, tagChange, waiting, type Change, type MarkRange, type NewHighlight, type QueueRequest, type Scope } from './queue';
 import { ApiError, isAnswer, OfflineError, Requests } from './requests';
 import type {
-  AccountLink, ApiToken, Counts, Device, Digest, Doc, ExportCounts, ExportKind, Feed, FullText, Highlight, ImportRecord, ImportSummary, Invite, ListParams, Location, Metadata, NewLink, PdfText, Person, Role, SavedView, ServerStatus, Settings, SignedIn, SyncAnswer, SyncContent, Tag, User,
+  AccountLink, ApiToken, Counts, Device, Digest, Doc, ExportCounts, ExportKind, Feed, Frequency, FullText, Highlight, ImportRecord, ImportSummary, Invite, ListParams, Location, Metadata, NewLink, PdfText, Person, Review, ReviewItem, Role, SavedView, ServerStatus, Settings, SignedIn, SyncAnswer, SyncContent, Tag, User,
 } from './types';
 
 export type { ListParams };
@@ -107,9 +107,9 @@ async function bulk(select: BulkSelect, action: BulkAction) {
 }
 
 /** What the server answers to a new highlight. */
-export function madeOf(docId: string, id: string, { text, note, color, tags, start_offset, end_offset, page, text_page, image }: NewHighlight): Highlight {
+export function madeOf(docId: string, id: string, { text, note, color, tags, start_offset, end_offset, page, text_page, image, review }: NewHighlight): Highlight {
   const at = new Date().toISOString();
-  return { id, doc_id: docId, text, note: note ?? null, color: color ?? 'yellow', tags: cleanTags(tags ?? []), start_offset, end_offset, page: page ?? null, text_page: text_page ?? null, image: image ?? null, created_at: at, updated_at: at };
+  return { id, doc_id: docId, text, note: note ?? null, color: color ?? 'yellow', tags: cleanTags(tags ?? []), start_offset, end_offset, page: page ?? null, text_page: text_page ?? null, image: image ?? null, review: storedReview(review), created_at: at, updated_at: at };
 }
 
 /** Ends when the user waits for nothing of the server, or after some seconds. What comes in the background waits for this. */
@@ -154,6 +154,14 @@ export const api = {
   counts: () => readLibrary<Counts>('/api/counts', copy.counts),
   /** `day` is the date here, such as 2026-01-31: the server does not know the time zone. */
   digest: (day: string) => read<Digest>('/api/digest' + qs({ day })),
+  /** Only the server chooses, so this needs it. What waits here is on top of the answer. */
+  review: async (day: string): Promise<Review> => {
+    const review = await read<Review>('/api/review' + qs({ day }));
+    const items = copy.withMarks(review.items) as ReviewItem[];
+    return { day: review.day, items: items.map((h) => ({ ...h, done: h.done || h.review === 'never' })) };
+  },
+  /** Safe to send twice, but it cannot wait: a kind of change that an older page does not know would stop there. */
+  reviewDone: (day: string, id: string) => change<unknown>('POST', `/api/review/${id}`, { day, action: 'done' }),
   /** The copy does not have the texts for a search, so the server answers one as long as it is there. Then a document that a waiting change takes out of the list can still be in it. */
   docs: async (p: ListParams = {}) => {
     let local = false;
@@ -303,8 +311,8 @@ export const api = {
     const answer = await readLibrary<Highlight[]>(`/api/documents/${docId}/highlights`, () => copy.highlights(docId));
     return copy.holds ? copy.marksWithChanges(docId, answer) : answer;
   },
-  /** The newest 500, also with a tag. */
-  allHighlights: (tag?: string) => readLibrary<Highlight[]>('/api/highlights' + qs({ tag }), () => copy.allHighlights(tag)),
+  /** The newest 500, also with a tag, or those that are not in the daily review. */
+  allHighlights: (tag?: string, review?: 'never') => readLibrary<Highlight[]>('/api/highlights' + qs({ tag, review }), () => copy.allHighlights(tag, review)),
   /** The tags in use on highlights. */
   highlightTags: () => readLibrary<Tag[]>('/api/highlights/tags', copy.highlightTags),
   /**
@@ -318,12 +326,12 @@ export const api = {
       () => madeOf(docId, id, body),
     ),
   /** `h` is the highlight as the user saw it. */
-  updateHighlight: (h: Highlight, { range, ...patch }: { color?: string; tags?: string[]; range?: MarkRange }) => {
+  updateHighlight: (h: Highlight, { range, review, ...patch }: { color?: string; tags?: string[]; range?: MarkRange; review?: Frequency }) => {
     const { add, remove } = patch.tags ? tagChange(h.tags, patch.tags) : { add: [], remove: [] };
     return canWait<Highlight>(
-      { kind: 'mark', target: h.id, doc: h.doc_id, quote: h.text, color: patch.color, from: h.color, add, remove, ...(range && { range, fromRange: markRange(h) }) },
-      (signal) => change('PATCH', `/api/highlights/${h.id}`, { color: patch.color, add_tags: add, remove_tags: remove, ...range }, signal),
-      () => ({ ...h, ...patch, ...(range && { text_page: null, ...range }), updated_at: new Date().toISOString() }),
+      { kind: 'mark', target: h.id, doc: h.doc_id, quote: h.text, color: patch.color, from: h.color, add, remove, ...(range && { range, fromRange: markRange(h) }), ...(review && { review, fromReview: frequencyOf(h) }) },
+      (signal) => change('PATCH', `/api/highlights/${h.id}`, { color: patch.color, add_tags: add, remove_tags: remove, review, ...range }, signal),
+      () => ({ ...h, ...patch, ...(review && { review: storedReview(review) }), ...(range && { text_page: null, ...range }), updated_at: new Date().toISOString() }),
     );
   },
   removeHighlight: (h: Highlight) => canWait<unknown>({ kind: 'unmark', target: h.id, doc: h.doc_id }, (signal) => change('DELETE', `/api/highlights/${h.id}`, undefined, signal), () => null),

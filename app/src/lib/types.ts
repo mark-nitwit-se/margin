@@ -85,6 +85,15 @@ export interface Digest {
 /** `from` is the part that chose the document. Its location can be another one by now. */
 export type DigestItem = Doc & { from: 'feed' | 'later' };
 
+/** The highlights to see again on one day. The server chooses them once, as for the digest. */
+export interface Review {
+  day: string;
+  items: ReviewItem[];
+}
+
+/** `done`: the user has seen it on this day, or does not want to see it again. */
+export type ReviewItem = Highlight & { doc_title: string; doc_author: string | null; done: boolean };
+
 export interface StoredImage {
   /** The address in the `src` of the stored HTML. */
   url: string;
@@ -95,6 +104,8 @@ export interface StoredImage {
 
 /** The text view of a PDF. `truncated`: it has only the first part. `none`: a scan. `failed`: the server could not make it. */
 export type PdfText = 'done' | 'truncated' | 'none' | 'failed';
+
+export type Frequency = 'often' | 'normal' | 'rarely' | 'never';
 
 export interface Highlight {
   id: string;
@@ -114,6 +125,8 @@ export interface Highlight {
    * `text` is its description. Null for a highlight of text.
    */
   image?: string | null;
+  /** How often the daily review shows it. Null is normal, and it is missing in a row from before there was a review. */
+  review?: Exclude<Frequency, 'normal'> | null;
   /** The stored copy of the image, or null if there is none. Only the list of all highlights of the server has it. */
   image_hash?: string | null;
   created_at: string;
@@ -252,6 +265,12 @@ export interface Settings {
   openFolders: string[];
   home: HomeLayout;
   shortcuts: Shortcuts;
+  /** The daily review is in the sidebar and on Home. */
+  dailyReview: boolean;
+  /** How many highlights it has, from 1 to 20. The server reads this one. */
+  reviewCount: number;
+  /** The Markdown of a notebook, in the language of `template.ts`. Empty is the built-in format. The server reads this one too. */
+  notebookTemplate: string;
 }
 
 export type Role = 'admin' | 'member';
@@ -344,8 +363,9 @@ export type View =
   | { kind: 'search'; q: string }
   | { kind: 'view'; id: string }
   | { kind: 'views' }
-  /** All highlights, or those with one tag. */
-  | { kind: 'highlights'; tag?: string }
+  /** All highlights, or those with one tag, or those that the daily review never shows. */
+  | { kind: 'highlights'; tag?: string; review?: 'never' }
+  | { kind: 'review' }
   | { kind: 'trash' }
   | { kind: 'feeds' }
   /** `section` is a part of the tab to scroll to: 'images' on General, 'tokens' on Account. */

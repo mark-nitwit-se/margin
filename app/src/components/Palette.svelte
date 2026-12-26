@@ -59,6 +59,7 @@
     ...app.locations.map((l) => ({ label: `Go to ${LOCATION_LABEL[l]}`, run: () => app.navigate({ kind: 'library', location: l }) })),
     { label: 'Go to Feed', run: () => app.navigate({ kind: 'feed', unseenOnly: true }) },
     { label: 'Go to Highlights', run: () => app.navigate({ kind: 'highlights' }) },
+    ...(app.settings.dailyReview ? [{ label: 'Daily review', keys: app.keyOf('everywhere.review'), run: () => app.navigate({ kind: 'review' }) }] : []),
     { label: 'Go to Trash', run: () => app.navigate({ kind: 'trash' }) },
     { label: 'Manage feeds', run: () => app.navigate({ kind: 'feeds' }) },
     { label: 'Import from another app', run: () => app.openImport() },

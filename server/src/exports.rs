@@ -11,6 +11,7 @@
 
 use crate::auth::{self, User, UserId};
 use crate::error::{ApiResult, AppError};
+use crate::template::{self, Template};
 use crate::{api::HL_ORDER, blobs, db, AppState};
 use anyhow::anyhow;
 use axum::body::Body;
@@ -346,14 +347,16 @@ struct FeedRow {
     folder: Option<String>,
 }
 
-#[derive(sqlx::FromRow)]
+#[derive(Default, sqlx::FromRow)]
 struct NotebookRow {
     id: String,
     url: Option<String>,
     title: String,
     author: Option<String>,
+    site_name: Option<String>,
     note: Option<String>,
     tags: Vec<String>,
+    published_at: Option<String>,
     saved_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
 }
@@ -366,8 +369,10 @@ struct HighlightRow {
     /// Of a highlight in the text of a PDF too.
     page: Option<i64>,
     tags: Vec<String>,
+    color: String,
     /// The address of a highlighted image.
     image: Option<String>,
+    created_at: DateTime<Utc>,
 }
 
 const TAGS: &str = "ARRAY(SELECT name FROM doc_tags t WHERE t.doc_id = d.id ORDER BY name COLLATE \"C\") AS tags";
@@ -446,8 +451,12 @@ impl Export {
     async fn highlights(self, out: Output) -> anyhow::Result<()> {
         let mut zip = ZipOutput::new(out);
         let mut names = Names::new("md");
+        let settings: Option<serde_json::Value> =
+            sqlx::query_scalar("SELECT value FROM user_settings WHERE user_id = $1 AND key = 'client'").bind(&self.user).fetch_optional(&self.state.db).await?;
+        // Settings shows what is wrong with a template. An export never fails because of it.
+        let template = settings.as_ref().and_then(|s| s["notebookTemplate"].as_str()).and_then(own_format);
         let sql = format!(
-            "SELECT d.id, d.url, d.title, d.author, d.note, {TAGS}, d.saved_at, d.updated_at
+            "SELECT d.id, d.url, d.title, d.author, d.site_name, d.note, {TAGS}, d.published_at, d.saved_at, d.updated_at
              FROM documents d WHERE d.id = ANY($1) AND d.user_id = $2 AND {WITH_NOTES} ORDER BY array_position($1, d.id)"
         );
         for ids in self.ids.chunks(50) {
@@ -455,7 +464,7 @@ impl Export {
             // In the order of the Notebook. The ids are there twice: with one, PostgreSQL reads all documents of the user
             // for each batch.
             let sql = format!(
-                "SELECT h.doc_id, h.text, h.note, coalesce(h.page, h.text_page) AS page, h.tags, h.image FROM highlights h JOIN documents d ON d.id = h.doc_id
+                "SELECT h.doc_id, h.text, h.note, coalesce(h.page, h.text_page) AS page, h.tags, h.color, h.image, h.created_at FROM highlights h JOIN documents d ON d.id = h.doc_id
                  WHERE h.doc_id = ANY($1) AND d.id = ANY($1) AND d.user_id = $2 AND d.deleted_at IS NULL
                  ORDER BY array_position($1, h.doc_id), {HL_ORDER}"
             );
@@ -463,7 +472,13 @@ impl Export {
             for d in docs {
                 let own: Vec<HighlightRow> = highlights.extract_if(.., |h| h.doc_id == d.id).collect();
                 zip.start(&names.next(&d.title, &d.id), CompressionMethod::Deflated, d.updated_at)?;
-                let text = front_matter(&d) + "\n" + &notebook_markdown(&d.title, d.url.as_deref(), d.note.as_deref(), &own);
+                let own_format = template.as_ref().and_then(|(properties, t)| Some((*properties, from_template(t, &d, &own, template::MAX_OUTPUT)?)));
+                let text = match own_format {
+                    // The template has its own properties at the top.
+                    Some((true, text)) => text,
+                    Some((false, text)) => front_matter(&d) + "\n" + &text,
+                    None => front_matter(&d) + "\n" + &notebook_markdown(&d.title, d.url.as_deref(), d.note.as_deref(), &own),
+                };
                 zip.write(text.as_bytes()).await?;
             }
         }
@@ -591,27 +606,74 @@ fn notebook_markdown(title: &str, url: Option<&str>, note: Option<&str>, highlig
         out += &format!("{note}\n\n");
     }
     for h in highlights {
-        let page = h.page.filter(|p| *p != 0).map(|p| format!(" (p. {p})")).unwrap_or_default();
-        // The mark goes before every line, or the quote ends at the first line break.
-        let text = h.image.as_deref().map_or_else(|| h.text.clone(), |address| markdown_image(&h.text, address));
-        for line in format!("{text}{page}").replace("\r\n", "\n").replace('\r', "\n").split('\n') {
-            out += &if line.is_empty() { ">\n".to_string() } else { format!("> {line}\n") };
-        }
-        out.push('\n');
+        out += &format!("{}\n\n", markdown_quote(h));
         if let Some(note) = some(h.note.as_deref()) {
             out += &format!("{note}\n\n");
         }
-        let mut tags: Vec<String> = vec![];
-        for tag in h.tags.iter().filter_map(|t| markdown_tag(t)) {
-            if !tags.contains(&tag) {
-                tags.push(tag);
-            }
-        }
+        let tags = markdown_tags(&h.tags);
         if !tags.is_empty() {
-            out += &format!("{}\n\n", tags.join(" "));
+            out += &format!("{tags}\n\n");
         }
     }
     out
+}
+
+/// The page of a highlight, such as `p. 3`. Empty if it has none.
+fn page_label(h: &HighlightRow) -> String {
+    h.page.filter(|p| *p != 0).map(|p| format!("p. {p}")).unwrap_or_default()
+}
+
+/// The words of a highlight, or its image, as a quote with the page.
+fn markdown_quote(h: &HighlightRow) -> String {
+    let mut text = h.image.as_deref().map_or_else(|| h.text.clone(), |address| markdown_image(&h.text, address));
+    let page = page_label(h);
+    if !page.is_empty() {
+        text += &format!(" ({page})");
+    }
+    // The mark goes before every line, or the quote ends at the first line break.
+    let lines = text.replace("\r\n", "\n").replace('\r', "\n");
+    lines.split('\n').map(|line| if line.is_empty() { ">".to_string() } else { format!("> {line}") }).collect::<Vec<_>>().join("\n")
+}
+
+/// Tags in one line, such as `#rust #long-read`.
+fn markdown_tags(tags: &[String]) -> String {
+    let mut seen = HashSet::new();
+    tags.iter().filter_map(|t| markdown_tag(t)).filter(|t| seen.insert(t.clone())).collect::<Vec<_>>().join(" ")
+}
+
+/// The template of a user, and if it has its own properties at the top. Nothing if there is none, or one with a mistake.
+fn own_format(source: &str) -> Option<(bool, Template)> {
+    let source = template::unix_lines(source);
+    if template::is_blank(&source) {
+        return None;
+    }
+    let properties = source.lines().next().is_some_and(|line| line.trim_end() == "---");
+    Some((properties, Template::parse(&source).ok()?))
+}
+
+/// The Notebook in the format of the user, or nothing if it is longer than `limit`. `notebookFromTemplate` in
+/// `app/src/lib/template.ts` gives the same values.
+fn from_template(template: &Template, d: &NotebookRow, highlights: &[HighlightRow], limit: usize) -> Option<String> {
+    let text = |value: &Option<String>| value.clone().unwrap_or_default();
+    let day = |time: DateTime<Utc>| time.format("%Y-%m-%d").to_string();
+    // A page or a feed can give anything as its date. Only the day of a date that looks like one.
+    let published = text(&d.published_at);
+    let is_day = |s: &str| s.bytes().enumerate().all(|(i, b)| if i == 4 || i == 7 { b == b'-' } else { b.is_ascii_digit() });
+    let published = published.get(..10).filter(|s| is_day(s)).unwrap_or(&published).to_string();
+    let document = [
+        d.title.clone(),
+        text(&d.author),
+        text(&d.url),
+        text(&d.site_name),
+        day(d.saved_at),
+        published,
+        markdown_tags(&d.tags),
+        text(&d.note),
+        highlights.len().to_string(),
+    ];
+    let marks: Vec<template::HighlightValues> =
+        highlights.iter().map(|h| [h.text.clone(), markdown_quote(h), text(&h.note), markdown_tags(&h.tags), h.color.clone(), page_label(h), day(h.created_at)]).collect();
+    template.render(&document, &marks, limit)
 }
 
 /// An image in Markdown, with the address of the original site. Its description is on one line, and nothing in it or in the address ends the
@@ -747,5 +809,111 @@ impl Names {
             }
         }
         unreachable!("the numbers do not end")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::Value;
+
+    fn text(v: &Value) -> Option<String> {
+        v.as_str().map(str::to_string)
+    }
+
+    fn time(v: &Value) -> DateTime<Utc> {
+        v.as_str().unwrap_or("2026-01-05T23:30:00.000Z").parse().unwrap()
+    }
+
+    fn list(v: &Value) -> Vec<String> {
+        v.as_array().into_iter().flatten().filter_map(text).collect()
+    }
+
+    fn document(v: &Value) -> NotebookRow {
+        NotebookRow {
+            title: text(&v["title"]).unwrap_or_else(|| "T".into()),
+            url: text(&v["url"]),
+            author: text(&v["author"]),
+            site_name: text(&v["site_name"]),
+            note: text(&v["note"]),
+            tags: list(&v["tags"]),
+            published_at: text(&v["published_at"]),
+            saved_at: time(&v["saved_at"]),
+            ..NotebookRow::default()
+        }
+    }
+
+    fn highlight(v: &Value) -> HighlightRow {
+        HighlightRow {
+            text: text(&v["text"]).unwrap(),
+            note: text(&v["note"]),
+            page: v["page"].as_i64().or(v["text_page"].as_i64()),
+            tags: list(&v["tags"]),
+            color: text(&v["color"]).unwrap_or_else(|| "yellow".into()),
+            image: text(&v["image"]),
+            created_at: time(&v["created_at"]),
+            ..HighlightRow::default()
+        }
+    }
+
+    #[test]
+    fn templates() {
+        let cases: Vec<Value> = serde_json::from_str(include_str!("template_cases.json")).unwrap();
+        assert!(cases.len() >= 25);
+        for case in cases {
+            let name = &case["name"];
+            let source = case["template"].as_str().unwrap();
+            let expected_problem = &case["problem"];
+            let blank = case["blank"] == true;
+            assert_eq!(template::is_blank(source), blank, "{name}");
+            assert_eq!(own_format(source).is_some(), !blank && expected_problem.is_null(), "{name}");
+            let template = match Template::parse(source) {
+                Ok(template) => template,
+                Err(p) => {
+                    assert_eq!(&json!([p.line, p.position, p.message]), expected_problem, "{name}");
+                    continue;
+                }
+            };
+            assert!(expected_problem.is_null(), "{name}: no problem was found");
+            let d = document(&case["document"]);
+            let highlights: Vec<HighlightRow> = case["highlights"].as_array().into_iter().flatten().map(highlight).collect();
+            let limit = case["limit"].as_u64().map_or(template::MAX_OUTPUT, |n| n as usize);
+            assert_eq!(from_template(&template, &d, &highlights, limit), text(&case["output"]), "{name}");
+            if case["built_in"] == true {
+                assert_eq!(notebook_markdown(&d.title, d.url.as_deref(), d.note.as_deref(), &highlights), case["output"], "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_line_ends_do_not_matter() {
+        for (source, properties) in [("---\ra: 1\r---\r", true), ("---\r\na: 1", true), ("--- \n", true), ("a\r---\r", false), ("----\n", false)] {
+            assert_eq!(own_format(source).unwrap().0, properties, "{source:?}");
+        }
+        // Each line end is one character of the length.
+        assert!(own_format(&"a\r\n".repeat(template::MAX_LENGTH / 2)).is_some());
+        assert!(own_format(&"a\r\n".repeat(template::MAX_LENGTH / 2 + 1)).is_none());
+    }
+
+    #[test]
+    fn a_template_has_a_limit() {
+        assert!(Template::parse(&"a".repeat(template::MAX_LENGTH)).is_ok());
+        // Two units each in JavaScript.
+        assert!(Template::parse(&"\u{1f600}".repeat(template::MAX_LENGTH / 2)).is_ok());
+        assert_eq!(Template::parse(&("\u{1f600}".repeat(template::MAX_LENGTH / 2) + "a")).err().unwrap().message, "The template is longer than 8000 characters.");
+    }
+
+    /// The most sections that fit, and a document with many highlights: the time must not explode.
+    #[test]
+    fn a_heavy_template_ends_soon() {
+        let started = std::time::Instant::now();
+        let loops = Template::parse(&"{{#highlights}}{{/highlights}}".repeat(266)).unwrap();
+        let marks: Vec<HighlightRow> = (0..10_000).map(|i| HighlightRow { text: format!("words {i}"), ..Default::default() }).collect();
+        assert_eq!(from_template(&loops, &NotebookRow::default(), &marks, template::MAX_OUTPUT).as_deref(), Some(""));
+        let all = Template::parse(&format!("{{{{#highlights}}}}{}{{{{/highlights}}}}", "{{quote}}".repeat(880))).unwrap();
+        assert_eq!(from_template(&all, &NotebookRow::default(), &marks, template::MAX_OUTPUT), None);
+        let deep = Template::parse(&format!("{}x{}", "{{^url}}".repeat(490), "{{/url}}".repeat(490))).unwrap();
+        assert_eq!(from_template(&deep, &NotebookRow::default(), &[], template::MAX_OUTPUT).as_deref(), Some("x"));
+        assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
     }
 }

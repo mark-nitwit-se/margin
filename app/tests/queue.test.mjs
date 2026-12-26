@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { apply, atOnce, before, canGo, cleanTags, describe, enqueue, givesUp, markRange, metadataProblem, newId, nextSend, nextTime, outcome, problemOf, record, requestsOf, scopeOfBulk, scopeOfList, sendQueue, stuck, tagChange, waiting, without } from '../src/lib/queue.ts';
+import { apply, atOnce, before, canGo, cleanTags, describe, enqueue, givesUp, markRange, marksWith, mergedReview, metadataProblem, newId, nextSend, nextTime, outcome, problemOf, record, requestsOf, scopeOfBulk, scopeOfList, sendQueue, storedReview, stuck, tagChange, waiting, without } from '../src/lib/queue.ts';
 import { counts, tags as tagList } from '../src/lib/lists.ts';
 
 const AT = '2026-02-01T10:00:00.000Z';
@@ -14,7 +14,7 @@ const doc = (id, more) => ({
   id, title: id, author: null, site_name: null, excerpt: null, image_url: null, published_at: null, location: 'inbox', seen: false, note: null, tags: [], edited_fields: [], highlight_count: 0,
   deleted_at: null, feed_id: null, updated_at: '2026-01-01T00:00:00.000Z', saved_at: '2026-01-01T00:00:00.000Z', reading_progress: 0, word_count: 5, ...more,
 });
-const mark = (id, doc_id, more) => ({ id, doc_id, text: `text ${id}`, note: null, color: 'yellow', tags: [], start_offset: 0, end_offset: 5, page: null, text_page: null, image: null, created_at: '2026-01-01T00:00:00.000Z', updated_at: '2026-01-01T00:00:00.000Z', ...more });
+const mark = (id, doc_id, more) => ({ id, doc_id, text: `text ${id}`, note: null, color: 'yellow', tags: [], start_offset: 0, end_offset: 5, page: null, text_page: null, image: null, review: null, created_at: '2026-01-01T00:00:00.000Z', updated_at: '2026-01-01T00:00:00.000Z', ...more });
 const library = (documents, highlights = []) => ({ documents, highlights, feeds: [], views: [] });
 
 const move = (target, from, to) => ({ kind: 'move', target, from, to });
@@ -119,6 +119,31 @@ test('the range of a highlight', () => {
   assert.equal(apply(rows, [old]).highlights[0].text, 'text h');
 });
 
+test('how often the daily review shows a highlight', () => {
+  const review = (to, from, more) => change('h', 'a', { review: to, fromReview: from, ...more });
+  const [e, ...rest] = add([], review('often', 'normal'), change('h', 'a', { color: 'pink', from: 'yellow' }), review('never', 'often'));
+  assert.deepEqual([rest, e.review, e.fromReview, e.color], [[], 'never', 'normal', 'pink']);
+  assert.deepEqual(requestsOf(e)[0].body, { color: 'pink', add_tags: [], remove_tags: [], review: 'never' });
+  assert.deepEqual(describe(e).values, [['Color', 'pink'], ['Daily review', 'Never again']]);
+  // "Never again" and its undo leave nothing, and the rest stays.
+  assert.deepEqual(add([], review('never', 'rarely'), review('rarely', 'never')), []);
+  const [left] = add([], review('never', 'normal'), change('h', 'a', { add: ['x'] }), review('normal', 'never'));
+  assert.deepEqual([left.review, left.add], [undefined, ['x']]);
+  // The server can have the first one.
+  assert.equal(add(tried(add([], review('never', 'normal'))), review('normal', 'never'))[0].review, 'normal');
+  // The lists have it at once. A row from before has no such field.
+  const { review: _, ...older } = mark('h', 'a');
+  for (const row of [mark('h', 'a'), older]) assert.equal(apply(library([doc('a')], [row]), add([], review('never', 'normal'))).highlights[0].review, 'never');
+  assert.equal(apply(library([doc('a')], [mark('h', 'a', { review: 'often' })]), add([], review('normal', 'often'))).highlights[0].review, null);
+  // A new highlight that waits takes it in.
+  const q = add([], make('n', 'a'), change('n', 'a', { review: 'rarely', fromReview: 'normal' }));
+  assert.deepEqual([q.length, requestsOf(q[0])[0].body.review, apply(library([doc('a')]), q).highlights[0].review], [1, 'rarely', 'rarely']);
+  // An entry of an older version has none.
+  const old = { id: 'o', at: AT, title: '', kind: 'mark', target: 'h', doc: 'a', quote: 'q', color: 'blue', add: [], remove: [] };
+  assert.equal(apply(library([doc('a')], [mark('h', 'a', { review: 'often' })]), [old]).highlights[0].review, 'often');
+  assert.equal(add([old], review('never', 'often'))[0].fromReview, 'often');
+});
+
 test('a change of a highlight that is deleted already', () => {
   const [a, b] = [range(0, 5), range(0, 9)];
   const mark = (r, fromRange) => change('h', 'a', { range: r, fromRange });
@@ -206,7 +231,7 @@ class Server {
         this.highlights.delete(id);
         this.documents.get(row.doc_id).highlight_count--;
       } else {
-        Object.assign(row, { color: body.color ?? row.color, tags: changeTags(row.tags, body) });
+        Object.assign(row, { color: body.color ?? row.color, tags: changeTags(row.tags, body), review: body.review === undefined ? row.review : storedReview(body.review) });
         if (body.start_offset === undefined && body.end_offset === undefined && body.text === undefined) return;
         assert.ok(body.end_offset > body.start_offset && body.text && !row.image);
         Object.assign(row, { start_offset: body.start_offset, end_offset: body.end_offset, text: body.text, text_page: body.text_page ?? null });
@@ -216,7 +241,7 @@ class Server {
     else if (more === 'highlights') {
       if (body.feed_text && row.replaced) throw new Refused(409);
       if (this.highlights.has(body.id)) return;
-      this.highlights.set(body.id, mark(body.id, id, { text: body.text, note: body.note ?? null, color: body.color ?? 'yellow', tags: cleanTags(body.tags ?? []), start_offset: body.start_offset, end_offset: body.end_offset, page: body.page ?? null, text_page: body.text_page ?? null, image: body.image ?? null }));
+      this.highlights.set(body.id, mark(body.id, id, { text: body.text, note: body.note ?? null, color: body.color ?? 'yellow', tags: cleanTags(body.tags ?? []), start_offset: body.start_offset, end_offset: body.end_offset, page: body.page ?? null, text_page: body.text_page ?? null, image: body.image ?? null, review: storedReview(body.review) }));
       row.highlight_count++;
     } else {
       if (body.location) Object.assign(row, { location: body.location, seen: true });
@@ -517,6 +542,7 @@ test('what the lists showed offline is what the server has after the send, in 20
         () => h && { ...change(h.id, h.doc_id), ...tagChange(h.tags, tags(h.tags)) },
         () => h && !h.image && change(h.id, h.doc_id, { range: { ...range(n(3), 5 + n(2)), ...(n(2) && { text_page: 1 + n(2) }) }, fromRange: markRange(h) }),
         () => h && !h.image && n(2) && change(h.id, h.doc_id, { range: range(1, 6, 'words'), fromRange: markRange(h), color: 'pink', from: h.color }),
+        () => h && change(h.id, h.doc_id, { review: pick(['often', 'normal', 'never']), fromReview: h.review ?? 'normal' }),
         () => h && unmark(h.id, h.doc_id),
       ];
       const c = pick(all)();
@@ -585,4 +611,19 @@ test('only what an action waits for is tried again, with what has to go before i
   const again = (scope) => atOnce(queue, scope).filter((e) => e.failed.again === 0).map((e) => e.target);
   assert.deepEqual([again({ kinds: ['trash'] }), again({ kinds: ['unmark'] }), again({ kinds: ['tags'] })], [['d'], ['m', 'n2'], []]);
   assert.deepEqual([canGo(queue, { ids: ['g'] }, 1), canGo(atOnce(queue), { ids: ['g'] }, 1), canGo([], {}, 1)], [false, true, false]);
+});
+
+test('the frequency of a highlight that takes the place of others', () => {
+  const of = (...reviews) => mergedReview(reviews.map((review) => ({ review })));
+  assert.deepEqual([of(), of(null), of('never'), of('never', 'never'), of('often', 'never')], [undefined, undefined, 'never', 'never', 'often']);
+  // "Never" is not for the text of the others.
+  assert.deepEqual([of('never', null), of('never', 'rarely', 'often'), of(null, 'often')], [undefined, 'rarely', undefined]);
+});
+
+test('highlights of a review with the changes that wait', () => {
+  const rows = [mark('b', 'x'), mark('a', 'y', { review: 'often' }), mark('gone', 'x')];
+  const queue = add([], change('a', 'y', { review: 'never', add: ['t'] }), unmark('gone', 'x'), make('new', 'x'), move('x', 'inbox', 'later'));
+  assert.deepEqual(marksWith(rows, queue).map((h) => [h.id, h.review, h.tags]), [['b', null, []], ['a', 'never', ['t']]]);
+  assert.equal(rows[1].review, 'often');
+  assert.deepEqual(marksWith(rows, []), rows);
 });

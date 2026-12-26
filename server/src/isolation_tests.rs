@@ -93,6 +93,8 @@ async fn person(s: &TestServer, name: &str, role: &str) -> Person {
         ("INSERT INTO documents (user_id, id, title, category, location, content_html, saved_at, updated_at)
             VALUES ($1, $1 || '-old', $2, 'article', 'later', '<img src=\"https://' || $2 || '.example.com/2.gif\">', now(), now())", &name.to_string(), &mark),
         ("INSERT INTO jobs (user_id, kind, feed_id, run_after, created_at, error) VALUES ($1, 'refresh_feed', $1 || '-feed', now(), now(), $2)", &name.to_string(), &mark),
+        // Old enough for the daily review.
+        ("UPDATE highlights SET created_at = now() - interval '3 days' WHERE doc_id = $1 AND $2 != ''", &ready, &mark),
         ("INSERT INTO document_images (user_id, doc_id, url, hash) SELECT user_id, id, 'https://' || $2 || '.example.com/1.gif', (SELECT hash FROM blobs WHERE media_type = 'image/gif') FROM documents WHERE id = $1", &ready, &mark),
     ] {
         sqlx::query(sql).bind(a).bind(b).execute(&s.db.pool).await.unwrap_or_else(|e| panic!("{sql}: {e}"));
@@ -104,6 +106,9 @@ async fn person(s: &TestServer, name: &str, role: &str) -> Person {
     let digest = format!("/api/digest?day={}", chrono::Utc::now().date_naive());
     let digest = s.json(t, "GET", &digest, json!(null)).await.1;
     assert_eq!(digest["items"].as_array().map(Vec::len), Some(2), "{digest}");
+    let review = format!("/api/review?day={}", chrono::Utc::now().date_naive());
+    let review = s.json(t, "GET", &review, json!(null)).await.1;
+    assert_eq!(review["items"].as_array().map(Vec::len), Some(1), "{review}");
     let session = sqlx::query_scalar("SELECT id FROM sessions WHERE user_id = $1").bind(&id).fetch_one(&mut *conn).await.unwrap();
     Person { id, token, mark, ready, failed, trashed, pdf, item, highlight, view, feed, import, session, api_token }
 }
@@ -138,6 +143,7 @@ async fn everything(s: &TestServer, user: &UserId) -> String {
         "SELECT to_jsonb(t) FROM supplied_html t JOIN jobs j ON j.id = t.job_id WHERE j.user_id = $1 ORDER BY t.job_id",
         "SELECT to_jsonb(t) FROM user_settings t WHERE user_id = $1 ORDER BY key",
         "SELECT to_jsonb(t) FROM digests t WHERE user_id = $1 ORDER BY day",
+        "SELECT to_jsonb(t) FROM reviews t WHERE user_id = $1 ORDER BY day",
         "SELECT to_jsonb(t) FROM sessions t WHERE user_id = $1 ORDER BY id",
         "SELECT to_jsonb(t) FROM api_tokens t WHERE user_id = $1 ORDER BY id",
         "SELECT to_jsonb(t) FROM export_tickets t WHERE user_id = $1 ORDER BY token_hash",
@@ -197,6 +203,12 @@ fn case(route: &Route, target: &Person) -> Case {
             let day = |days| (chrono::Utc::now().date_naive() + chrono::Days::new(days)).to_string();
             Whole([0, 1].map(|n| (format!("?day={}&user_id={}", day(n), t.id.as_str()), Send::Nothing)).to_vec(), true)
         }
+        // As for the digest.
+        ("GET", "/api/review") => {
+            let day = |days| (chrono::Utc::now().date_naive() + chrono::Days::new(days)).to_string();
+            Whole([0, 1].map(|n| (format!("?day={}&user_id={}", day(n), t.id.as_str()), Send::Nothing)).to_vec(), true)
+        }
+        ("POST", "/api/review/{id}") => Id(of(&[&t.highlight]), Send::Json(json!({ "day": chrono::Utc::now().date_naive().to_string(), "action": "done" }))),
         ("GET", "/api/documents") => {
             let mut all = vec![];
             for q in [
@@ -297,7 +309,7 @@ fn case(route: &Route, target: &Person) -> Case {
         ("POST", "/api/documents/{id}/highlights") => Id(t.docs(), Send::Json(json!({ "text": "x", "start_offset": 0, "end_offset": 1 }))),
         ("GET", "/api/highlights") => Whole(["".into(), "?tag=shared".into(), format!("?tag={}", t.mark)].map(|q: String| (q, Send::Nothing)).to_vec(), true),
         ("GET", "/api/highlights/tags") => Whole(plain(), true),
-        ("PATCH", "/api/highlights/{id}") => Id(of(&[&t.highlight]), Send::Json(json!({ "note": "n", "color": "red", "tags": ["x"], "text": "x", "start_offset": 1, "end_offset": 2 }))),
+        ("PATCH", "/api/highlights/{id}") => Id(of(&[&t.highlight]), Send::Json(json!({ "note": "n", "color": "red", "tags": ["x"], "review": "never", "text": "x", "start_offset": 1, "end_offset": 2 }))),
         ("DELETE", "/api/highlights/{id}") => Id(of(&[&t.highlight]), Send::Nothing),
         ("GET", "/api/tags") => Whole(plain(), true),
         ("GET", "/api/views") => Whole(plain(), true),

@@ -186,3 +186,35 @@ async fn a_highlight_of_an_image() {
     assert_eq!(t.s.json(Some(&t.b), "POST", "/api/documents/art/highlights", body).await.0, 404);
     assert_eq!(t.s.db.count("SELECT count(*) FROM highlights").await, count);
 }
+
+#[tokio::test]
+async fn how_often_it_is_reviewed() {
+    let t = setup().await;
+    let h = t.make("art", json!({ "text": "two", "start_offset": 4, "end_offset": 7, "note": "n" })).await;
+    assert_eq!(h["review"], json!(null));
+    let id = h["id"].as_str().unwrap();
+    for (review, stored) in [("often", json!("often")), ("rarely", json!("rarely")), ("never", json!("never")), ("normal", json!(null))] {
+        let since = t.call("GET", "/api/sync", json!(null)).await.1["upto"].clone();
+        let (status, changed) = t.call("PATCH", &path(&h), json!({ "review": review })).await;
+        assert_eq!((status, &changed["review"], &changed["note"], &changed["text"]), (200, &stored, &json!("n"), &json!("two")));
+        let synced = t.call("GET", &format!("/api/sync?since={since}"), json!(null)).await.1;
+        assert_eq!(synced["highlights"][0]["review"], stored);
+    }
+    // The list of those that the review never shows.
+    let never = async || t.call("GET", "/api/highlights?review=never", json!(null)).await.1.as_array().unwrap().iter().map(|h| h["id"].clone()).collect::<Vec<_>>();
+    assert_eq!(never().await, Vec::<Value>::new());
+    t.call("PATCH", &path(&h), json!({ "review": "never" })).await;
+    assert_eq!(never().await, [id]);
+    // Another change leaves it as it is.
+    t.call("PATCH", &path(&h), json!({ "review": "rarely" })).await;
+    assert_eq!(t.call("PATCH", &path(&h), json!({ "color": "blue" })).await.1["review"], json!("rarely"));
+    let before = t.row(id).await;
+    for review in ["", "Often", "always"] {
+        assert_eq!(t.call("PATCH", &path(&h), json!({ "review": review, "color": "pink" })).await, (400, json!({ "error": "review must be often, normal, rarely or never" })));
+    }
+    assert_eq!(t.s.json(Some(&t.b), "PATCH", &path(&h), json!({ "review": "never" })).await.0, 404);
+    assert_eq!(t.row(id).await, before);
+    // A new one can have it, for the undo of a deletion.
+    assert_eq!(t.make("art", json!({ "text": "one", "start_offset": 0, "end_offset": 3, "review": "never" })).await["review"], json!("never"));
+    assert_eq!(t.call("POST", "/api/documents/art/highlights", json!({ "text": "one", "start_offset": 0, "end_offset": 3, "review": "x" })).await.0, 400);
+}

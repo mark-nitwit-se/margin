@@ -9,6 +9,7 @@
   import Sidebar from './components/Sidebar.svelte';
   import TopBar from './components/TopBar.svelte';
   import Home from './components/Home.svelte';
+  import ReviewView from './components/ReviewView.svelte';
   import DocList from './components/DocList.svelte';
   import Reader from './components/Reader.svelte';
   import AddDialog from './components/AddDialog.svelte';
@@ -84,6 +85,10 @@
       case 'everywhere.search':
         app.navigate({ kind: 'search', q: '' });
         break;
+      case 'everywhere.review':
+        // A user who turned it off does not want to see it because of a wrong key.
+        if (app.settings.dailyReview) app.navigate({ kind: 'review' });
+        break;
       case 'everywhere.help':
         app.helpOpen = true;
         break;
@@ -120,7 +125,10 @@
   }
 </script>
 
+<!-- The window of the desktop app can stay visible all night. -->
+<svelte:document onvisibilitychange={() => !document.hidden && app.lookAtDay()} />
 <svelte:window
+  onfocus={() => app.lookAtDay()}
   onkeydowncapture={onKeyFirst}
   onkeydown={onKey}
   onhashchange={() => app.openLinkInAddress()}
@@ -167,6 +175,8 @@
         <FeedsView />
       {:else if app.view.kind === 'highlights'}
         <HighlightsView />
+      {:else if app.view.kind === 'review'}
+        <ReviewView />
       {:else if app.view.kind === 'views'}
         <ViewsScreen />
       {:else if app.view.kind === 'settings'}

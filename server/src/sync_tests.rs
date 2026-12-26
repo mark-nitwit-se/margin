@@ -702,6 +702,8 @@ async fn every_column_is_decided() {
             "documents.url_key",
             // Every feed is polled every 15 minutes.
             "feeds.last_fetched_at",
+            // Only the daily review uses it, and the server chooses that.
+            "highlights.reviewed_at",
         ]
     );
     // A trigger also compares each of its columns: one that is only in the first list of the trigger never gives a number.
@@ -1204,6 +1206,8 @@ async fn rows_that_hang_on_a_document() {
         ("UPDATE highlights SET start_offset = 1, end_offset = 1, text_page = NULL", changes(&[], &[], &["highlights:h"])),
         ("UPDATE highlights SET image = 'https://a.test/i'", changes(&[], &[], &["highlights:h"])),
         ("UPDATE highlights SET image = 'https://a.test/i'", changes(&[], &[], &[])),
+        ("UPDATE highlights SET review = 'often'", changes(&[], &[], &["highlights:h"])),
+        ("UPDATE highlights SET review = 'often', reviewed_at = now()", changes(&[], &[], &[])),
         ("DELETE FROM highlights", changes(&["d1"], &[], &["-highlights:h"])),
     ] {
         t.after_sql(sql, expected).await;

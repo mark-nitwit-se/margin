@@ -1,9 +1,10 @@
 <script lang="ts">
-  import { app, MODES } from '../lib/state.svelte';
+  import { app, MODES, MOST_REVIEWS } from '../lib/state.svelte';
   import type { LibraryMode, SettingsTab } from '../lib/types';
   import AccountSettings from './AccountSettings.svelte';
   import ExportSettings from './ExportSettings.svelte';
   import ImageCopies from './ImageCopies.svelte';
+  import NotebookTemplate from './NotebookTemplate.svelte';
   import KeyboardSettings from './KeyboardSettings.svelte';
   import OfflineSettings from './OfflineSettings.svelte';
   import PeopleSettings from './PeopleSettings.svelte';
@@ -87,6 +88,29 @@
     </section>
 
     <section>
+      <div class="eyebrow">Daily review</div>
+      <label class="toggle">
+        <input type="checkbox" checked={app.settings.dailyReview} onchange={(e) => {
+          app.updateSettings({ dailyReview: e.currentTarget.checked });
+          // Offline, nothing changed.
+          e.currentTarget.checked = app.settings.dailyReview;
+        }} />
+        Show a few old highlights each day
+      </label>
+      {#if app.settings.dailyReview}
+        <label class="number">
+          Highlights to review each day
+          <input class="input" type="number" min="1" max={MOST_REVIEWS} step="1" value={app.settings.reviewCount} onchange={(e) => {
+            const n = Math.trunc(e.currentTarget.valueAsNumber);
+            if (n) app.updateSettings({ reviewCount: Math.min(MOST_REVIEWS, Math.max(1, n)) });
+            e.currentTarget.value = String(app.settings.reviewCount);
+          }} />
+        </label>
+        <p>From 1 to {MOST_REVIEWS}. Another number counts from the next day. The highlights that you have not seen for the longest time come first, at most two from one document.</p>
+      {/if}
+    </section>
+
+    <section>
       <div class="eyebrow">Import</div>
       <p>Bring your saved links and feeds from Pocket, Instapaper, Raindrop.io, Readwise Reader, a feed reader or a CSV file.</p>
       <div><button class="btn" onclick={() => app.openImport()}>Import from another app</button></div>
@@ -95,6 +119,8 @@
     <OfflineSettings />
 
     <ExportSettings />
+
+    <NotebookTemplate />
 
     <ImageCopies />
 
@@ -202,6 +228,14 @@
   }
   .toggle input {
     accent-color: var(--accent);
+  }
+  .number {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .number .input {
+    width: 76px;
   }
   .server {
     display: flex;

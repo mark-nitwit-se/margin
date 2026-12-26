@@ -3,7 +3,7 @@ import { orphans, unsaved, type Draft } from './drafts';
 import { fileKey, getFile, isCurrent, PDF, type Content } from './files';
 import * as lists from './lists';
 import { deleteLocal, deleteOthers, localName, LocalStore, noteKey, type LocalContent } from './local';
-import { apply, atOnce, documentOf, enqueue, newId, problemOf, record, sameDocument, waiting, without, type Change, type Problem, type Queued, type QueueStore, type Scope } from './queue';
+import { apply, atOnce, documentOf, enqueue, marksWith, newId, problemOf, record, sameDocument, waiting, without, type Change, type Problem, type Queued, type QueueStore, type Scope } from './queue';
 import { afterSave, furthestHere, keepReading, showReading, type Changed } from './syncrules';
 import type { Doc, Highlight, ListParams, User } from './types';
 
@@ -430,6 +430,9 @@ class Copy {
   marksWithChanges = (docId: string, highlights: Highlight[]): Highlight[] =>
     lists.inTextOrder(apply({ documents: [], highlights, feeds: [], views: [] }, waiting(this.queue)).highlights.filter((h) => h.doc_id === docId));
 
+  /** The same for highlights of any documents, in their order. Those that are deleted here are left out. */
+  withMarks = (highlights: Highlight[]): Highlight[] => marksWith(highlights, this.queue);
+
   /**
    * A document after a change that waits: what the server would answer. `shown` is the one on the screen. It can be newer than the
    * row here, and the row can be missing while the copy is made again.
@@ -483,7 +486,7 @@ class Copy {
   highlightTags = async () => lists.highlightTags(await this.library());
   feeds = async () => lists.feeds(await this.library());
   views = async () => lists.views(await this.library());
-  allHighlights = async (tag?: string) => lists.allHighlights(await this.library(), tag);
+  allHighlights = async (tag?: string, review?: 'never') => lists.allHighlights(await this.library(), tag, review);
   /** Fresh objects each time, because a screen changes its documents. */
   docs = async (p: ListParams) => lists.listDocs(await this.library(), p).map((d) => ({ ...d }));
 

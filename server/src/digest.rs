@@ -35,7 +35,7 @@ struct Item {
 }
 
 /// Reads the date of the client. It can differ from the UTC date by one day, and not by more.
-fn read_day(day: Option<&str>, today: NaiveDate) -> ApiResult<NaiveDate> {
+pub fn read_day(day: Option<&str>, today: NaiveDate) -> ApiResult<NaiveDate> {
     let day = day
         .and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok())
         .ok_or_else(|| AppError::bad_request("The day must be a date such as 2026-01-31."))?;

@@ -7,7 +7,7 @@ import { readLayoutSetting } from './pages';
 import { player } from './player.svelte';
 import type { MarkRange } from './queue';
 import { findAction, mainKeySign, readShortcuts, resolveKeys, type ActionId, type Scope } from './shortcuts';
-import type { AccountLink, Counts, Digest, Doc, Feed, FeedFolder, HomeLayout, ImportRecord, Layout, LibraryMode, Location, Metadata, SavedView, Settings, Shortcuts, SignedIn, Tag, User, View, PdfMode } from './types';
+import type { AccountLink, Counts, Digest, Doc, Feed, FeedFolder, Frequency, Highlight, HomeLayout, ImportRecord, Layout, LibraryMode, Location, Metadata, ReviewItem, SavedView, Settings, Shortcuts, SignedIn, Tag, User, View, PdfMode } from './types';
 import { count } from './drafts';
 import { localName } from './local';
 import { StuckError } from './order';
@@ -15,6 +15,8 @@ import { readRate } from './speech';
 import { Reloads } from './reload';
 import { sync } from './sync.svelte';
 import type { Changed } from './syncrules';
+import { DailyReview, type ReviewShown } from './review';
+import { MAX_TEMPLATE, unixLines } from './template';
 import { applyTheme, readTheme } from './theme';
 import { closePdfPrint, documents, parseAccountLink, today } from './util';
 
@@ -67,7 +69,19 @@ const DEFAULT_SETTINGS: Settings = {
   openFolders: [],
   home: { order: [], hidden: [] },
   shortcuts: {},
+  dailyReview: true,
+  reviewCount: 5,
+  notebookTemplate: '',
 };
+
+/** How many highlights the daily review can have. The server has the same limits (`review.rs`). */
+export const MOST_REVIEWS = 20;
+const readReviewCount = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) ? Math.min(MOST_REVIEWS, Math.max(1, Math.trunc(value))) : DEFAULT_SETTINGS.reviewCount);
+
+function readTemplate(value: unknown): string {
+  const template = typeof value === 'string' ? unixLines(value) : '';
+  return template.length <= MAX_TEMPLATE ? template : '';
+}
 
 /** A search that has a field, such as `tag:favorite`, is a query in the language of filtered views. */
 export function isFilterQuery(q: string): boolean {
@@ -182,6 +196,8 @@ export interface OpenReader {
   noteSent(kind: 'document' | 'highlight', id: string, note: string): void;
   /** An undo gave a highlight this range. */
   rangeSet(id: string, range: MarkRange): void;
+  /** The daily review gave a highlight other values. */
+  markSet(id: string, values: Partial<Highlight>): void;
 }
 
 /** What the window shows: the steps before a user is signed in, and then the app. */
@@ -274,8 +290,10 @@ class AppState {
   settings = $state<Settings>({ ...DEFAULT_SETTINGS });
   /** The keys of the user for each action. */
   readonly keys = $derived(resolveKeys(this.settings.shortcuts));
+  /** The built-in sections of Home that Settings turned off. */
+  private readonly offHome = $derived(this.settings.dailyReview ? [] : ['review']);
   /** The sections of Home, and those that are not on it. */
-  readonly home = $derived(homeSections(this.settings.home, this.views));
+  readonly home = $derived(homeSections(this.settings.home, this.views, this.offHome));
   /** Home shows the controls that move and hide its sections. */
   editingHome = $state(false);
   /** Increases when data changes outside the current list, so that Home reloads. */
@@ -283,6 +301,22 @@ class AppState {
   /** The last Daily Digest, or why there is none. It stays here, so that Home shows it at once when it opens again. */
   digest = $state.raw<Digest | { error: string } | null>(null);
   private digestSeq = 0;
+  /** The last daily review, or why there is none. */
+  review = $state.raw<ReviewShown | null>(null);
+  private readonly reviews = new DailyReview({
+    get: api.review,
+    done: api.reviewDone,
+    setReview: (h, review) => api.updateHighlight(h, { review }),
+    today,
+    isOffline: (e) => e instanceof OfflineError || connection.away,
+    isGone: (e) => e instanceof ApiError && (e.status === 404 || e.status === 400),
+    show: (review) => (this.review = review),
+    changed: (id, values) => this.reader?.markSet(id, values),
+  });
+  /** The highlight on the review screen, for when the user comes back from its document or takes a "Never again" back. */
+  reviewAt = $state<string | null>(null);
+  /** The highlight that the next document opens at. */
+  private askedHighlight: string | null = null;
   /** Ends when the last reading progress has its answer. The reader sends one as it closes, and the Daily Digest shows it. */
   progressSave: Promise<unknown> = Promise.resolve();
 
@@ -357,6 +391,7 @@ class AppState {
     };
     sync.onNote = (kind, id, note) => {
       this.reader?.noteSent(kind, id, note);
+      if (kind === 'highlight') this.patchReview(id, { note: note || null });
       if (kind === 'document') this.docs = this.docs.map((d) => (d.id === id ? { ...d, note } : d));
     };
     copy.inUse = (name) => {
@@ -417,6 +452,8 @@ class AppState {
         return 'Filtered views';
       case 'highlights':
         return 'Highlights';
+      case 'review':
+        return 'Daily review';
       case 'import':
         return 'Import';
       case 'settings':
@@ -559,7 +596,7 @@ class AppState {
   }
 
   private takeSettings(settings: Partial<Settings>) {
-    this.settings = { ...DEFAULT_SETTINGS, ...settings, theme: readTheme(settings.theme), home: readLayout(settings.home), layout: readLayoutSetting(settings.layout), speechRate: readRate(settings.speechRate), onlineVoices: settings.onlineVoices === true, openPdfs: settings.openPdfs === 'text' ? 'text' : 'pages', pdfHintSeen: settings.pdfHintSeen === true, shortcuts: readShortcuts(settings.shortcuts) };
+    this.settings = { ...DEFAULT_SETTINGS, ...settings, theme: readTheme(settings.theme), home: readLayout(settings.home), layout: readLayoutSetting(settings.layout), speechRate: readRate(settings.speechRate), onlineVoices: settings.onlineVoices === true, openPdfs: settings.openPdfs === 'text' ? 'text' : 'pages', pdfHintSeen: settings.pdfHintSeen === true, shortcuts: readShortcuts(settings.shortcuts), dailyReview: settings.dailyReview !== false, reviewCount: readReviewCount(settings.reviewCount), notebookTemplate: readTemplate(settings.notebookTemplate) };
     this.savedHome = this.settings.home;
     applyTheme(this.settings.theme);
     if (this.rateHere === null) player.setRate(this.settings.speechRate);
@@ -781,8 +818,9 @@ class AppState {
     this.settingsSaves = Promise.resolve();
     this.editingHome = false;
     this.progressSave = Promise.resolve();
-    this.digest = null;
+    this.digest = this.reviewAt = this.askedHighlight = null;
     this.digestSeq++;
+    this.reviews.reset();
     this.menuOpen = this.addOpen = this.paletteOpen = this.helpOpen = this.problemsOpen = false;
     this.editing = this.reader = this.bulkList = this.leaving = null;
     this.toasts = [];
@@ -1068,6 +1106,20 @@ class AppState {
       this.docs[i].seen = true;
     }
     this.openDocId = doc.id;
+  }
+
+  /** Opens a document at one of its highlights. */
+  openAt(h: Pick<Highlight, 'id' | 'doc_id'>) {
+    this.askedHighlight = h.id;
+    this.fromList = false;
+    this.openDocId = h.doc_id;
+  }
+
+  /** For the reader as it opens. */
+  takeAskedHighlight(): string | null {
+    const id = this.askedHighlight;
+    this.askedHighlight = null;
+    return id;
   }
 
   closeDoc() {
@@ -1467,6 +1519,46 @@ class AppState {
 
   // ------------------------------------------------------------ sections of Home
 
+  loadReview = () => this.reviews.load();
+
+  /** The window shows again. A review that is on the screen can be that of yesterday. */
+  lookAtDay() {
+    if (this.settings.dailyReview) this.reviews.lookAtDay();
+  }
+
+  /** Shows new values of a highlight in the daily review. */
+  patchReview = (id: string, patch: Partial<ReviewItem>) => this.reviews.patch(id, patch);
+
+  /** The user has seen a highlight of the daily review. */
+  async reviewDone(h: ReviewItem) {
+    if (h.done || !connection.mayChange()) return;
+    await this.reviews.done(h).catch((e) => this.error(e));
+  }
+
+  /** How often the daily review shows a highlight. */
+  frequency = (h: Highlight): Frequency => this.reviews.frequency(h);
+
+  /** Changes it, on the review screen, in the reader and on the Highlights screen. False if that failed. */
+  async setFrequency(h: Highlight, to: Frequency): Promise<boolean> {
+    const before = this.frequency(h);
+    if (to === before) return true;
+    if (!connection.mayChange(true)) return false;
+    const { epoch } = this;
+    try {
+      await this.reviews.setFrequency(h, to);
+    } catch (e) {
+      this.error(e);
+      return false;
+    }
+    // The other steps can be seen where they are made, and so can the way back.
+    if (epoch !== this.epoch || to !== 'never') return true;
+    this.pushUndo('Taken out of the daily review', async () => {
+      this.reviewAt = h.id;
+      await this.reviews.setFrequency({ ...h, review: 'never' }, before);
+    }, true);
+    return true;
+  }
+
   async loadDigest() {
     const seq = ++this.digestSeq;
     // A save that hangs must not hold up the digest.
@@ -1490,7 +1582,7 @@ class AppState {
   }
 
   moveSection(section: HomeSection, by: -1 | 1) {
-    this.setHome(moveSection(this.settings.home, this.views, section.key, by));
+    this.setHome(moveSection(this.settings.home, this.views, section.key, by, this.offHome));
   }
 
   /** Puts a section on Home, or takes it away. */

@@ -7,7 +7,7 @@
 use crate::auth::{self, Caller, User, UserId};
 use crate::error::{ApiResult, AppError};
 use crate::filter::{push, Arg};
-use crate::{accounts, address, blobs, bulk, content, db, digest, events, exports, feeds, filter, full_text, import, jobs, parser, sync, AppState};
+use crate::{accounts, address, blobs, bulk, content, db, digest, events, exports, feeds, filter, full_text, import, jobs, parser, review, sync, template, AppState};
 use axum::body::Body;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, State};
@@ -134,6 +134,8 @@ pub fn routes(state: &AppState) -> (Router<AppState>, Vec<Route>) {
         .add(Admin, PATCH, "/api/admin/settings", accounts::update_server_settings)
         .add(User, GET, "/api/counts", counts)
         .add(User, GET, "/api/digest", digest::get_digest)
+        .add(User, GET, "/api/review", review::get_review)
+        .add(User, POST, "/api/review/{id}", review::mark)
         .add(User, GET, "/api/documents", list_documents)
         .add(UserOrToken, POST, "/api/documents", save_document)
         .add_with_limit(User, POST, "/api/documents/html", save_html, MAX_HTML_BODY)
@@ -1306,6 +1308,8 @@ pub struct Highlight {
     /// The address of a highlighted image, as it stands in the stored HTML. Then both offsets are the place of the image in the text,
     /// and `text` is its description. Null for a highlight of text.
     image: Option<String>,
+    /// How often the daily review shows it: often | rarely | never. Null is normal.
+    review: Option<String>,
     created_at: String,
     updated_at: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1317,7 +1321,13 @@ pub struct Highlight {
 }
 
 pub const SELECT_HL: &str = "SELECT h.id, h.doc_id, h.text, h.note, h.color, h.tags, h.start_offset, h.end_offset,
-    h.created_at, h.updated_at, h.page, h.text_page, h.image, h.rev FROM highlights h";
+    h.created_at, h.updated_at, h.page, h.text_page, h.image, h.review, h.rev FROM highlights h";
+
+/// A highlight with its document and the stored copy of its image, for `row_to_highlight_with_doc`.
+pub const SELECT_HL_WITH_DOC: &str = "SELECT h.id, h.doc_id, h.text, h.note, h.color, h.tags, h.start_offset, h.end_offset,
+    h.created_at, h.updated_at, h.page, h.text_page, h.image, h.review, d.title AS doc_title, d.author AS doc_author,
+    (SELECT i.hash FROM document_images i WHERE i.doc_id = h.doc_id AND i.user_id = d.user_id AND md5(i.url) = md5(h.image) AND i.url = h.image) AS image_hash
+    FROM highlights h JOIN documents d ON d.id = h.doc_id";
 
 /// The order of the highlights of a document. The offsets of the pages of a PDF and of its text cannot be compared, so on each page
 /// those of the page come first. The same order is in `lists.ts` and in `highlight.ts`.
@@ -1338,9 +1348,17 @@ pub fn row_to_highlight(r: &PgRow) -> sqlx::Result<Highlight> {
         page: r.try_get("page")?,
         text_page: r.try_get("text_page")?,
         image: r.try_get("image")?,
+        review: r.try_get("review")?,
         doc_title: None,
         image_hash: None,
     })
+}
+
+/// A row of `SELECT_HL_WITH_DOC`.
+pub fn row_to_highlight_with_doc(r: &PgRow) -> sqlx::Result<Highlight> {
+    let highlight = row_to_highlight(r)?;
+    let image_hash = if highlight.image.is_some() { Some(r.try_get("image_hash")?) } else { None };
+    Ok(Highlight { doc_title: r.try_get("doc_title")?, image_hash, ..highlight })
 }
 
 /// A highlight belongs to the user of its document.
@@ -1364,27 +1382,18 @@ async fn list_doc_highlights(State(state): State<AppState>, user: User, Path(id)
 struct HighlightParams {
     /// Only highlights with this tag, exactly as it is stored.
     tag: Option<String>,
+    /// `never`: only those that the daily review does not show any more, so that the user can find them again.
+    review: Option<String>,
 }
 
 async fn list_highlights(State(state): State<AppState>, user: User, Query(p): Query<HighlightParams>) -> ApiResult<Json<Vec<Highlight>>> {
-    let rows = sqlx::query(
-        "SELECT h.id, h.doc_id, h.text, h.note, h.color, h.tags, h.start_offset, h.end_offset, h.created_at,
-            h.updated_at, h.page, h.text_page, h.image, d.title AS doc_title,
-            (SELECT i.hash FROM document_images i WHERE i.doc_id = h.doc_id AND i.user_id = d.user_id AND md5(i.url) = md5(h.image) AND i.url = h.image) AS image_hash
-         FROM highlights h JOIN documents d ON d.id = h.doc_id
-         WHERE d.user_id = $1 AND d.deleted_at IS NULL AND ($2::text IS NULL OR $2 = ANY (h.tags))
-         ORDER BY h.created_at DESC, h.id LIMIT 500",
-    )
-    .bind(&user.id)
-    .bind(p.tag.map(db::clean))
-    .fetch_all(&state.db)
-    .await?;
-    let row = |r: &PgRow| {
-        let highlight = row_to_highlight(r)?;
-        let image_hash = if highlight.image.is_some() { Some(r.try_get("image_hash")?) } else { None };
-        Ok(Highlight { doc_title: r.try_get("doc_title")?, image_hash, ..highlight })
-    };
-    Ok(Json(rows.iter().map(row).collect::<sqlx::Result<_>>()?))
+    let sql = format!(
+        "{SELECT_HL_WITH_DOC} WHERE d.user_id = $1 AND d.deleted_at IS NULL AND ($2::text IS NULL OR $2 = ANY (h.tags))
+           AND ($3::text IS NULL OR h.review = $3)
+         ORDER BY h.created_at DESC, h.id LIMIT 500"
+    );
+    let rows = sqlx::query(AssertSqlSafe(sql)).bind(&user.id).bind(p.tag.map(db::clean)).bind(p.review.map(db::clean)).fetch_all(&state.db).await?;
+    Ok(Json(rows.iter().map(row_to_highlight_with_doc).collect::<sqlx::Result<_>>()?))
 }
 
 /// The tags in use on highlights, each with the number of highlights. The Trash does not count, as in the list.
@@ -1417,6 +1426,8 @@ struct HighlightBody {
     color: Option<String>,
     #[serde(default)]
     tags: Vec<String>,
+    /// See `review_of`. A highlight that takes the place of another one keeps it, and one that waited on a device can have got it there.
+    review: Option<String>,
     /// The client shows the text of the feed. If the full page has replaced that text, the offsets are wrong.
     #[serde(default)]
     feed_text: bool,
@@ -1433,6 +1444,15 @@ fn image_address(address: String) -> ApiResult<String> {
         return Err(AppError::bad_request("The address of this image is not valid, so it cannot be highlighted."));
     }
     Ok(address)
+}
+
+/// The frequency in the daily review as it is stored: nothing for `normal`.
+fn review_of(review: &str) -> ApiResult<Option<&str>> {
+    match review {
+        "normal" => Ok(None),
+        "often" | "rarely" | "never" => Ok(Some(review)),
+        _ => Err(AppError::bad_request("review must be often, normal, rarely or never")),
+    }
 }
 
 async fn create_highlight(
@@ -1457,6 +1477,7 @@ async fn create_highlight(
     if body.page.is_some() && body.text_page.is_some() {
         return Err(AppError::bad_request("a highlight is on a page or in the text, not both"));
     }
+    let review = body.review.as_deref().map(review_of).transpose()?.flatten();
     // One answer for an id that is no UUID and for one that belongs to something else, so it says nothing about the other highlight.
     let not_valid = || AppError::bad_request("The id of the highlight is not valid.");
     let id = match &body.id {
@@ -1488,8 +1509,8 @@ async fn create_highlight(
         check_text_offsets(&mut tx, &user.id, &doc_id, range).await?;
     }
     let made = sqlx::query(
-        "INSERT INTO highlights (id, doc_id, text, note, color, tags, start_offset, end_offset, page, text_page, image, created_at, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $12) ON CONFLICT (id) DO NOTHING",
+        "INSERT INTO highlights (id, doc_id, text, note, color, tags, start_offset, end_offset, page, text_page, image, review, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $13) ON CONFLICT (id) DO NOTHING",
     )
     .bind(&id)
     .bind(&doc_id)
@@ -1502,6 +1523,7 @@ async fn create_highlight(
     .bind(body.page)
     .bind(body.text_page)
     .bind(image)
+    .bind(review)
     .bind(now)
     .execute(&mut *tx)
     .await?;
@@ -1581,6 +1603,8 @@ struct HighlightPatch {
     text: Option<String>,
     /// Goes with the range: the page where it begins now, for the text view of a PDF. Without it, that page is not known any more.
     text_page: Option<i64>,
+    /// How often the daily review shows it: often | normal | rarely | never.
+    review: Option<String>,
 }
 
 async fn update_highlight(
@@ -1601,6 +1625,7 @@ async fn update_highlight(
     if body.text_page.is_some_and(|p| p < 1) {
         return Err(AppError::bad_request("the page number must be 1 or more"));
     }
+    let review = body.review.as_deref().map(review_of).transpose()?;
     let mut tx = db::change(&state, &user.id).await?;
     if let Some((start, end, text)) = &range {
         // The document first, as in `create_highlight`, so that nothing replaces its text in the meantime.
@@ -1638,7 +1663,7 @@ async fn update_highlight(
     sqlx::query(
         "UPDATE highlights SET note = CASE WHEN $2 THEN $3 ELSE note END, color = coalesce($4, color), tags = coalesce($5, tags), updated_at = $6,
             start_offset = coalesce($8, start_offset), end_offset = coalesce($9, end_offset), text = coalesce($10, text),
-            text_page = CASE WHEN $11 THEN $12 ELSE text_page END
+            text_page = CASE WHEN $11 THEN $12 ELSE text_page END, review = CASE WHEN $13 THEN $14 ELSE review END
          WHERE id = $1 AND EXISTS (SELECT 1 FROM documents d WHERE d.id = doc_id AND d.user_id = $7)",
     )
     .bind(&id)
@@ -1653,6 +1678,8 @@ async fn update_highlight(
     .bind(text)
     .bind(new_range)
     .bind(body.text_page)
+    .bind(review.is_some())
+    .bind(review.flatten())
     .execute(&mut *tx)
     .await?;
     let highlight = load_highlight(&mut tx, &user.id, &id).await?;
@@ -2029,6 +2056,10 @@ async fn get_settings(State(state): State<AppState>, user: User) -> ApiResult<Js
 }
 
 async fn put_settings(State(state): State<AppState>, user: User, Json(body): Json<Value>) -> ApiResult<Json<Value>> {
+    // A mistake in the template is fine here: Settings shows it.
+    if body["notebookTemplate"].as_str().is_some_and(template::is_too_long) {
+        return Err(AppError::bad_request(format!("The template for a notebook is longer than {} characters.", template::MAX_LENGTH)));
+    }
     let mut tx = db::change(&state, &user.id).await?;
     db::set_user_setting(&mut tx, &user.id, "client", &body).await?;
     tx.commit().await?;
@@ -3006,6 +3037,17 @@ mod tests {
         api.ok("PUT", "/api/settings", settings.clone()).await;
         assert_eq!(api.ok("GET", "/api/settings", json!(null)).await, settings);
         assert_eq!(api.call("PUT", "/api/settings", json!({ "a": "\0" })).await.0, StatusCode::BAD_REQUEST);
+        // As JavaScript counts, and each line end is one character. A mistake in the template is no reason to refuse it.
+        for (template, status) in [("a\r\n".repeat(4000), StatusCode::OK), ("\u{1f600}".repeat(4000), StatusCode::OK), ("{{".into(), StatusCode::OK), ("a".repeat(8001), StatusCode::BAD_REQUEST), ("\u{1f600}".repeat(4001), StatusCode::BAD_REQUEST)] {
+            let (got, answer) = api.call("PUT", "/api/settings", json!({ "notebookTemplate": template })).await;
+            assert_eq!(got, status, "{answer}");
+            if status != StatusCode::OK {
+                assert_eq!(answer["error"], "The template for a notebook is longer than 8000 characters.");
+            }
+        }
+        for other in [json!([1]), json!("text"), json!({ "notebookTemplate": 5 })] {
+            api.ok("PUT", "/api/settings", other).await;
+        }
     }
 
     #[tokio::test]

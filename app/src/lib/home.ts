@@ -7,6 +7,7 @@ import type { HomeLayout, SavedView } from './types';
  */
 const BUILT_IN: [key: string, name: string][] = [
   ['digest', 'Daily Digest'],
+  ['review', 'Daily review'],
   ['continue', 'Continue reading'],
   ['quote', 'Highlight of the day'],
   ['library', 'Your library'],
@@ -65,9 +66,9 @@ function allSections(layout: HomeLayout, views: SavedView[]): HomeSection[] {
   return fullOrder(layout, views).flatMap((key) => sections.get(key) ?? []);
 }
 
-/** What Home shows, and what the user can add to it. */
-export function homeSections(layout: HomeLayout, views: SavedView[]): { shown: HomeSection[]; hidden: HomeSection[] } {
-  const all = allSections(layout, views);
+/** What Home shows, and what the user can add to it. `without`: built-in sections that are turned off, so they are nowhere. */
+export function homeSections(layout: HomeLayout, views: SavedView[], without: string[] = []): { shown: HomeSection[]; hidden: HomeSection[] } {
+  const all = allSections(layout, views).filter((s) => !without.includes(s.key));
   const isHidden = (s: HomeSection) => layout.hidden.includes(s.key);
   return {
     shown: all.filter((s) => s.view || !isHidden(s)),
@@ -76,8 +77,8 @@ export function homeSections(layout: HomeLayout, views: SavedView[]): { shown: H
 }
 
 /** Moves a section over the one that Home shows before it (-1) or after it (1). Null if there is none. */
-export function moveSection(layout: HomeLayout, views: SavedView[], key: string, by: -1 | 1): HomeLayout | null {
-  const { shown } = homeSections(layout, views);
+export function moveSection(layout: HomeLayout, views: SavedView[], key: string, by: -1 | 1, without: string[] = []): HomeLayout | null {
+  const { shown } = homeSections(layout, views, without);
   const from = shown.findIndex((s) => s.key === key);
   const other = shown[from + by];
   if (from < 0 || !other) return null;

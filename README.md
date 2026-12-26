@@ -234,7 +234,7 @@ Margin keeps a copy of your library on each device where you sign in. Without a 
 
 You can also change things without a connection: move documents, tag them, edit their metadata, write notes, highlight, mark feed items as seen, and use the Trash. The changes wait on the device, and Margin sends them when the server is there again. If the same tags changed on another device, both changes count. If a note changed there, Margin shows you both. A change that could not be saved, for example because the document was deleted, is listed with its text.
 
-What needs a connection: adding links, files and feeds, bulk actions, views, settings, deleting for good, files that are not on the device, the Daily Digest, and search in the full text.
+What needs a connection: adding links, files and feeds, bulk actions, views, settings, deleting for good, files that are not on the device, the Daily Digest, the daily review, and search in the full text.
 
 The web app can start without a connection only if the address of your server starts with `https` (or is `localhost`). Browsers demand this. On an iPhone, open your server in Safari and choose Share, Add to Home Screen. In Chrome, choose Install in the menu.
 
@@ -252,6 +252,8 @@ The web app can start without a connection only if the address of your server st
 - Listen to an article, or to the text of a PDF, with the voices of your device. The spoken sentence is marked, and the text follows. It uses only voices that the browser says are on the device, and they work offline. You can allow online voices too.
 - Three layouts for articles and for the text of a PDF: scroll, pages, and two columns side by side. Print an article with its highlights and notes, or without them.
 - Highlights of text and images, by selection or by keyboard, with handles to change where they begin and end, notes, colours, a Notebook with Markdown export
+- A daily review: a few old highlights each day, the ones that you have not seen for the longest time first. You say which come back more often, less often or never.
+- Your own format for a Notebook in Markdown, with a template and a preview in Settings
 - Document tags, document notes, favourites, full text search, Trash, undo
 - Filtered views: saved queries such as `tag:favorite AND words__lt:1500`, pinned to the sidebar or to Home. The app has a query reference on the Views screen.
 - A layout for phones in the web UI, which can be added to the Home Screen

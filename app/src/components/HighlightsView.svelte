@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { EyeOff } from '@lucide/svelte';
   import { untrack } from 'svelte';
   import { api } from '../lib/api';
   import { app } from '../lib/state.svelte';
@@ -22,19 +23,22 @@
     return tag === undefined || used.some((t) => t.name === tag) ? used : [{ name: tag, count: 0 }, ...used];
   });
 
+  /** Only those that the daily review never shows. */
+  const never = $derived(app.view.kind === 'highlights' && app.view.review === 'never' && app.settings.dailyReview);
+
   let asked = 0;
   $effect(() => {
-    const wanted = tag;
+    const [wanted, review] = [tag, never];
     // Another device can have changed them.
     app.revision;
-    untrack(() => load(wanted));
+    untrack(() => load(wanted, review));
   });
 
-  async function load(wanted: string | undefined) {
+  async function load(wanted: string | undefined, review: boolean) {
     const id = ++asked;
     app.loadHighlightTags();
     try {
-      const answer = await api.allHighlights(wanted);
+      const answer = await api.allHighlights(wanted, review ? 'never' : undefined);
       if (id !== asked) return;
       all = answer;
     } catch (e) {
@@ -44,6 +48,13 @@
       app.error(e);
     }
     loaded = true;
+  }
+
+  /** It stays in the list until the next load, so that the user sees what happened. */
+  async function bringBack(h: Highlight) {
+    const show = (review: Highlight['review']) => (all = all.map((x) => (x.id === h.id ? { ...x, review } : x)));
+    show(null);
+    if (!(await app.setFrequency(h, 'normal'))) show('never');
   }
 
   const choose = (name?: string) => (app.view = { kind: 'highlights', ...(name !== undefined && { tag: name }) });
@@ -58,29 +69,45 @@
     <input class="input" bind:value={q} placeholder="Filter highlights…" />
     <span class="n">{shown.length}</span>
   </header>
-  {#if tags.length}
-    <div class="tags scroll-x" role="group" aria-label="Filter by a tag">
-      <button class={[tag === undefined && 'on']} aria-pressed={tag === undefined} onclick={() => choose()}>All</button>
+  {#if tags.length || app.settings.dailyReview}
+    <div class="tags scroll-x" role="group" aria-label="Filter the highlights">
+      <button class={[tag === undefined && !never && 'on']} aria-pressed={tag === undefined && !never} onclick={() => choose()}>All</button>
       {#each tags as t (t.name)}
         <button class={[t.name === tag && 'on']} aria-pressed={t.name === tag} onclick={() => choose(t.name === tag ? undefined : t.name)}><span>{t.name}</span> <b>{t.count}</b></button>
       {/each}
+      {#if app.settings.dailyReview}
+        <button class={[never && 'on']} aria-pressed={never} onclick={() => (never ? choose() : (app.view = { kind: 'highlights', review: 'never' }))}><EyeOff size={13} /> <span>Not in the review</span></button>
+      {/if}
     </div>
   {/if}
   <div class="rows">
     {#each shown as h (h.id)}
-      <button class="h hl-{h.color}" onclick={() => (app.openDocId = h.doc_id)}>
-        {#if h.image}<HighlightImage {h} />{/if}
-        <span class="text">{h.text}</span>
-        {#if h.note}<span class="note">{h.note}</span>{/if}
-        {#if h.tags.length}
-          <span class="chips">{#each h.tags as name (name)}<span class="chip"><span>{name}</span></span>{/each}</span>
+      <div class="cell">
+        <button class="h hl-{h.color}" onclick={() => (app.openDocId = h.doc_id)}>
+          {#if h.image}<HighlightImage {h} />{/if}
+          <span class="text">{h.text}</span>
+          {#if h.note}<span class="note">{h.note}</span>{/if}
+          {#if h.tags.length}
+            <span class="chips">{#each h.tags as name (name)}<span class="chip"><span>{name}</span></span>{/each}</span>
+          {/if}
+          <span class="meta">{h.doc_title} · {relativeDate(h.created_at)}</span>
+        </button>
+        {#if never || (h.review === 'never' && app.settings.dailyReview)}
+          <div class="out">
+            {#if h.review === 'never'}
+              <span>Not in the daily review</span><button class="btn" onclick={() => bringBack(h)}>Bring back</button>
+            {:else}
+              <span>Back in the daily review</span>
+            {/if}
+          </div>
         {/if}
-        <span class="meta">{h.doc_title} · {relativeDate(h.created_at)}</span>
-      </button>
+      </div>
     {:else}
       {#if loaded}
         <div class="empty">
-          {#if tag !== undefined && !all.length}
+          {#if never && !all.length}
+            <strong>The daily review can show all your highlights</strong><button class="btn" onclick={() => choose()}>Show all highlights</button>
+          {:else if tag !== undefined && !all.length}
             <strong>No highlights with this tag</strong><button class="btn" onclick={() => choose()}>Show all highlights</button>
           {:else}
             <strong>No highlights</strong><span>Select text in a document to highlight it.</span>
@@ -175,6 +202,21 @@
     grid-auto-rows: max-content;
     gap: 12px;
     align-content: start;
+  }
+  .cell {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+    align-content: start;
+  }
+  .out {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding-left: 4px;
+    font-size: 12px;
+    color: var(--muted);
   }
   .h {
     display: grid;

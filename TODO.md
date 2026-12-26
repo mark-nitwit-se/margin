@@ -56,8 +56,8 @@ BookOrbit is the model for how the project is packaged and run, as well as for t
 - [ ] **Show a highlight in both views of a PDF.** Today each view marks its own, and the Notebook has all. It needs a map between the text of a page (pdf.js) and the text view (`reflow.rs`), which can differ in hyphens, order and running headers.
 - [ ] **Highlight a whole table as one object.** Today a selection over its cells is a highlight of text.
 - [ ] **Highlight an image in a PDF.** Neither view of a PDF has images that the reader knows.
-- [ ] **Daily review.** Show past highlights again on a schedule (the Readwise Highlights side of the product). Decide if this is in scope.
-- [ ] **Notebook export template.** An editable template for the Markdown export.
+- [ ] **The daily review without a connection.** Changes of how often a highlight comes back, notes and tags wait, but the review of a new day and "Next" need the server. It needs a kind in the queue for "seen", and today's review in the copy.
+- [ ] **The daily review of another open window.** What was seen elsewhere shows only after the next load of the review (a change in the library, a new visit), because "seen" does not sync.
 
 ### Sharing and integrations
 
@@ -129,6 +129,7 @@ No agent can see the app window, so a person must check these.
 - [ ] Files offline in the app and in Safari (WebKit): Settings, Offline counts the PDFs and images, and with the server stopped a PDF opens with its highlights and an article shows its images, also after a restart. WebKit has had errors with files in IndexedDB. The files come through the HTTP plugin in the app.
 - [ ] A device that is really full: Margin says so in Settings, and a change made offline still waits and arrives. An agent only simulated the error of the browser.
 - [ ] Offline in the app: with the server stopped, Margin.app starts and shows the library, a kept article opens, "Offline" is in the sidebar, a change waits (move, tag, highlight, note), and all goes back to normal and the changes arrive when the server runs again. The app has no service worker and needs none.
+- [ ] Daily review: the keys (`⇧R`, `J`, `+`, `-`, `X`), Copy, and the way back from the document. Settings, Format of a notebook: the preview is the same as the downloaded file.
 
 ### To check by hand in Chrome
 
@@ -170,6 +171,7 @@ The phone layout was only seen in a browser pane of 375 and 320 px that emulates
 
 - [ ] Add to Home Screen in Safari on an iPhone, with a server on https: the icon (it has transparent corners, which iOS can fill with black), the start without a connection, and the status bar in each theme.
 - [ ] Safari deletes the data of a site that was not used for 7 days, but not of one on the Home Screen. Check that a new sync brings the copy back.
+- [ ] Daily review: the five buttons with a finger, a note with the on-screen keyboard open (the buttons must not cover the field), and `+` and `-` on a keyboard layout where they need Shift or AltGr. The menu "Daily review" in the menu of a highlight, opened with a finger and with the keyboard.
 
 ### Server
 

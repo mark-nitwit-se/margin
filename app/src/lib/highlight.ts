@@ -189,21 +189,33 @@ export function markdownImage(text: string, address: string): string {
   return `![${caption}](${address.replace(/[ ()<>\\]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)})`;
 }
 
+/** The page of a highlight, such as `p. 3`. Empty if it has none. */
+export const pageLabel = (h: Pick<Highlight, 'page' | 'text_page'>): string => (pageOf(h) ? `p. ${pageOf(h)}` : '');
+
+/** The words of a highlight, or its image, as a quote with the page. */
+export function markdownQuote(h: Pick<Highlight, 'text' | 'image' | 'page' | 'text_page'>): string {
+  const page = pageLabel(h);
+  // The mark goes before every line, or the quote ends at the first line break.
+  const lines = `${h.image ? markdownImage(h.text, h.image) : h.text}${page && ` (${page})`}`.replace(/\r\n?/g, '\n').split('\n');
+  return lines.map((line) => (line ? `> ${line}` : '>')).join('\n');
+}
+
+/** Tags in one line, such as `#rust #long-read`. */
+export const markdownTags = (tags: string[]): string => [...new Set(tags.map(markdownTag))].filter((t) => t !== null).join(' ');
+
 /**
- * The Notebook of a document as Markdown. The server has the same rule for the export of all highlights:
+ * The Notebook of a document as Markdown, in the built-in format. `template.ts` has the one for the user's own. The server has the same rule for the export of all highlights:
  * `notebook_markdown` in `server/src/exports.rs`. Change both together.
  */
-export function notebookMarkdown(title: string, url: string | null, note: string | null, highlights: Highlight[]): string {
+export function notebookMarkdown(title: string, url: string | null, note: string | null, highlights: Pick<Highlight, 'text' | 'note' | 'tags' | 'image' | 'page' | 'text_page'>[]): string {
   let out = `# ${title}\n\n`;
   if (url) out += `Source: ${url}\n\n`;
   if (note) out += `${note}\n\n`;
   for (const h of highlights) {
-    // The mark goes before every line, or the quote ends at the first line break.
-    const lines = `${h.image ? markdownImage(h.text, h.image) : h.text}${pageOf(h) ? ` (p. ${pageOf(h)})` : ''}`.replace(/\r\n?/g, '\n').split('\n');
-    out += `${lines.map((line) => (line ? `> ${line}` : '>')).join('\n')}\n\n`;
+    out += `${markdownQuote(h)}\n\n`;
     if (h.note) out += `${h.note}\n\n`;
-    const tags = [...new Set(h.tags.map(markdownTag))].filter((t) => t !== null);
-    if (tags.length) out += `${tags.join(' ')}\n\n`;
+    const tags = markdownTags(h.tags);
+    if (tags) out += `${tags}\n\n`;
   }
   return out;
 }

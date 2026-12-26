@@ -85,3 +85,9 @@ test('highlights', () => {
   assert.deepEqual(lists.highlightTags(library), [{ name: 'q', count: 2 }]);
   assert.deepEqual(lists.inTextOrder(library.highlights.filter((h) => h.doc_id === 'd')).map((h) => h.id), ['h2', 'h1']);
 });
+
+test('the highlights that the daily review never shows', () => {
+  const out = { ...library, highlights: library.highlights.map((h) => ({ ...h, review: ['h1', 'h3', 'h4'].includes(h.id) ? 'never' : null })) };
+  assert.deepEqual(lists.allHighlights(out, undefined, 'never').map((h) => h.id), ['h3', 'h1']);
+  assert.deepEqual(lists.allHighlights(out, 'q', 'never').map((h) => h.id), ['h3']);
+});

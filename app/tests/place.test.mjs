@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { anchorAt, elementAt, topOfAnchor } from '../src/lib/anchor.ts';
-import { atTheEnd, placeAfterAnswer, placeOf, readUpTo, screenOf, STAY, topOf, visit } from '../src/lib/place.ts';
+import { atTheEnd, placeAfterAnswer, placeOf, readUpTo, screenOf, STAY, topOf, visit, placeToSave } from '../src/lib/place.ts';
 
 /** Goes through scrolls (`[time in seconds, place]`), and says how far the user read at the end. One screen is 5 %. */
 function read(steps, end) {
@@ -145,4 +145,9 @@ test('images that are not there yet count for the place', () => {
   for (const top of [0, 500, 1500, 2500, 3500, 4000]) assert.ok(Math.abs(topOf(placeOf(top, 4000, gaps), 4000, gaps) - top) < 1e-6, String(top));
   assert.equal(topOf(1400 / 5600, 4000, gaps), 1000, 'a place in an image is where the image will be');
   assert.equal(topOf(0.5, 1000), 500);
+});
+
+test('a look at a highlight does not take the place back', () => {
+  // No look, a finished document, a place before the stored one, and one after it.
+  assert.deepEqual([placeToSave(null, 0.2), placeToSave(1, 0.2), placeToSave(0.5, 0.2), placeToSave(0.5, 0.7), placeToSave(0, 0.3)], [0.2, 1, 0.5, 0.7, 0.3]);
 });

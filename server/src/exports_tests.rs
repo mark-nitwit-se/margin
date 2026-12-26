@@ -458,6 +458,50 @@ Line one
 }
 
 #[tokio::test]
+async fn highlights_in_the_format_of_the_user() {
+    let t = Setup::new().await;
+    t.doc("one", 5, Some("https://x.example.com/a"), "One").await;
+    t.tag("one", "rust").await;
+    t.s.db.run("UPDATE documents SET site_name = 'Site', published_at = '2025-12-24T10:00:00Z' WHERE id = 'one'").await;
+    t.highlight("one", 9, Some(2), "Second", Some("n"), &["x"]).await;
+    t.highlight("one", 1, Some(2), "First", None, &[]).await;
+    t.s.db.run("UPDATE highlights SET created_at = '2026-01-06T01:02:03Z', color = 'blue'").await;
+    let built_in = unzip(&t.export("highlights").await);
+    let properties = "---\ntitle: \"One\"\nurl: \"https://x.example.com/a\"\nsaved: 2026-01-05\ntags: [\"rust\"]\n---\n\n";
+    let save = |template: Value| {
+        let t = &t;
+        async move { assert_eq!(t.s.json(Some(&t.session), "PUT", "/api/settings", json!({ "notebookTemplate": template })).await.0, 200) }
+    };
+    save(json!("{{title}} {{site}} {{published}} {{tags}}\n{{#highlights}}\n{{quote}} {{color}} {{created}}{{#note}} {{note}}{{/note}}\n{{/highlights}}\n")).await;
+    let own = "One Site 2025-12-24 #rust\n> First (p. 2) blue 2026-01-06\n> Second (p. 2) blue 2026-01-06 n\n";
+    assert_eq!(unzip(&t.export("highlights").await), [("One.md".to_string(), format!("{properties}{own}"))]);
+    // A template with properties of its own at the top.
+    save(json!("---\r\nname: {{title}}\r\n---\r\n{{count}}")).await;
+    assert_eq!(unzip(&t.export("highlights").await)[0].1, "---\nname: One\n---\n2");
+    // What is no good template gives the built-in format, and so does a text that gets too long.
+    for template in [json!(""), json!(" \n"), json!("{{#note}}"), json!(7), json!(null), json!(["x"]), json!("{{#highlights}}".to_string() + &"{{note}}".repeat(400) + "{{/highlights}}")] {
+        if template.as_str().is_some_and(|t| t.contains("highlights")) {
+            t.s.db.run("UPDATE highlights SET note = repeat('n', 6000) WHERE text = 'Second'").await;
+            let with_note = built_in[0].1.replace("(p. 2)\n\nn\n", &format!("(p. 2)\n\n{}\n", "n".repeat(6000)));
+            save(template).await;
+            assert_eq!(unzip(&t.export("highlights").await)[0].1, with_note);
+            continue;
+        }
+        save(template.clone()).await;
+        assert_eq!(unzip(&t.export("highlights").await), built_in, "{template}");
+    }
+    // The settings refuse one that is too long, but it can be there from before.
+    t.s.db.run("UPDATE highlights SET note = 'n' WHERE text = 'Second'").await;
+    t.s.db.run("UPDATE user_settings SET value = jsonb_build_object('notebookTemplate', repeat('a', 8001)) WHERE key = 'client'").await;
+    assert_eq!(unzip(&t.export("highlights").await), built_in);
+    // Each user has their own.
+    let b = t.s.session(&t.s.db.user("b").await).await;
+    t.s.db.run("INSERT INTO documents (user_id, id, title, note, saved_at, updated_at) VALUES ('b', 'theirs', 'Theirs', 'n', '2026-01-05', now())").await;
+    save(json!("mine")).await;
+    assert_eq!(unzip(&t.export_of(&b, "highlights").await)[0].1, "---\ntitle: \"Theirs\"\nsaved: 2026-01-05\n---\n\n# Theirs\n\nn\n\n");
+}
+
+#[tokio::test]
 async fn uploaded_files_and_their_names() {
     let t = Setup::new().await;
     let titles = hard_titles();

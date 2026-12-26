@@ -83,6 +83,14 @@ export function renew(visits: Visits, place: number, end: number, upTo: number, 
   return [...visits.slice(0, -1), { place, at: upTo > (last.upTo ?? upTo) + SAME_LINE ? now : last.at, end, upTo }];
 }
 
+// ---------------------------------------------------------------- a look at a highlight
+
+/**
+ * The place to save. `glance` is the stored place, if the visit began with a jump to a highlight before the user read anything, else
+ * null. Such a visit is a look at something old: it moves the place on, but never back. So a finished document stays finished.
+ */
+export const placeToSave = (glance: number | null, place: number) => (glance === null ? place : Math.max(glance, place));
+
 // ---------------------------------------------------------------- listening
 
 /** The text as it scrolls: how far it can scroll, the height of the view, and the images that are still to come. */
