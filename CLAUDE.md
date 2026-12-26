@@ -113,4 +113,4 @@ The main chat can still make trivial edits itself, such as a doc change or a one
 
 ## Git
 
-Commit locally only. Do not push and do not add a remote unless the user asks.
+The remote `origin` is the private repository `mark-nitwit-se/margin` on GitHub. Commit locally. Push only when the user asks.
