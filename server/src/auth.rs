@@ -97,11 +97,12 @@ pub async fn require_admin(State(state): State<AppState>, mut req: Request, next
 
 /// The gate for the few routes that an API token opens too.
 pub async fn require_user_or_token(State(state): State<AppState>, mut req: Request, next: Next) -> Result<Response, AppError> {
-    let caller = if bearer(req.headers()).is_some_and(|t| t.starts_with(API_TOKEN_PREFIX)) {
-        authenticate_api_token(&state, req.headers()).await?
+    let found = if bearer(req.headers()).is_some_and(|t| t.starts_with(API_TOKEN_PREFIX)) {
+        authenticate_api_token(&state, req.headers()).await
     } else {
-        Caller { id: authenticate(&state, req.headers()).await?.id, api_token: None }
+        authenticate(&state, req.headers()).await.map(|user| Caller { id: user.id, api_token: None })
     };
+    let caller = found.inspect_err(|_| tracing::warn!("refused on {} {}: {}", req.method(), req.uri().path(), shape(req.headers())))?;
     req.extensions_mut().insert(caller);
     Ok(next.run(req).await)
 }
@@ -167,6 +168,31 @@ const TOUCH_MINUTES: i64 = 5;
 
 fn signed_out() -> AppError {
     AppError::unauthorized("Your session has ended. Sign in again.")
+}
+
+/// What the header with the token looks like, for the log: a person who sets up a phone Shortcut cannot see what it sends.
+/// Only lengths and yes or no. Never a part of the value: without the word `Bearer` every part of it is the token.
+fn shape(headers: &HeaderMap) -> String {
+    let Some(value) = headers.get(header::AUTHORIZATION) else {
+        let near: Vec<&str> = headers.keys().map(|k| k.as_str()).filter(|k| k.contains("auth") || k.contains("bearer") || k.contains("token")).collect();
+        return format!("no Authorization header (headers with a name like it: {})", near.len());
+    };
+    let bytes = value.as_bytes();
+    let Ok(text) = std::str::from_utf8(bytes) else { return format!("Authorization of {} bytes that is not text", bytes.len()) };
+    let (scheme, token) = text.trim().split_once(char::is_whitespace).unwrap_or((text.trim(), ""));
+    let token = token.trim();
+    format!(
+        "Authorization of {} bytes, {} of them not ASCII, {} spaces; first word is bearer: {}, {} long; rest {} long, starts with the prefix: {}, spaces inside: {}; prefix somewhere: {}",
+        bytes.len(),
+        bytes.iter().filter(|b| !b.is_ascii()).count(),
+        text.chars().filter(|c| c.is_whitespace()).count(),
+        scheme.eq_ignore_ascii_case("bearer"),
+        scheme.chars().count(),
+        token.chars().count(),
+        token.starts_with(API_TOKEN_PREFIX),
+        token.chars().filter(|c| c.is_whitespace()).count(),
+        text.to_ascii_lowercase().contains(API_TOKEN_PREFIX),
+    )
 }
 
 /// The token of a request. This header is the only place where it can be. A person types this header by hand in a phone
