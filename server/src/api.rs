@@ -145,6 +145,8 @@ pub fn routes(state: &AppState) -> (Router<AppState>, Vec<Route>) {
         .add(User, PATCH, "/api/feeds/{id}", update_feed)
         .add(User, DELETE, "/api/feeds/{id}", delete_feed)
         .add(User, POST, "/api/feed/mark-seen", mark_feed_seen)
+        .add(User, GET, "/api/images/missing", count_missing_images)
+        .add(User, POST, "/api/images/missing", copy_missing_images)
         .add(User, GET, "/api/settings", get_settings)
         .add(User, PUT, "/api/settings", put_settings)
         .add(User, POST, "/api/trash/empty", empty_trash)
@@ -683,6 +685,23 @@ async fn bulk_move(State(state): State<AppState>, user: User, Json(body): Json<B
     tx.commit().await?;
     state.jobs.notify_one();
     Ok(Json(json!({ "moved": moved.len() })))
+}
+
+/// How many articles in the library have images without copies, and how many articles wait for their copies already.
+async fn count_missing_images(State(state): State<AppState>, user: User) -> ApiResult<Json<Value>> {
+    let (documents, running) = jobs::count_missing_images(&mut *state.db.acquire().await?, &user.id).await?;
+    Ok(Json(json!({ "documents": documents, "running": running })))
+}
+
+/// Copies the images of the articles that were saved before the server did that. Each user starts this for their own
+/// library, because it asks many sites for files.
+async fn copy_missing_images(State(state): State<AppState>, user: User) -> ApiResult<Json<Value>> {
+    let mut tx = state.db.begin().await?;
+    db::lock(&mut tx, db::Lock::ManyDocuments, &user.id).await?;
+    let queued = jobs::enqueue_missing_images(&mut tx, &user.id, Utc::now()).await?;
+    tx.commit().await?;
+    state.jobs.notify_one();
+    Ok(Json(json!({ "queued": queued })))
 }
 
 #[derive(Deserialize)]

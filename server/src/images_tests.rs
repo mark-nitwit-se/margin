@@ -411,3 +411,65 @@ async fn a_very_long_address() {
     t.work().await;
     assert_eq!(t.job("long").await.unwrap().1.as_deref(), Some("1 of 1 images stored"));
 }
+
+/// One document for each rule. Only those with `yes` in their id are from before there were copies and can get them.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_images_of_a_whole_library() {
+    let t = setup().await;
+    let b = t.s.session(&t.s.db.user("b").await).await;
+    let all = [
+        "yes-article", "yes-from-feed", "yes-archive", "in-feed", "in-trash", "a-pdf", "processing", "failed", "no-image", "has-copy", "job-done", "job-failed",
+        "job-waits", "of-b",
+    ];
+    for id in all {
+        t.item(id).await;
+    }
+    t.s.db.run("UPDATE documents SET location = 'later' WHERE id != 'in-feed'").await;
+    t.s.db.run("UPDATE documents SET category = 'article' WHERE id NOT IN ('in-feed', 'yes-from-feed')").await;
+    blobs::put(&t.s.state, PNG.to_vec(), "image/png").await.unwrap();
+    for sql in [
+        "UPDATE documents SET location = 'archive' WHERE id = 'yes-archive'",
+        "UPDATE documents SET deleted_at = now() WHERE id = 'in-trash'",
+        "UPDATE documents SET category = 'pdf' WHERE id = 'a-pdf'",
+        "UPDATE documents SET status = id WHERE id IN ('processing', 'failed')",
+        "UPDATE documents SET content_html = '<p>an img</p>' WHERE id = 'no-image'",
+        "UPDATE documents SET user_id = 'b' WHERE id = 'of-b'",
+        "INSERT INTO document_images (user_id, doc_id, url, hash) SELECT 'a', 'has-copy', 'https://x.example.com/1.png', hash FROM blobs",
+        "INSERT INTO jobs (user_id, kind, doc_id, status, run_after, created_at, finished_at)
+         SELECT 'a', 'fetch_images', 'job-' || s, s, now(), now(), now() FROM unnest(ARRAY['done', 'failed']) s",
+        "INSERT INTO jobs (user_id, kind, doc_id, run_after, created_at) VALUES ('a', 'fetch_images', 'job-waits', now(), now())",
+        // A different job of a document does not count.
+        "INSERT INTO jobs (user_id, kind, doc_id, status, run_after, created_at) VALUES ('a', 'fetch_article', 'yes-article', 'done', now(), now())",
+    ] {
+        t.s.db.run(sql).await;
+    }
+
+    let path = "/api/images/missing";
+    assert_eq!(t.call("GET", path, json!(null)).await, json!({ "documents": 3, "running": 1 }));
+    assert_eq!(t.s.json(Some(&b), "GET", path, json!(null)).await, (200, json!({ "documents": 1, "running": 0 })));
+    assert_eq!(t.s.db.count(IMAGE_JOBS).await, 3);
+
+    // Two at the same time do not add a job twice.
+    let (one, two) = tokio::join!(t.call("POST", path, json!(null)), t.call("POST", path, json!(null)));
+    let mut queued = [one["queued"].as_i64().unwrap(), two["queued"].as_i64().unwrap()];
+    queued.sort();
+    assert_eq!(queued, [0, 3]);
+    assert_eq!(t.call("POST", path, json!(null)).await, json!({ "queued": 0 }));
+    let new: Vec<(String, String, i64)> =
+        sqlx::query_as("SELECT doc_id, user_id, priority FROM jobs WHERE kind = 'fetch_images' AND priority != 0 ORDER BY doc_id").fetch_all(&t.s.db.pool).await.unwrap();
+    assert_eq!(new, ["yes-archive", "yes-article", "yes-from-feed"].map(|d| (d.into(), "a".into(), jobs::PRIORITY_IMAGES_LOW)));
+    assert_eq!(t.call("GET", path, json!(null)).await, json!({ "documents": 0, "running": 4 }));
+    assert_eq!(t.s.json(Some(&b), "GET", path, json!(null)).await.1, json!({ "documents": 1, "running": 0 }));
+
+    t.work().await;
+    assert_eq!(t.call("GET", path, json!(null)).await, json!({ "documents": 0, "running": 0 }));
+    assert_eq!(t.call("POST", path, json!(null)).await, json!({ "queued": 0 }));
+    for id in ["yes-archive", "yes-article", "yes-from-feed"] {
+        assert_eq!(t.job(id).await, Some(("done".into(), Some("1 of 1 images stored".into()))));
+    }
+    // Those three, the one that waited, and the one that had a copy.
+    assert_eq!(t.s.db.count("SELECT count(*) FROM document_images WHERE user_id = 'a'").await, 5);
+    // Out of the Trash, a document counts too.
+    t.call("POST", "/api/documents/in-trash/restore", json!(null)).await;
+    assert_eq!(t.call("GET", path, json!(null)).await, json!({ "documents": 1, "running": 0 }));
+}

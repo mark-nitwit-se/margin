@@ -215,5 +215,6 @@ export type View =
   | { kind: 'highlights' }
   | { kind: 'trash' }
   | { kind: 'feeds' }
-  | { kind: 'settings'; tab?: SettingsTab }
+  /** `section` is a part of the General tab to scroll to. */
+  | { kind: 'settings'; tab?: SettingsTab; section?: 'images' }
   | { kind: 'import' };

@@ -2,6 +2,7 @@
   import { app, MODES } from '../lib/state.svelte';
   import type { LibraryMode, SettingsTab } from '../lib/types';
   import AccountSettings from './AccountSettings.svelte';
+  import ImageCopies from './ImageCopies.svelte';
   import PeopleSettings from './PeopleSettings.svelte';
 
   const tabs = $derived<[SettingsTab, string][]>([['general', 'General'], ['account', 'Account'], ...(app.isAdmin ? ([['people', 'People']] as [SettingsTab, string][]) : [])]);
@@ -61,6 +62,8 @@
       <p>Bring your saved links and feeds from Pocket, Instapaper, Raindrop.io, Readwise Reader, a feed reader or a CSV file.</p>
       <div><button class="btn" onclick={() => app.openImport()}>Import from another app</button></div>
     </section>
+
+    <ImageCopies />
 
     <section>
       <div class="eyebrow">Server</div>

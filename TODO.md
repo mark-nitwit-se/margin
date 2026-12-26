@@ -99,7 +99,6 @@ No agent can see the app window, so a person must check these.
 
 ### Server
 
-- [ ] Documents saved before images were copied have no copies. Needs a job for the whole library.
 - [ ] Cover images in lists (`image_url`) still load from the original site. Copies need thumbnails.
 - [ ] Only the `src` of an image is copied, not the variants in `srcset` and `<source>`.
 - [ ] Images of feed items are not copied while the items are in the Feed.

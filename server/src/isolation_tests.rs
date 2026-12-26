@@ -85,6 +85,9 @@ async fn person(s: &TestServer, name: &str, role: &str) -> Person {
         ("INSERT INTO feeds (user_id, id, url, title, folder, created_at) VALUES ($1, $1 || '-feed', 'https://feed.example.com/rss', $2, $2, now())", &name.to_string(), &mark),
         ("INSERT INTO documents (user_id, id, title, url, category, location, feed_id, saved_at, updated_at)
             VALUES ($1, $1 || '-item', $2, 'https://feed.example.com/1', 'rss', 'feed', $1 || '-feed', now(), now())", &name.to_string(), &mark),
+        // An article with an image that has no copy.
+        ("INSERT INTO documents (user_id, id, title, category, location, content_html, saved_at, updated_at)
+            VALUES ($1, $1 || '-old', $2, 'article', 'later', '<img src=\"https://' || $2 || '.example.com/2.gif\">', now(), now())", &name.to_string(), &mark),
         ("INSERT INTO jobs (user_id, kind, feed_id, run_after, created_at, error) VALUES ($1, 'refresh_feed', $1 || '-feed', now(), now(), $2)", &name.to_string(), &mark),
         ("INSERT INTO document_images (user_id, doc_id, url, hash) SELECT user_id, id, 'https://' || $2 || '.example.com/1.gif', (SELECT hash FROM blobs WHERE media_type = 'image/gif') FROM documents WHERE id = $1", &ready, &mark),
     ] {
@@ -240,6 +243,9 @@ fn case(route: &Route, target: &Person) -> Case {
         ("POST", "/api/feed/mark-seen") => {
             Whole(vec![(String::new(), Send::Json(json!({}))), (String::new(), Send::Json(json!({ "feed_id": t.feed })))], false)
         }
+        // `person` has an article that these count and queue. Which ones they take is in `images_tests.rs`.
+        ("GET", "/api/images/missing") => Whole(plain(), false),
+        ("POST", "/api/images/missing") => Whole(plain(), false),
         ("GET", "/api/settings") => Whole(plain(), true),
         ("PUT", "/api/settings") => Whole(post(json!({ "font": "x", "user_id": t.id.as_str() })), false),
         ("POST", "/api/trash/empty") => Whole(plain(), false),

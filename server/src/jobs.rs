@@ -19,7 +19,7 @@ use crate::auth::UserId;
 use crate::{blobs, content, db, feeds, images, import, net, parser, pdf, AppState};
 use chrono::{DateTime, Duration, Utc};
 use serde_json::{json, Value};
-use sqlx::PgConnection;
+use sqlx::{AssertSqlSafe, PgConnection};
 use std::time::Duration as StdDuration;
 
 pub const FETCH_ARTICLE: &str = "fetch_article";
@@ -125,29 +125,45 @@ pub async fn enqueue_many(conn: &mut PgConnection, user: &UserId, kind: &str, id
     Ok(())
 }
 
-/// Adds a `fetch_images` job for each of these documents that can have images to copy: articles in the library that are
-/// ready and have an image. One that had such a job or has stored images gets no other. Wake the worker after the commit.
+/// The start of a statement that adds `fetch_images` jobs. Its parameters are those of `NEEDS_IMAGES`, the priority ($3)
+/// and the time ($4).
+const ADD_IMAGE_JOBS: &str = "INSERT INTO jobs (kind, doc_id, priority, run_after, created_at, user_id)
+    SELECT $1, d.id, $3, $4, $4, d.user_id FROM documents d";
+
+/// The documents of a user ($2) that can have images to copy: articles in the library that are ready and have an image.
+/// One that had such a job ($1 is its kind) or has stored images is not one of them.
+const NEEDS_IMAGES: &str = "d.user_id = $2 AND d.status = 'ready' AND d.location != 'feed' AND d.category != 'pdf'
+    AND strpos(d.content_html, '<img ') > 0
+    AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.doc_id = d.id AND j.kind = $1)
+    AND NOT EXISTS (SELECT 1 FROM document_images i WHERE i.doc_id = d.id)";
+
+/// Adds a `fetch_images` job for each of these documents that needs one (see `NEEDS_IMAGES`). Wake the worker after the
+/// commit.
 pub async fn enqueue_images(conn: &mut PgConnection, user: &UserId, ids: &[String], priority: i64, now: DateTime<Utc>) -> sqlx::Result<u64> {
-    let done = sqlx::query(
-        "INSERT INTO jobs (kind, doc_id, priority, run_after, created_at, user_id)
-         SELECT $1, d.id, $2, $3, $3, d.user_id FROM documents d
-         WHERE d.id = ANY ($4) AND d.user_id = $5 AND d.status = 'ready' AND d.location != 'feed' AND d.category != 'pdf'
-            AND strpos(d.content_html, '<img ') > 0
-            AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.doc_id = d.id AND j.kind = $1)
-            AND NOT EXISTS (SELECT 1 FROM document_images i WHERE i.doc_id = d.id)
-         ORDER BY d.saved_at DESC, d.id",
-    )
-    .bind(FETCH_IMAGES)
-    .bind(priority)
-    .bind(now)
-    .bind(ids)
-    .bind(user)
-    .execute(conn)
-    .await?;
+    let sql = format!("{ADD_IMAGE_JOBS} WHERE {NEEDS_IMAGES} AND d.id = ANY ($5) ORDER BY d.saved_at DESC, d.id");
+    let done = sqlx::query(AssertSqlSafe(sql)).bind(FETCH_IMAGES).bind(user).bind(priority).bind(now).bind(ids).execute(conn).await?;
     Ok(done.rows_affected())
 }
 
-/// The same after a restore from the Trash, if the job came by while the document was there and did nothing.
+/// The same for the whole library of a user, without the Trash: articles from before images were copied. These can be
+/// many, so they go after everything else. Take `Lock::ManyDocuments` first, so that two of these add no job twice.
+pub async fn enqueue_missing_images(conn: &mut PgConnection, user: &UserId, now: DateTime<Utc>) -> sqlx::Result<u64> {
+    let sql = format!("{ADD_IMAGE_JOBS} WHERE {NEEDS_IMAGES} AND d.deleted_at IS NULL ORDER BY d.saved_at DESC, d.id");
+    let done = sqlx::query(AssertSqlSafe(sql)).bind(FETCH_IMAGES).bind(user).bind(PRIORITY_IMAGES_LOW).bind(now).execute(conn).await?;
+    Ok(done.rows_affected())
+}
+
+/// How many documents `enqueue_missing_images` would add a job for now, and how many `fetch_images` jobs of the user wait
+/// or run.
+pub async fn count_missing_images(conn: &mut PgConnection, user: &UserId) -> sqlx::Result<(i64, i64)> {
+    let sql = format!(
+        "SELECT (SELECT count(*) FROM documents d WHERE {NEEDS_IMAGES} AND d.deleted_at IS NULL),
+            (SELECT count(*) FROM jobs WHERE user_id = $2 AND kind = $1 AND status IN ('queued', 'running'))"
+    );
+    sqlx::query_as(AssertSqlSafe(sql)).bind(FETCH_IMAGES).bind(user).fetch_one(conn).await
+}
+
+/// Adds the job of one document again after a restore from the Trash, if the job came by while the document was there and did nothing.
 pub async fn enqueue_images_again(conn: &mut PgConnection, user: &UserId, id: &str, now: DateTime<Utc>) -> sqlx::Result<()> {
     let last: Option<Option<String>> =
         sqlx::query_scalar("SELECT error FROM jobs WHERE doc_id = $1 AND user_id = $2 AND kind = $3 ORDER BY id DESC LIMIT 1")

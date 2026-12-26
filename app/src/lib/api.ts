@@ -190,6 +190,9 @@ export const api = {
   imports: () => req<ImportRecord[]>('GET', '/api/imports'),
   retryImportFailed: (id: number) => req<{ retried: number }>('POST', `/api/imports/${id}/retry-failed`),
   deleteImportFailed: (id: number) => req<{ deleted: number }>('DELETE', `/api/imports/${id}/failed`),
+  /** How many articles have images without copies, and how many wait for their copies already. */
+  missingImages: () => req<{ documents: number; running: number }>('GET', '/api/images/missing'),
+  copyMissingImages: () => req<{ queued: number }>('POST', '/api/images/missing'),
   settings: () => req<Partial<Settings>>('GET', '/api/settings'),
   saveSettings: (s: Settings) => req<Settings>('PUT', '/api/settings', s),
 };
