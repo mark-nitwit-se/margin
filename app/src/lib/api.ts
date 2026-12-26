@@ -149,6 +149,14 @@ export const api = {
     if (!res.ok) throw new ApiError(res.status, 'The file is not available.');
     return res.arrayBuffer();
   },
+  /** The stored copy of an image of an article. */
+  async image(docId: string, hash: string) {
+    const sent = token;
+    const res = await (await fetcher)(`${base}/api/documents/${docId}/images/${hash}`, { headers: headersFor(sent) });
+    checkSession(res, sent);
+    if (!res.ok) throw new ApiError(res.status, 'The image is not available.');
+    return new Blob([await res.arrayBuffer()], { type: res.headers.get('Content-Type') ?? '' });
+  },
   highlights: (docId: string) => req<Highlight[]>('GET', `/api/documents/${docId}/highlights`),
   allHighlights: () => req<Highlight[]>('GET', '/api/highlights'),
   addHighlight: (

@@ -177,6 +177,11 @@ pub mod tests {
 
     /// A web server for a test. `answer` gets the path and gives the whole answer.
     pub async fn site(answer: impl Fn(&str) -> String + Send + Sync + 'static) -> u16 {
+        raw_site(move |head| answer(head.split_whitespace().nth(1).unwrap_or("/")).into_bytes()).await
+    }
+
+    /// The same with the whole head of the request, and an answer that does not have to be text.
+    pub async fn raw_site(answer: impl Fn(&str) -> Vec<u8> + Send + Sync + 'static) -> u16 {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let answer = Arc::new(answer);
@@ -187,8 +192,7 @@ pub mod tests {
                     let mut buf = vec![0; 8192];
                     let n = conn.read(&mut buf).await.unwrap_or(0);
                     let head = String::from_utf8_lossy(&buf[..n]).to_string();
-                    let path = head.split_whitespace().nth(1).unwrap_or("/").to_string();
-                    let _ = conn.write_all(answer(&path).as_bytes()).await;
+                    let _ = conn.write_all(&answer(&head)).await;
                     let _ = conn.shutdown().await;
                 });
             }

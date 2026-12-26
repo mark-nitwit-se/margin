@@ -16,7 +16,7 @@
 //! (`state.jobs.notify_one()`) after the commit, not before: it cannot see the job until then.
 
 use crate::auth::UserId;
-use crate::{content, db, feeds, import, net, parser, pdf, AppState};
+use crate::{content, db, feeds, images, import, net, parser, pdf, AppState};
 use chrono::{DateTime, Duration, Utc};
 use serde_json::{json, Value};
 use sqlx::PgConnection;
@@ -28,13 +28,19 @@ pub const EXTRACT_PDF: &str = "extract_pdf";
 pub const REFRESH_FEED: &str = "refresh_feed";
 /// Reads one document from the content ZIP of its import, and does not touch the network.
 pub const IMPORT_CONTENT: &str = "import_content";
+/// Copies the images of an article to the server. The document is ready already, and this job never changes that.
+pub const FETCH_IMAGES: &str = "fetch_images";
 
 /// Jobs with a lower number run first.
 pub const PRIORITY_NORMAL: i64 = 0;
+/// The images of a page that was saved by hand. The next page that is saved goes before them.
+pub const PRIORITY_IMAGES: i64 = 2;
 /// The first fetch of an imported feed: one request each, so it goes before the links of an import.
 pub const PRIORITY_FEED: i64 = 5;
 /// Background work that must not hold up what the user does by hand, such as the links of an import.
 pub const PRIORITY_LOW: i64 = 10;
+/// The images of an import: first all its pages, which can be read without them.
+pub const PRIORITY_IMAGES_LOW: i64 = 12;
 
 /// How many times a job runs before a failure that can pass becomes final.
 pub const MAX_ATTEMPTS: i64 = 3;
@@ -46,6 +52,8 @@ pub const MAX_PDF_TEXT: usize = 5 * 1024 * 1024;
 pub struct Job {
     pub id: i64,
     pub kind: String,
+    pub user_id: UserId,
+    pub priority: i64,
     /// The document of the job. Feed jobs have a feed instead.
     pub doc_id: Option<String>,
     pub feed_id: Option<String>,
@@ -117,6 +125,43 @@ pub async fn enqueue_many(conn: &mut PgConnection, user: &UserId, kind: &str, id
     Ok(())
 }
 
+/// Adds a `fetch_images` job for each of these documents that can have images to copy: articles in the library that are
+/// ready and have an image. One that had such a job or has stored images gets no other. Wake the worker after the commit.
+pub async fn enqueue_images(conn: &mut PgConnection, user: &UserId, ids: &[String], priority: i64, now: DateTime<Utc>) -> sqlx::Result<u64> {
+    let done = sqlx::query(
+        "INSERT INTO jobs (kind, doc_id, priority, run_after, created_at, user_id)
+         SELECT $1, d.id, $2, $3, $3, d.user_id FROM documents d
+         WHERE d.id = ANY ($4) AND d.user_id = $5 AND d.status = 'ready' AND d.location != 'feed' AND d.category != 'pdf'
+            AND strpos(d.content_html, '<img ') > 0
+            AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.doc_id = d.id AND j.kind = $1)
+            AND NOT EXISTS (SELECT 1 FROM document_images i WHERE i.doc_id = d.id)
+         ORDER BY d.saved_at DESC, d.id",
+    )
+    .bind(FETCH_IMAGES)
+    .bind(priority)
+    .bind(now)
+    .bind(ids)
+    .bind(user)
+    .execute(conn)
+    .await?;
+    Ok(done.rows_affected())
+}
+
+/// The same after a restore from the Trash, if the job came by while the document was there and did nothing.
+pub async fn enqueue_images_again(conn: &mut PgConnection, user: &UserId, id: &str, now: DateTime<Utc>) -> sqlx::Result<()> {
+    let last: Option<Option<String>> =
+        sqlx::query_scalar("SELECT error FROM jobs WHERE doc_id = $1 AND user_id = $2 AND kind = $3 ORDER BY id DESC LIMIT 1")
+            .bind(id)
+            .bind(user)
+            .bind(FETCH_IMAGES)
+            .fetch_optional(&mut *conn)
+            .await?;
+    if last.flatten().as_deref() == Some(images::DELETED) {
+        enqueue_with(conn, user, FETCH_IMAGES, Target::Doc(id), None, PRIORITY_IMAGES, now).await?;
+    }
+    Ok(())
+}
+
 /// Takes the job that can run now with the best priority, and marks it `running`. Among jobs with the same priority,
 /// it is the turn of the user whose last job started longest ago. Then the oldest job of that user runs.
 /// One statement, and a job that another worker is taking is skipped, so a job is never taken twice.
@@ -127,7 +172,7 @@ pub async fn claim_next(conn: &mut PgConnection, now: DateTime<Utc>) -> sqlx::Re
                      CROSS JOIN LATERAL (SELECT id, priority FROM jobs WHERE user_id = u.id AND status = 'queued' AND run_after <= $1
                                          ORDER BY priority, id LIMIT 1 FOR UPDATE SKIP LOCKED) j
                      ORDER BY j.priority, (SELECT max(started_at) FROM jobs r WHERE r.user_id = u.id) NULLS FIRST, j.id LIMIT 1)
-         RETURNING id, kind, doc_id, feed_id, attempts, payload",
+         RETURNING id, kind, user_id, priority, doc_id, feed_id, attempts, payload",
     )
     .bind(now)
     .fetch_optional(conn)
@@ -346,8 +391,13 @@ impl Job {
     }
 
     /// The document id. Document jobs always have one.
-    fn doc(&self) -> &str {
+    pub fn doc(&self) -> &str {
         self.doc_id.as_deref().unwrap_or("")
+    }
+
+    /// The priority for the images of the page that this job reads: after the other pages of the same kind.
+    fn image_priority(&self) -> i64 {
+        if self.priority < PRIORITY_FEED { PRIORITY_IMAGES } else { PRIORITY_IMAGES_LOW }
     }
 
     /// The title in the payload: the title the document had when the job was added.
@@ -382,8 +432,8 @@ async fn finish_failure(conn: &mut PgConnection, job: &Job, msg: &str, retryable
         }
         FailOutcome::Failed => {
             tracing::warn!("jobs: {} for {} failed: {msg}", job.kind, job.target());
-            // A feed keeps its row. Its `last_error` was set when the fetch failed.
-            if let Some(doc_id) = &job.doc_id {
+            // A feed keeps its row. Its `last_error` was set when the fetch failed. An article is good without its images.
+            if let Some(doc_id) = job.doc_id.as_ref().filter(|_| job.kind != FETCH_IMAGES) {
                 sqlx::query("UPDATE documents SET status = 'failed', error = $1, updated_at = $2 WHERE id = $3")
                     .bind(msg)
                     .bind(db::now())
@@ -402,6 +452,11 @@ async fn run_job(state: &AppState, config: &Config, job: &Job) -> Outcome {
         EXTRACT_PDF => extract_pdf(state, config, job).await,
         REFRESH_FEED => refresh_feed(state, job).await,
         IMPORT_CONTENT => import_content(state, job).await,
+        FETCH_IMAGES => match images::store_images(state, job).await {
+            Ok(note) => Outcome::Done(Some(note)),
+            // The database or the disk. An image that cannot be fetched is only left out.
+            Err(e) => Outcome::Retry(format!("Margin could not store the images ({e:#}).")),
+        },
         other => Outcome::Fail(format!("Margin does not know the job \"{other}\".")),
     }
 }
@@ -413,7 +468,7 @@ async fn live_doc(state: &AppState, id: &str) -> sqlx::Result<Option<(Option<Str
 
 /// The title of a document, or nothing if it was deleted for good while the job ran. The document stays locked
 /// until the transaction ends, so that a title that the user gives at the same time is not lost.
-async fn lock_title(conn: &mut PgConnection, id: &str) -> sqlx::Result<Option<String>> {
+pub async fn lock_title(conn: &mut PgConnection, id: &str) -> sqlx::Result<Option<String>> {
     sqlx::query_scalar("SELECT title FROM documents WHERE id = $1 FOR NO KEY UPDATE").bind(id).fetch_optional(conn).await
 }
 
@@ -508,6 +563,8 @@ async fn store_article(state: &AppState, job: &Job, url: &str, page_url: &str, p
     .execute(&mut *tx)
     .await?;
     db::index_doc(&mut tx, job.doc(), &title, author.as_deref(), &db::clean(parsed.content_text)).await?;
+    // The worker sees the job by itself: it looks at the queue after each job.
+    enqueue_images(&mut tx, &job.user_id, &[job.doc().to_string()], job.image_priority(), Utc::now()).await?;
     complete(&mut tx, job.id, None, Utc::now()).await?;
     tx.commit().await?;
     Ok(None)
@@ -632,6 +689,7 @@ async fn store_page(state: &AppState, job: &Job, page: content::Page) -> sqlx::R
     .fetch_one(&mut *tx)
     .await?;
     db::index_doc(&mut tx, job.doc(), &title, author.as_deref(), &page.text).await?;
+    enqueue_images(&mut tx, &job.user_id, &[job.doc().to_string()], job.image_priority(), Utc::now()).await?;
     complete(&mut tx, job.id, None, Utc::now()).await?;
     tx.commit().await?;
     Ok(None)

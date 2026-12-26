@@ -2,6 +2,7 @@
   import { onMount, tick, untrack } from 'svelte';
   import { api } from '../lib/api';
   import { byPosition, elementOffsets, notebookMarkdown, paint, rangeOffsets } from '../lib/highlight';
+  import { prepareArticle, StoredImages } from '../lib/images';
   import type { PageAnchor } from '../lib/pdftext';
   import { app, LOCATION_LABEL } from '../lib/state.svelte';
   import type { Doc, Highlight, Location } from '../lib/types';
@@ -38,6 +39,7 @@
   let blocks: HTMLElement[] = [];
   let restored = false;
   let saveTimer: ReturnType<typeof setTimeout>;
+  const storedImages = new StoredImages((hash) => api.image(id, hash));
 
   const s = $derived(app.settings);
   const active = $derived(popover ? highlights.find((h) => h.id === popover!.hid) : undefined);
@@ -56,6 +58,7 @@
       }
     })();
     return () => {
+      storedImages.close();
       clearTimeout(saveTimer);
       if (doc) api.update(id, { reading_progress: progress }).catch(() => {});
     };
@@ -89,7 +92,7 @@
   async function retry() {
     if (!doc || doc.status !== 'failed') return;
     const updated = await app.retry(doc);
-    if (updated) doc = { ...updated, content_html: doc.content_html };
+    if (updated) doc = { ...updated, content_html: doc.content_html, images: doc.images };
   }
 
   // Renders the article and paints the highlights again when either changes.
@@ -97,8 +100,9 @@
     const html = doc?.content_html;
     const list = highlights;
     if (!articleEl || html === undefined) return;
-    articleEl.innerHTML = html;
+    articleEl.replaceChildren(prepareArticle(html, doc?.images ?? []));
     paint(articleEl, list);
+    storedImages.show(articleEl, untrack(() => scrollEl) ?? null);
     blocks = Array.from(articleEl.querySelectorAll<HTMLElement>('p, li, blockquote, h1, h2, h3, h4, h5, h6, pre, figure, td')).filter(
       (el) => !el.querySelector('p, li, blockquote, pre') && (el.textContent ?? '').trim().length > 0,
     );
@@ -375,7 +379,7 @@
     if (!doc) return;
     try {
       const updated = await api.update(id, patch);
-      doc = { ...updated, content_html: doc.content_html };
+      doc = { ...updated, content_html: doc.content_html, images: doc.images };
       app.patchLocal(updated);
     } catch (e) {
       app.error(e);
@@ -638,6 +642,10 @@
             {#if doc.word_count}
               <dt>Length</dt>
               <dd>{doc.word_count.toLocaleString()} words · {readingTime(doc.word_count)}</dd>
+            {/if}
+            {#if doc.images?.length}
+              <dt>Images</dt>
+              <dd>{doc.images.length} stored</dd>
             {/if}
             <dt>Progress</dt>
             <dd>{Math.round(progress * 100)}%</dd>

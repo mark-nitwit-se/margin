@@ -6,9 +6,13 @@
 use crate::api::{self, Access, Route};
 use crate::auth::{self, UserId};
 use crate::testdb::{Send, TestDb, TestServer};
-use crate::{db, feeds, jobs, net};
+use crate::{blobs, db, feeds, jobs, net};
 use serde_json::{json, Value};
 use std::sync::OnceLock;
+
+/// The image in the article of every person. All have the same content, so all have the same blob.
+const IMAGE: &[u8] = b"GIF89a";
+const IMAGE_HASH: &str = "610f5ae4d76e332636a17bd357fd6ce99029316a99d320280d4d77a746bf29e8";
 
 const PASSWORD: &str = "a good password";
 
@@ -69,6 +73,7 @@ async fn person(s: &TestServer, name: &str, role: &str) -> Person {
     s.json(t, "PUT", "/api/settings", json!({ "font": mark })).await;
     let import: Value = serde_json::from_str(&s.send(t, "POST", "/api/import", import_file(&mark)).await.1).unwrap();
     let import = import["import_id"].as_i64().unwrap();
+    assert_eq!(blobs::put(&s.state, IMAGE.to_vec(), "image/gif").await.unwrap(), IMAGE_HASH);
     let (feed, item) = (format!("{name}-feed"), format!("{name}-item"));
     for (sql, a, b) in [
         ("UPDATE documents SET status = 'ready', title = $2, author = $2, note = $2, excerpt = $2, content_html = $2, last_opened_at = now(), reading_progress = 0.5, word_count = 5000 WHERE id = $1", &ready, &mark),
@@ -81,6 +86,7 @@ async fn person(s: &TestServer, name: &str, role: &str) -> Person {
         ("INSERT INTO documents (user_id, id, title, url, category, location, feed_id, saved_at, updated_at)
             VALUES ($1, $1 || '-item', $2, 'https://feed.example.com/1', 'rss', 'feed', $1 || '-feed', now(), now())", &name.to_string(), &mark),
         ("INSERT INTO jobs (user_id, kind, feed_id, run_after, created_at, error) VALUES ($1, 'refresh_feed', $1 || '-feed', now(), now(), $2)", &name.to_string(), &mark),
+        ("INSERT INTO document_images (user_id, doc_id, url, hash) SELECT user_id, id, 'https://' || $2 || '.example.com/1.gif', (SELECT hash FROM blobs) FROM documents WHERE id = $1", &ready, &mark),
     ] {
         sqlx::query(sql).bind(a).bind(b).execute(&s.db.pool).await.unwrap_or_else(|e| panic!("{sql}: {e}"));
     }
@@ -114,6 +120,7 @@ async fn everything(s: &TestServer, user: &UserId) -> String {
         "SELECT to_jsonb(t) FROM doc_tags t JOIN documents d ON d.id = t.doc_id WHERE d.user_id = $1 ORDER BY t.doc_id, t.name",
         "SELECT to_jsonb(t) FROM highlights t JOIN documents d ON d.id = t.doc_id WHERE d.user_id = $1 ORDER BY t.id",
         "SELECT to_jsonb(t) FROM document_search t JOIN documents d ON d.id = t.doc_id WHERE d.user_id = $1 ORDER BY t.doc_id",
+        "SELECT to_jsonb(t) FROM document_images t WHERE user_id = $1 ORDER BY doc_id, url",
         "SELECT to_jsonb(t) FROM feeds t WHERE user_id = $1 ORDER BY id",
         "SELECT to_jsonb(t) FROM imports t WHERE user_id = $1 ORDER BY id",
         "SELECT to_jsonb(t) FROM views t WHERE user_id = $1 ORDER BY id",
@@ -128,6 +135,9 @@ async fn everything(s: &TestServer, user: &UserId) -> String {
         }
     }
     let files: Vec<String> = sqlx::query_scalar("SELECT file_path FROM documents WHERE user_id = $1 AND file_path IS NOT NULL").bind(user).fetch_all(&s.db.pool).await.unwrap();
+    if out.contains(IMAGE_HASH) {
+        out.push_str(&std::fs::read_to_string(blobs::path(&s.state.data_dir, IMAGE_HASH)).expect("the image is still there"));
+    }
     for f in files {
         out.push_str(&std::fs::read_to_string(s.state.data_dir.join(f)).expect("the file is still there"));
     }
@@ -206,6 +216,8 @@ fn case(route: &Route, target: &Person) -> Case {
         ("POST", "/api/documents/{id}/restore") => Id(t.docs(), Send::Nothing),
         ("POST", "/api/documents/{id}/retry") => Id(of(&[&t.failed]), Send::Nothing),
         ("GET", "/api/documents/{id}/file") => Id(of(&[&t.pdf]), Send::Nothing),
+        // Whoever asks has the same image in a document of their own.
+        ("GET", "/api/documents/{id}/images/{hash}") => Id(of(&[&t.ready]), Send::Nothing),
         ("GET", "/api/documents/{id}/highlights") => Id(t.docs(), Send::Nothing),
         ("POST", "/api/documents/{id}/highlights") => Id(t.docs(), Send::Json(json!({ "text": "x", "start_offset": 0, "end_offset": 1 }))),
         ("GET", "/api/highlights") => Whole(plain(), true),
@@ -242,7 +254,7 @@ fn case(route: &Route, target: &Person) -> Case {
 fn path_with(route: &Route, id: &str) -> String {
     // `<id>?permanent=true` keeps its query at the end.
     let (id, query) = id.split_once('?').map_or((id, String::new()), |(id, q)| (id, format!("?{q}")));
-    route.path.replace("{id}", id) + &query
+    route.path.replace("{id}", id).replace("{hash}", IMAGE_HASH) + &query
 }
 
 /// An id in the same form that nothing has.

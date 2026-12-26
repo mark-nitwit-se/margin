@@ -33,7 +33,9 @@ A self-hosted read-later app in the style of Readwise Reader: save links, PDFs a
 | `server/src/feeds.rs` | RSS and Atom polling |
 | `server/src/import.rs` | Import parsers (OPML, Pocket, Instapaper, Raindrop, CSV, text). Pure functions with tests. |
 | `server/src/content.rs` | The content ZIP of a Readwise Reader import: storing, reading and deleting it |
-| `server/src/jobs.rs` | Background job queue and its one worker (page fetch, PDF text extraction, `import_content`) |
+| `server/src/blobs.rs` | Files stored once by the hash of their content, and the sweep that deletes unused ones |
+| `server/src/images.rs` | The `fetch_images` job: copies the images of an article |
+| `server/src/jobs.rs` | Background job queue and its one worker (page fetch, PDF text extraction, `import_content`, `fetch_images`) |
 | `server/src/pdf.rs` | PDF text and title extraction. Runs in a child process (`margin-server extract-pdf`). |
 | `server/src/auth.rs` | Who asks: sessions, tokens, password hashes, limits on attempts, and the gates in front of the routes |
 | `server/src/accounts.rs` | Handlers for setup, sign-in, invitations, reset links, the own account, and the admin section |
@@ -45,6 +47,7 @@ A self-hosted read-later app in the style of Readwise Reader: save links, PDFs a
 | `app/src/lib/state.svelte.ts` | The one app state object (`app`): navigation, lists, actions, undo |
 | `app/src/lib/api.ts` | The only place that calls the server |
 | `app/src/lib/highlight.ts` | Highlight offsets and painting |
+| `app/src/lib/images.ts` | Puts the stored copies of images in an article |
 | `app/src/components/` | Screens and widgets. `Reader.svelte` is the reading view. |
 | `app/src-tauri/` | Tauri 2 shell. Thin: plugins only, no app logic. |
 
@@ -85,9 +88,11 @@ On this machine a hook blocks type checks, tests and builds unless the Bash time
 - **Schema changes** are a new numbered file in `server/migrations/`. Never edit a file that is committed.
 - **Text from outside** goes through `db::clean` before it is stored: PostgreSQL cannot store the NUL character.
 - **Search.** `db::index_doc` keeps `document_search` current. Call it (or `reindex_doc`) in the same transaction when a title, author or text changes.
-- **Slow work goes through the job queue.** A request handler inserts a placeholder document with status `processing`, calls `jobs::enqueue` for the user in the same transaction, wakes the worker after the commit (`state.jobs.notify_one()`), and returns. One worker runs one job at a time. Do not fetch pages or parse files in a handler. Jobs have a priority: a hand save is 0, imported feeds are 5, imported links are 10, and a lower number runs first. Users take turns inside the same priority.
+- **Slow work goes through the job queue.** A request handler inserts a placeholder document with status `processing`, calls `jobs::enqueue` for the user in the same transaction, wakes the worker after the commit (`state.jobs.notify_one()`), and returns. One worker runs one job at a time. Do not fetch pages or parse files in a handler. Jobs have a priority: a hand save is 0, its images are 2, imported feeds are 5, imported links are 10, their images are 12, and a lower number runs first. Users take turns inside the same priority.
 - **Documents** have one `location` (`inbox`, `later`, `shortlist`, `archive`, `feed`) and a `category` (`article`, `pdf`, `rss`). Delete is soft (`deleted_at`) until the Trash is emptied.
 - **A saved document is never parsed again.** Highlights depend on this: an article highlight is a pair of character offsets into the text content of the stored HTML.
+- **Images of an article** are copied by a `fetch_images` job. The stored HTML does not change: `document_images` has the copy for each address, and the reader swaps the copies in (`images.ts`). A failed image never makes a document `failed`. Items in the Feed get their images when they move to the library.
+- **Blobs.** `blobs::put` stores a file once for all users. Access always comes from a row of the user that points to it. Only the sweep deletes a blob. A new table that points to blobs must go in the query of `blobs::sweep`.
 - **Stored HTML is always sanitised** with `parser::sanitize` before it goes in the database. The UI inserts it as raw HTML.
 - **Filtered views** are saved queries (`tag:favorite AND words__lt:1500`). New fields and operators go in `filter.rs` with a test, and in the reference table in `ViewsScreen.svelte`.
 - **In the Tauri app**, requests go through `tauri-plugin-http` and external links through `tauri-plugin-opener`. `api.ts` and `util.ts` pick the right path; components must not call `fetch` or `window.open` themselves.

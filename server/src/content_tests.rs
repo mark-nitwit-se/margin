@@ -36,7 +36,7 @@ fn zip(entries: &[(String, &[u8])]) -> Vec<u8> {
 }
 
 const PDF: &[u8] = b"%PDF-1.4\n\x00\xff not a complete file";
-const PAGE: &[u8] = b"<h2 onclick=\"x()\">Heading</h2>\n<script>alert(1)</script><p>Pelicans read slowly.</p><img src=\"https://img.example.com/1.jpg\">";
+const PAGE: &[u8] = b"<h2 onclick=\"x()\">Heading</h2>\n<script>alert(1)</script><p>Pelicans read slowly.</p><img src=\"http://127.0.0.1:1/1.jpg\">";
 
 fn form(csv: Vec<u8>, content: Option<Vec<u8>>, dry_run: bool) -> Send {
     let mut fields = vec![("location", None, b"inbox".to_vec()), ("dry_run", None, dry_run.to_string().into_bytes()), ("file", Some("export.csv"), csv)];
@@ -158,9 +158,12 @@ async fn an_export_with_its_content() {
     let html = one["content_html"].as_str().unwrap();
     assert!(html.contains("<h2>Heading</h2>") && html.contains("Pelicans") && !html.contains("script") && !html.contains("alert") && !html.contains("onclick"), "{html}");
     assert_eq!((&one["title"], &one["status"], &one["location"], &one["category"]), (&json!("Title 1"), &json!("ready"), &json!("archive"), &json!("article")));
-    assert_eq!((&one["reading_progress"], &one["word_count"], &one["image_url"]), (&json!(0.25), &json!(4), &json!("https://img.example.com/1.jpg")));
+    assert_eq!((&one["reading_progress"], &one["word_count"], &one["image_url"]), (&json!(0.25), &json!(4), &json!("http://127.0.0.1:1/1.jpg")));
     assert_eq!((&one["excerpt"], &one["tags"], &one["saved_at"]), (&json!("Heading Pelicans read slowly."), &json!(["one", "two"]), &json!("2025-01-20T18:08:46.321Z")));
-    assert_eq!(t.jobs_of(1).await, [("import_content".into(), "done".into())]);
+    // Its image is queued after the pages.
+    let jobs = t.jobs_of(1).await;
+    assert_eq!((jobs.len(), &jobs[0], jobs[1].0.as_str()), (2, &("import_content".into(), "done".into()), "fetch_images"));
+    assert_eq!(t.s.db.count("SELECT count(*) FROM jobs WHERE kind = 'fetch_images' AND priority = 12").await, 1);
     let found = t.s.json(Some(&t.token), "GET", "/api/documents?q=pelicans", json!(null)).await.1;
     assert_eq!(found.as_array().unwrap().len(), 1);
 

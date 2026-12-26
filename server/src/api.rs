@@ -7,7 +7,7 @@
 use crate::auth::{self, User, UserId};
 use crate::error::{ApiResult, AppError};
 use crate::filter::{push, Arg};
-use crate::{accounts, content, db, feeds, filter, import, jobs, parser, AppState};
+use crate::{accounts, blobs, content, db, feeds, filter, import, jobs, parser, AppState};
 use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, State};
 use axum::handler::Handler;
@@ -126,6 +126,7 @@ pub fn routes(state: &AppState) -> (Router<AppState>, Vec<Route>) {
         .add(User, POST, "/api/documents/{id}/restore", restore_document)
         .add(User, POST, "/api/documents/{id}/retry", retry_document)
         .add(User, GET, "/api/documents/{id}/file", document_file)
+        .add(User, GET, "/api/documents/{id}/images/{hash}", document_image)
         .add(User, GET, "/api/documents/{id}/highlights", list_doc_highlights)
         .add(User, POST, "/api/documents/{id}/highlights", create_highlight)
         .add(User, GET, "/api/highlights", list_highlights)
@@ -188,6 +189,16 @@ pub struct Doc {
     error: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     content_html: Option<String>,
+    /// The images of the article that are stored here. Only together with the content.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    images: Option<Vec<DocImage>>,
+}
+
+/// The copy of an image. `url` is the address in the `src` of the stored HTML.
+#[derive(Serialize, sqlx::FromRow)]
+struct DocImage {
+    url: String,
+    hash: String,
 }
 
 const SELECT_DOC: &str = "SELECT d.id, d.url, d.title, d.author, d.site_name, d.excerpt, d.image_url, d.word_count,
@@ -232,6 +243,7 @@ fn row_to_doc(r: &PgRow) -> sqlx::Result<Doc> {
         status: r.try_get("status")?,
         error: r.try_get("error")?,
         content_html: None,
+        images: None,
     })
 }
 
@@ -241,7 +253,9 @@ async fn load_doc(conn: &mut PgConnection, user: &UserId, id: &str, with_content
     let mut doc = row_to_doc(&row)?;
     if with_content {
         let content = sqlx::query_scalar("SELECT content_html FROM documents WHERE id = $1 AND user_id = $2").bind(id).bind(user);
-        doc.content_html = Some(content.fetch_one(conn).await?);
+        doc.content_html = Some(content.fetch_one(&mut *conn).await?);
+        let images = sqlx::query_as("SELECT url, hash FROM document_images WHERE doc_id = $1 AND user_id = $2 ORDER BY url").bind(id).bind(user);
+        doc.images = Some(images.fetch_all(conn).await?);
     }
     Ok(doc)
 }
@@ -517,6 +531,29 @@ async fn document_file(State(state): State<AppState>, user: User, Path(id): Path
         .unwrap())
 }
 
+/// The stored copy of an image of an article. The hash alone gives nothing: the document of this user must have the image.
+async fn document_image(State(state): State<AppState>, user: User, Path((id, hash)): Path<(String, String)>) -> ApiResult<Response> {
+    let (hash, media_type): (String, String) = sqlx::query_as(
+        "SELECT b.hash, b.media_type FROM document_images i JOIN documents d ON d.id = i.doc_id AND d.user_id = i.user_id JOIN blobs b ON b.hash = i.hash
+         WHERE i.doc_id = $1 AND i.hash = $2 AND i.user_id = $3 LIMIT 1",
+    )
+    .bind(&id)
+    .bind(&hash)
+    .bind(&user.id)
+    .fetch_one(&state.db)
+    .await?;
+    let bytes = tokio::fs::read(blobs::path(&state.data_dir, &hash)).await.map_err(|_| AppError::not_found())?;
+    Ok(Response::builder()
+        .header(header::CONTENT_TYPE, media_type)
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        // An SVG can have scripts. They must not run when someone opens the image by itself.
+        .header(header::CONTENT_SECURITY_POLICY, "default-src 'none'; style-src 'unsafe-inline'; sandbox")
+        // The content of a hash never changes.
+        .header(header::CACHE_CONTROL, "private, max-age=31536000, immutable")
+        .body(Body::from(bytes))
+        .unwrap())
+}
+
 async fn get_document(State(state): State<AppState>, user: User, Path(id): Path<String>) -> ApiResult<Json<Doc>> {
     let mut conn = state.db.acquire().await?;
     sqlx::query("UPDATE documents SET last_opened_at = $1, seen = TRUE WHERE id = $2 AND user_id = $3")
@@ -557,6 +594,7 @@ async fn update_document(
     let now = db::now();
     let mut tx = state.db.begin().await?;
     lock_doc(&mut tx, &user.id, &id).await?;
+    let before: String = sqlx::query_scalar("SELECT location FROM documents WHERE id = $1 AND user_id = $2").bind(&id).bind(&user.id).fetch_one(&mut *tx).await?;
     sqlx::query(
         "UPDATE documents SET
             location = coalesce($2, location),
@@ -589,8 +627,16 @@ async fn update_document(
     if let Some(tags) = &body.tags {
         set_tags(&mut tx, &id, tags).await?;
     }
+    // The images of a feed item are copied when it moves to the library.
+    let kept = before == "feed" && body.location.as_deref().is_some_and(|l| l != "feed");
+    if kept {
+        jobs::enqueue_images(&mut tx, &user.id, std::slice::from_ref(&id), jobs::PRIORITY_IMAGES, now).await?;
+    }
     let doc = load_doc(&mut tx, &user.id, &id, false).await?;
     tx.commit().await?;
+    if kept {
+        state.jobs.notify_one();
+    }
     Ok(Json(doc))
 }
 
@@ -607,15 +653,22 @@ async fn bulk_move(State(state): State<AppState>, user: User, Json(body): Json<B
     }
     let mut tx = state.db.begin().await?;
     db::lock(&mut tx, db::Lock::ManyDocuments, &user.id).await?;
-    let done = sqlx::query("UPDATE documents SET location = $1, updated_at = $2 WHERE location = $3 AND user_id = $4 AND deleted_at IS NULL")
-        .bind(body.to)
-        .bind(db::now())
-        .bind(body.from)
-        .bind(&user.id)
-        .execute(&mut *tx)
-        .await?;
+    let now = db::now();
+    let moved: Vec<String> =
+        sqlx::query_scalar("UPDATE documents SET location = $1, updated_at = $2 WHERE location = $3 AND user_id = $4 AND deleted_at IS NULL RETURNING id")
+            .bind(&body.to)
+            .bind(now)
+            .bind(&body.from)
+            .bind(&user.id)
+            .fetch_all(&mut *tx)
+            .await?;
+    // The same as for one feed item. These can be many, so they do not go before an import.
+    if body.from == "feed" && body.to != "feed" {
+        jobs::enqueue_images(&mut tx, &user.id, &moved, jobs::PRIORITY_IMAGES_LOW, now).await?;
+    }
     tx.commit().await?;
-    Ok(Json(json!({ "moved": done.rows_affected() })))
+    state.jobs.notify_one();
+    Ok(Json(json!({ "moved": moved.len() })))
 }
 
 #[derive(Deserialize)]
@@ -660,6 +713,7 @@ async fn restore_document(State(state): State<AppState>, user: User, Path(id): P
     if status == "processing" && !jobs::has_active_job(&mut tx, &id).await? {
         enqueue_for(&mut tx, &user.id, &id, &category).await?;
     }
+    jobs::enqueue_images_again(&mut tx, &user.id, &id, Utc::now()).await?;
     let doc = load_doc(&mut tx, &user.id, &id, false).await?;
     tx.commit().await?;
     state.jobs.notify_one();

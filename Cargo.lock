@@ -2613,6 +2613,7 @@ dependencies = [
  "csv",
  "dom_smoothie",
  "feed-rs",
+ "futures-util",
  "getrandom 0.4.4",
  "pdf-extract",
  "reqwest 0.12.28",

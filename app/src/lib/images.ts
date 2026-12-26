@@ -1,0 +1,129 @@
+import type { StoredImage } from './types';
+
+/**
+ * Makes the elements of an article from its stored HTML, and marks the images that the server has a copy of.
+ *
+ * - Such an <img> loses `src`, `srcset` and `sizes`, so that nothing comes from the original site. It gets the hash of
+ *   the copy in `data-stored` and the original address in `data-original`. In a <picture>, the <source> elements go too.
+ * - Every other image stays as it is.
+ *
+ * The text does not change, so the offsets of highlights stay valid. The elements belong to a document that is not
+ * shown: no image loads before they are in the page. `DOMParser` is not used, because without a doctype it reads
+ * tables inside paragraphs in a different way than `innerHTML` in the page does.
+ */
+export function prepareArticle(html: string, images: StoredImage[]): DocumentFragment {
+  const inert = document.implementation.createHTMLDocument('');
+  const root = inert.createElement('div');
+  root.innerHTML = html;
+  const hashes = new Map(images.map((i) => [i.url, i.hash]));
+  for (const img of root.querySelectorAll('img')) {
+    const original = img.getAttribute('src');
+    const hash = original !== null && hashes.get(original);
+    if (!hash) continue;
+    for (const name of ['src', 'srcset', 'sizes']) img.removeAttribute(name);
+    img.dataset.stored = hash;
+    img.dataset.original = original;
+    img.closest('picture')?.querySelectorAll('source').forEach((source) => source.remove());
+  }
+  const out = inert.createDocumentFragment();
+  while (root.firstChild) out.append(root.firstChild);
+  return out;
+}
+
+/** How many images are fetched at the same time. */
+const PARALLEL = 4;
+/** How far outside the visible area an image starts to load. */
+const MARGIN = '1000px 0px';
+
+/**
+ * Shows the stored images of one open document. A request for an image needs the session, so a plain address does not
+ * work: each image is fetched when it comes near the visible area, and shown from an address in memory.
+ */
+export class StoredImages {
+  /** The addresses in memory, by hash. They stay until `close`, because the article is made again for each highlight. */
+  private ready = new Map<string, string>();
+  private pending = new Map<string, Promise<string>>();
+  private waiting: (() => void)[] = [];
+  private running = 0;
+  private observer: IntersectionObserver | undefined;
+  private closed = false;
+
+  constructor(private load: (hash: string) => Promise<Blob>) {}
+
+  /** Call this each time the article is put in the page. `scroller` is the element that scrolls. */
+  show(root: HTMLElement, scroller: HTMLElement | null) {
+    this.observer?.disconnect();
+    if (this.closed) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const e of entries) {
+          if (!e.isIntersecting) continue;
+          observer.unobserve(e.target);
+          this.fill(e.target as HTMLImageElement);
+        }
+      },
+      { root: scroller, rootMargin: MARGIN },
+    );
+    this.observer = observer;
+    for (const img of root.querySelectorAll<HTMLImageElement>('img[data-stored]')) {
+      const address = this.ready.get(img.dataset.stored!);
+      if (address) img.src = address;
+      else observer.observe(img);
+    }
+  }
+
+  /** Call this when the document closes. */
+  close() {
+    this.closed = true;
+    this.observer?.disconnect();
+    for (const address of this.ready.values()) URL.revokeObjectURL(address);
+    this.ready.clear();
+    this.waiting.splice(0).forEach((go) => go());
+  }
+
+  private async fill(img: HTMLImageElement) {
+    const hash = img.dataset.stored!;
+    let address: string;
+    try {
+      let fetched = this.pending.get(hash);
+      if (!fetched) this.pending.set(hash, (fetched = this.fetch(hash)));
+      address = await fetched;
+    } catch {
+      // The original site may still have it.
+      address = img.dataset.original ?? '';
+    }
+    if (!this.closed) img.src = address;
+  }
+
+  private async fetch(hash: string): Promise<string> {
+    if (this.running >= PARALLEL) await new Promise<void>((go) => this.waiting.push(go));
+    this.running++;
+    try {
+      if (this.closed) throw new Error('closed');
+      const address = await addressOf(await this.load(hash));
+      if (this.closed) {
+        URL.revokeObjectURL(address);
+        throw new Error('closed');
+      }
+      this.ready.set(hash, address);
+      return address;
+    } finally {
+      this.running--;
+      this.waiting.shift()?.();
+    }
+  }
+}
+
+/**
+ * An address for an image in memory. An SVG gets a `data:` address: a `blob:` address belongs to this app, so a script in
+ * the SVG could read the session when someone opens the image in a tab of its own.
+ */
+function addressOf(blob: Blob): Promise<string> | string {
+  if (!blob.type.startsWith('image/svg')) return URL.createObjectURL(blob);
+  return new Promise((done, failed) => {
+    const reader = new FileReader();
+    reader.onload = () => done(reader.result as string);
+    reader.onerror = () => failed(reader.error);
+    reader.readAsDataURL(blob);
+  });
+}

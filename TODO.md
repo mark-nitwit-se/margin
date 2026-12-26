@@ -24,6 +24,7 @@ BookOrbit is the model for how the project is packaged and run, as well as for t
 ### Next
 
 - [ ] **Browser extension (save).** Chrome first. Click the icon or press a shortcut to send the page, as the browser shows it, to the server. This is how paywalled and script-built pages get saved. Needs a new server endpoint that accepts HTML, and a sign-in in the extension.
+- [ ] **PDFs stored once by hash.** The same PDF of many users should take the space once. The store (`blobs`) is ready for it.
 - [ ] **Bulk actions on a list.** Apply a move, a tag or a delete to each document in the current list or view (`Shift+B` in Reader). The pattern is filter first, then act.
 
 ### Getting content in
@@ -89,6 +90,7 @@ No agent can see the app window, so a person must check these.
 
 - [ ] The app connects to a server, signs in and loads the library (requests go through the Tauri HTTP plugin). An invitation link works in the server address field.
 - [ ] PDF text selection and highlights in the macOS WebKit engine. All tests so far were in Chromium.
+- [ ] The stored images of an article show in the app, also when the original site is gone (they are fetched through the HTTP plugin).
 - [ ] PDF upload and import file choice through the app (multipart upload through the HTTP plugin).
 - [ ] A large import upload: the CSV and the ZIP file (hundreds of MB) of Readwise Reader. The HTTP plugin may hold all of it in memory.
 - [ ] A file dropped on the app window reaches the page (PDF and import files).
@@ -98,6 +100,12 @@ No agent can see the app window, so a person must check these.
 
 ### Server
 
+- [ ] Documents saved before images were copied have no copies. Needs a job for the whole library.
+- [ ] Cover images in lists (`image_url`) still load from the original site. Copies need thumbnails.
+- [ ] Only the `src` of an image is copied, not the variants in `srcset` and `<source>`.
+- [ ] Images of feed items are not copied while the items are in the Feed.
+- [ ] Images with a `data:` address are removed when a page is saved: the sanitizer does not let them through.
+- [ ] The storage of a user in the admin list does not count copied images.
 - [ ] No memory limit on the PDF extraction child process. Only the time limit applies.
 - [ ] Feed polling and the Subscribe button do not use the job queue.
 - [ ] Duplicate detection is an exact URL match. Tracking parameters (`utm_*`) and a trailing slash make a second copy.

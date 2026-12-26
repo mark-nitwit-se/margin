@@ -29,6 +29,14 @@ export interface Doc {
   /** Why the processing failed, in words for the user. */
   error: string | null;
   content_html?: string;
+  /** The images of the article that the server has a copy of. Comes together with `content_html`. */
+  images?: StoredImage[];
+}
+
+export interface StoredImage {
+  /** The address in the `src` of the stored HTML. */
+  url: string;
+  hash: string;
 }
 
 export interface Highlight {

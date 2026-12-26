@@ -1,12 +1,14 @@
 mod accounts;
 mod api;
 mod auth;
+mod blobs;
 mod content;
 mod convert;
 mod db;
 mod error;
 mod feeds;
 mod filter;
+mod images;
 mod import;
 mod jobs;
 mod net;
@@ -14,6 +16,8 @@ mod parser;
 mod pdf;
 #[cfg(test)]
 mod content_tests;
+#[cfg(test)]
+mod images_tests;
 #[cfg(test)]
 mod isolation_tests;
 #[cfg(test)]
@@ -219,6 +223,7 @@ async fn serve() -> anyhow::Result<()> {
 
     // Before the worker and the first request: a file that no import knows is a leftover now, not an upload in progress.
     content::clean_up(&state).await;
+    blobs::clean_up(&state).await;
 
     // One worker runs the background jobs, one at a time.
     let (stop, stopped) = tokio::sync::watch::channel(false);
@@ -234,6 +239,7 @@ async fn serve() -> anyhow::Result<()> {
             }
             // Also when the last documents of an import were deleted before their jobs ran.
             content::remove_finished(&bg).await;
+            blobs::sweep_and_log(&bg).await;
             if let Ok(mut conn) = bg.db.acquire().await {
                 if let Err(e) = auth::prune(&mut conn).await {
                     tracing::warn!("could not remove old sessions: {e}");
