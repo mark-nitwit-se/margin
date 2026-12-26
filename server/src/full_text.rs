@@ -12,7 +12,7 @@ use crate::jobs::{self, Job, Outcome};
 use crate::parser::Parsed;
 use crate::{db, images, AppState};
 use chrono::{DateTime, Utc};
-use sqlx::PgConnection;
+use sqlx::{AssertSqlSafe, PgConnection};
 
 /// The page replaces the text of the feed only if it has this many times the words, and this many words more. A feed
 /// with the full text keeps it, and so does a summary when the page is only a notice about cookies or a subscription.
@@ -130,14 +130,14 @@ pub async fn run(state: &AppState, job: &Job) -> Outcome {
 /// Decides between the page and the text of the feed, and ends the job in the same transaction. Returns the note of the job.
 async fn store(state: &AppState, job: &Job, page: Option<Page>) -> sqlx::Result<String> {
     let mut tx = state.db.begin().await?;
-    let row: Option<(String, Option<String>, i64, bool)> = sqlx::query_as(
-        "SELECT title, author, word_count, deleted_at IS NOT NULL FROM documents WHERE id = $1 AND user_id = $2 AND full_text = 'pending' FOR NO KEY UPDATE",
+    let row: Option<(String, i64, bool)> = sqlx::query_as(
+        "SELECT title, word_count, deleted_at IS NOT NULL FROM documents WHERE id = $1 AND user_id = $2 AND full_text = 'pending' FOR NO KEY UPDATE",
     )
     .bind(job.doc())
     .bind(&job.user_id)
     .fetch_optional(&mut *tx)
     .await?;
-    let Some((title, author, feed_words, deleted)) = row else { return Ok(DELETED.into()) };
+    let Some((title, feed_words, deleted)) = row else { return Ok(DELETED.into()) };
     // A statement of its own, after the lock: it has to see a highlight that was made while this waited for the lock.
     let highlighted: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM highlights WHERE doc_id = $1)").bind(job.doc()).fetch_one(&mut *tx).await?;
     let now = Utc::now();
@@ -154,7 +154,7 @@ async fn store(state: &AppState, job: &Job, page: Option<Page>) -> sqlx::Result<
         let words = page.as_ref().map_or(0, |p| p.parsed.word_count);
         let note = format!("{words} words on the page, {feed_words} in the feed");
         match page.filter(|p| is_better(words, feed_words) && is_text(&p.parsed)) {
-            Some(page) => replace(&mut tx, job, &title, author, page, now).await?,
+            Some(page) => replace(&mut tx, job, &title, page, now).await?,
             None => {
                 set_state(&mut tx, job, Some("kept")).await?;
                 jobs::enqueue_images(&mut tx, &job.user_id, &ids, job.image_priority(), now).await?;
@@ -173,25 +173,27 @@ async fn set_state(conn: &mut PgConnection, job: &Job, to: Option<&str>) -> sqlx
 }
 
 /// Puts the page in the place of the text of the feed. The title of the feed stays.
-async fn replace(conn: &mut PgConnection, job: &Job, title: &str, author: Option<String>, page: Page, now: DateTime<Utc>) -> sqlx::Result<()> {
+async fn replace(conn: &mut PgConnection, job: &Job, title: &str, page: Page, now: DateTime<Utc>) -> sqlx::Result<()> {
     let Page { parsed, images } = page;
-    let author = author.or(parsed.author.map(db::clean));
     // The progress is a fraction of the length of the text, and the length is a different one now.
-    sqlx::query(
-        "UPDATE documents SET content_html = $1, word_count = $2, excerpt = $3, image_url = coalesce(image_url, $4), author = $5, full_text = 'done',
-            reading_progress = 0, updated_at = $6
-         WHERE id = $7 AND user_id = $8",
-    )
-    .bind(db::clean(parsed.content_html))
-    .bind(parsed.word_count)
-    .bind(parsed.excerpt.map(db::clean))
-    .bind(parsed.image_url.map(db::clean))
-    .bind(&author)
-    .bind(db::now())
-    .bind(job.doc())
-    .bind(&job.user_id)
-    .execute(&mut *conn)
-    .await?;
+    let sql = format!(
+        "UPDATE documents SET content_html = $1, word_count = $2, {}, {}, {}, full_text = 'done', reading_progress = 0, updated_at = $6
+         WHERE id = $7 AND user_id = $8 RETURNING author",
+        db::unless_edited("excerpt", "$3"),
+        db::unless_edited("image_url", "coalesce(image_url, $4)"),
+        db::unless_edited("author", "coalesce(author, $5)"),
+    );
+    let author: Option<String> = sqlx::query_scalar(AssertSqlSafe(sql))
+        .bind(db::clean(parsed.content_html))
+        .bind(parsed.word_count)
+        .bind(parsed.excerpt.map(db::clean))
+        .bind(parsed.image_url.map(db::clean))
+        .bind(parsed.author.map(db::clean))
+        .bind(db::now())
+        .bind(job.doc())
+        .bind(&job.user_id)
+        .fetch_one(&mut *conn)
+        .await?;
     db::index_doc(&mut *conn, job.doc(), title, author.as_deref(), &db::clean(parsed.content_text)).await?;
     // The summary can have copies of its images already. Those that are not in the page are of no use any more.
     let images: Vec<String> = images.into_iter().map(db::clean).collect();

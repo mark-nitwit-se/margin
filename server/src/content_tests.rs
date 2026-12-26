@@ -252,6 +252,33 @@ async fn a_zip_that_is_gone_and_documents_that_are_deleted() {
     assert!(t.files("files").is_empty() && t.files("blobs").is_empty());
 }
 
+/// The user can edit a document while its page or PDF in the ZIP waits.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_content_leaves_what_the_user_edited() {
+    let t = setup().await;
+    let urls: Vec<String> = (0..4).map(|n| format!("{}/{n}", t.site)).collect();
+    let rows = csv(&[(1, &urls[1], "0", "new", "False"), (2, &urls[2], "0", "new", "False"), (3, &urls[3], "0", "new", "False")]);
+    let content = zip(&[(format!("Library/T ({}).html", id(1)), PAGE), (format!("Library/T ({}).html", id(2)), PAGE)]);
+    assert_eq!(t.import(form(rows, Some(content), false)).await.1["with_content"], 2);
+    let edit = json!({ "title": "Mine", "author": "Quokka", "excerpt": "My summary", "image_url": "https://x.example.com/mine.png" });
+    for n in [1, 3] {
+        let doc = t.doc(n).await["id"].as_str().unwrap().to_string();
+        assert_eq!(t.s.json(Some(&t.token), "PATCH", &format!("/api/documents/{doc}"), edit.clone()).await.0, 200);
+    }
+    t.work_until_none(PROCESSING).await;
+    // The first from the ZIP, the other from the web.
+    for n in [1, 3] {
+        let doc = t.doc(n).await;
+        for f in ["title", "author", "excerpt", "image_url"] {
+            assert_eq!(doc[f], edit[f], "{f} of {n}");
+        }
+    }
+    let other = t.doc(2).await;
+    assert_eq!((&other["title"], &other["image_url"]), (&json!("Title 2"), &json!("http://127.0.0.1:1/1.jpg")));
+    assert!(other["excerpt"].as_str().unwrap().contains("Pelicans"));
+    assert_eq!(t.s.json(Some(&t.token), "GET", "/api/documents?q=quokka+pelicans", json!(null)).await.1.as_array().unwrap().len(), 1);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_clean_up_at_the_start() {
     let t = setup().await;

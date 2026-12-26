@@ -19,9 +19,11 @@
   let input: HTMLInputElement;
   let timer: ReturnType<typeof setTimeout>;
 
+  const current = app.current;
   const commands: Command[] = [
     { label: 'Add a link', keys: 'A', run: () => (app.addOpen = true) },
     { label: 'Upload a PDF', keys: 'U', run: onupload },
+    ...(app.canEditMetadata(current) ? [{ label: 'Edit metadata', keys: '⇧M', run: () => app.editMetadata(current) }] : []),
     { label: 'Go to Home', run: () => app.navigate({ kind: 'home' }) },
     { label: 'Edit Home', run: () => app.editHome() },
     ...app.locations.map((l) => ({ label: `Go to ${LOCATION_LABEL[l]}`, run: () => app.navigate({ kind: 'library', location: l }) })),

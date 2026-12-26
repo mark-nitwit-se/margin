@@ -120,7 +120,7 @@
   }
 
   function onKey(e: KeyboardEvent) {
-    if (app.openDocId || app.addOpen || app.paletteOpen || app.helpOpen) return;
+    if (app.openDocId || app.dialogOpen) return;
     if (isTyping(e)) {
       if (e.key === 'Escape' || e.key === 'ArrowDown' || e.key === 'Enter') (e.target as HTMLElement).blur();
       return;
@@ -165,6 +165,10 @@
         break;
       case 'm':
         if (doc) app.toggleSeen(doc);
+        break;
+      case 'shift+m':
+        e.preventDefault();
+        app.editMetadata(doc);
         break;
       case 'r':
         if (doc?.status === 'failed') app.retry(doc);

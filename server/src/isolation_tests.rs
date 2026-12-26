@@ -231,7 +231,13 @@ fn case(route: &Route, target: &Person) -> Case {
             false,
         ),
         ("GET", "/api/documents/{id}") => Id(t.docs(), Send::Nothing),
-        ("PATCH", "/api/documents/{id}") => Id(t.docs(), Send::Json(json!({ "location": "archive", "title": "Mine", "author": "Me", "note": "n", "tags": ["mine"], "bump": true, "seen": true }))),
+        ("PATCH", "/api/documents/{id}") => Id(
+            t.docs(),
+            Send::Json(json!({
+                "location": "archive", "title": "Mine", "author": "Me", "site_name": "Mine", "excerpt": "Mine", "image_url": "https://x.example.com/a.png",
+                "published_at": "2026-01-05", "as_found": ["excerpt"], "note": "n", "tags": ["mine"], "bump": true, "seen": true
+            })),
+        ),
         ("DELETE", "/api/documents/{id}") => {
             Id(t.docs().into_iter().flat_map(|d| [d.clone(), format!("{d}?permanent=true")]).collect(), Send::Nothing)
         }

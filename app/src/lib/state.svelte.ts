@@ -1,6 +1,6 @@
 import { api, ApiError, configure, defaultServer, isSessionError, servedByServer, whenSessionEnds, type ListParams } from './api';
 import { hideSection, homeSections, moveSection, putViewLast, readLayout, type HomeSection } from './home';
-import type { AccountLink, Counts, Digest, Doc, Feed, FeedFolder, HomeLayout, ImportRecord, LibraryMode, Location, SavedView, Settings, SignedIn, Tag, User, View } from './types';
+import type { AccountLink, Counts, Digest, Doc, Feed, FeedFolder, HomeLayout, ImportRecord, LibraryMode, Location, Metadata, SavedView, Settings, SignedIn, Tag, User, View } from './types';
 import { parseAccountLink, today } from './util';
 
 const CONN_KEY = 'margin.connection';
@@ -71,6 +71,13 @@ interface Toast {
   text: string;
   kind: 'info' | 'error';
   undo?: () => void;
+}
+
+/** The document that the reader shows, for changes that start outside the reader. */
+export interface OpenReader {
+  readonly doc: Doc | null;
+  /** Shows the new values of the document. */
+  update(doc: Doc): void;
 }
 
 /** What the window shows: the steps before a user is signed in, and then the app. */
@@ -150,6 +157,11 @@ class AppState {
   addOpen = $state(false);
   paletteOpen = $state(false);
   helpOpen = $state(false);
+  /** The document in the "Edit metadata" dialog. */
+  editing = $state.raw<Doc | null>(null);
+  reader = $state.raw<OpenReader | null>(null);
+  /** Ends when the last save of metadata has its answer. */
+  private metadataSave: Promise<void> = Promise.resolve();
   toasts = $state<Toast[]>([]);
 
   private undoStack: { label: string; run: () => Promise<void> }[] = [];
@@ -192,6 +204,16 @@ class AppState {
 
   get focused(): Doc | undefined {
     return this.docs[this.focusIndex];
+  }
+
+  /** The document that a command is about: the open one, or the focused one of the list. */
+  get current(): Doc | null | undefined {
+    return this.openDocId ? this.reader?.doc : this.focused;
+  }
+
+  /** A dialog is open, so the keys of the screen behind it do nothing. */
+  get dialogOpen(): boolean {
+    return this.addOpen || this.paletteOpen || this.helpOpen || !!this.editing;
   }
 
   // ------------------------------------------------------------ connection
@@ -372,6 +394,7 @@ class AppState {
     this.digest = null;
     this.digestSeq++;
     this.addOpen = this.paletteOpen = this.helpOpen = false;
+    this.editing = this.reader = null;
     this.toasts = [];
   }
 
@@ -630,6 +653,47 @@ class AppState {
     } catch (e) {
       this.error(e);
     }
+  }
+
+  /** The metadata of a document in the Trash stays as it is. So does that of one that is processing: an undo could put its placeholders back. */
+  canEditMetadata(doc: Doc | null | undefined): doc is Doc {
+    return !!doc && !doc.deleted_at && doc.status !== 'processing';
+  }
+
+  /** The last values of a document that are known here. */
+  private latest(doc: Doc): Doc {
+    return (this.reader?.doc?.id === doc.id ? this.reader.doc : this.docs.find((d) => d.id === doc.id)) ?? doc;
+  }
+
+  /** Opens the dialog, after a save that still runs: an edit in the Info panel can have ended just now. */
+  async editMetadata(doc: Doc | null | undefined) {
+    if (!doc) return;
+    const open = this.openDocId;
+    await this.metadataSave;
+    const now = this.latest(doc);
+    if (this.openDocId === open && this.canEditMetadata(now)) this.editing = now;
+  }
+
+  /** Saves the metadata that the user changed, one save after the other. The caller shows an error. */
+  saveMetadata(doc: Doc, changes: Partial<Metadata>): Promise<void> {
+    const save = this.metadataSave.then(() => this.storeMetadata(doc, changes));
+    this.metadataSave = save.catch(() => {});
+    return save;
+  }
+
+  private async storeMetadata(doc: Doc, changes: Partial<Metadata>) {
+    // A job can have changed the document since the edit began, and the undo must not take that away.
+    const before = $state.snapshot(this.latest(doc));
+    const send = async (patch: Partial<Metadata> & { as_found?: string[] }) => {
+      const updated = await api.update(doc.id, patch);
+      this.patchLocal(updated);
+      if (this.reader?.doc?.id === doc.id) this.reader.update(updated);
+      this.revision++;
+    };
+    await send(changes);
+    const fields = Object.keys(changes) as (keyof Metadata)[];
+    const old = Object.fromEntries(fields.map((f) => [f, before[f] ?? '']));
+    this.pushUndo('Metadata saved', () => send({ ...old, as_found: fields.filter((f) => !before.edited_fields.includes(f)) }));
   }
 
   async toggleFavorite(doc: Doc) {

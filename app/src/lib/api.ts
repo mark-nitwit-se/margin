@@ -139,8 +139,11 @@ export const api = {
     form.append('file', file);
     return req<Doc>('POST', '/api/documents/upload', form);
   },
-  /** `feed_text`: the reader shows the text of a feed item, not its full article. The server then ignores a progress that is about the wrong text. */
-  update: (id: string, patch: Partial<Doc> & { bump?: boolean; feed_text?: boolean }) => req<Doc>('PATCH', `/api/documents/${id}`, patch),
+  /**
+   * `as_found`: the metadata in this patch that is not an edit but what Margin found, for an undo.
+   * `feed_text`: the reader shows the text of a feed item, not its full article. The server then ignores a progress that is about the wrong text.
+   */
+  update: (id: string, patch: Partial<Doc> & { bump?: boolean; feed_text?: boolean; as_found?: string[] }) => req<Doc>('PATCH', `/api/documents/${id}`, patch),
   remove: (id: string, permanent = false) => req<unknown>('DELETE', `/api/documents/${id}` + qs({ permanent: permanent || undefined })),
   restore: (id: string) => req<Doc>('POST', `/api/documents/${id}/restore`),
   retry: (id: string) => req<Doc>('POST', `/api/documents/${id}/retry`),

@@ -27,6 +27,8 @@ mod images_tests;
 #[cfg(test)]
 mod isolation_tests;
 #[cfg(test)]
+mod metadata_tests;
+#[cfg(test)]
 mod pdf_files_tests;
 #[cfg(test)]
 mod testdb;

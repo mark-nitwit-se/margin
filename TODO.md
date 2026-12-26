@@ -60,7 +60,6 @@ BookOrbit is the model for how the project is packaged and run, as well as for t
 
 ### Organising and finding
 
-- [ ] **Edit metadata** for more fields than title and author (`Shift+M`).
 - [ ] **Shortcut remapping.**
 
 ### Sharing and integrations
@@ -97,6 +96,8 @@ No agent can see the app window, so a person must check these.
 - [ ] The window drag region and the traffic light buttons look right.
 - [ ] A pinned view can be dragged to a new place in the sidebar, Escape cancels the drag, and a click still opens the view.
 - [ ] The Daily Digest card shows on Home, and an item is marked done after reading it in the app.
+- [ ] `Shift+M` opens "Edit metadata" in a list and in the reader, the date field has a usable date picker, Enter saves from each field, and the keys work again after the dialog closes.
+- [ ] In "Edit metadata", Escape in the open date picker closes only the picker, not the dialog. (The browser of an agent cannot open the picker.)
 
 ### To check by hand in Chrome
 
@@ -164,6 +165,11 @@ No agent has loaded the extension in a real Chrome. Its popup was tested in a no
 - [ ] The reading view has no "next document" and "previous document" keys.
 - [ ] Mobile-width layout. The UI assumes a wide window.
 - [ ] The cover image of some documents is a low quality site logo. Prefer an image from the article.
+
+- [ ] `#` (delete) does nothing on keyboards where it needs Shift: the key handlers of the list and the reader see `shift+#`. In a list, `D` and Backspace work.
+- [ ] Undo of an edit that was made before a retry, or before the full article of a feed item came, puts back the values from before that. The title can be the address again.
+- [ ] A row stays where it is after an edit of its metadata, also when it does not match the view or the search any more. The next load of the list moves it.
+- [ ] A publication date that is not a date (any text from a page) shows as an empty field in "Edit metadata". To remove it, save a date and then clear it.
 
 ### Project
 

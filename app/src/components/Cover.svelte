@@ -4,14 +4,15 @@
   import { FileText, Rss } from '@lucide/svelte';
 
   let { doc, size = 'row' }: { doc: Doc; size?: 'row' | 'card' | 'hero' } = $props();
-  let failed = $state(false);
+  /** The address that did not load. The document can get another one. */
+  let failed = $state('');
   const hue = $derived(hueOf(doc.site_name || doc.title));
   const letter = $derived((doc.site_name || doc.title || '?').trim().charAt(0).toUpperCase());
 </script>
 
 <div class="cover {size}" style="--h:{hue}">
-  {#if doc.image_url && !failed}
-    <img src={doc.image_url} alt="" loading="lazy" referrerpolicy="no-referrer" onerror={() => (failed = true)} />
+  {#if doc.image_url && doc.image_url !== failed}
+    <img src={doc.image_url} alt="" loading="lazy" referrerpolicy="no-referrer" onerror={() => (failed = doc.image_url ?? '')} />
   {:else if doc.category === 'pdf'}
     <FileText size={size === 'row' ? 20 : 30} />
     <span class="badge">PDF</span>

@@ -25,10 +25,28 @@ export function relativeDate(iso: string | null): string {
   return new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: d > 300 ? 'numeric' : undefined });
 }
 
-/** The date of today where the user is, as 2026-01-31. */
-export function today(): string {
-  const d = new Date();
+/** The date of a moment where the user is, as 2026-01-31. */
+function dayOf(d: Date): string {
   return [d.getFullYear(), d.getMonth() + 1, d.getDate()].map((n) => String(n).padStart(2, '0')).join('-');
+}
+
+export const today = () => dayOf(new Date());
+
+/** A publication date. A day without a time is that day everywhere. Null if the text is not a date. */
+function publishedDate(text: string): Date | null {
+  // Without a time, the browser would read a day as UTC, and that can be the day before.
+  const d = new Date(/^\d{4}-\d{2}-\d{2}$/.test(text) ? `${text}T00:00` : text);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+/** The day of a publication date for a date field, or nothing if the text is not a date. */
+export function publishedDay(text: string | null): string {
+  const d = text && publishedDate(text);
+  return d ? dayOf(d) : '';
+}
+
+export function publishedInWords(text: string): string {
+  return publishedDate(text)?.toLocaleDateString(undefined, { dateStyle: 'medium' }) ?? text;
 }
 
 /** A date such as 2026-01-31 in words. */

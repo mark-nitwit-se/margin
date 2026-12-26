@@ -4,11 +4,11 @@
   import { byPosition, elementOffsets, notebookMarkdown, paint, rangeOffsets } from '../lib/highlight';
   import { prepareArticle, StoredImages } from '../lib/images';
   import type { PageAnchor } from '../lib/pdftext';
-  import { app, LOCATION_LABEL } from '../lib/state.svelte';
+  import { app, LOCATION_LABEL, type OpenReader } from '../lib/state.svelte';
   import type { Doc, Highlight, Location } from '../lib/types';
-  import { copyText, isTyping, openExternal, readingTime, relativeDate } from '../lib/util';
+  import { copyText, isTyping, openExternal, publishedInWords, readingTime, relativeDate } from '../lib/util';
   import {
-    Archive, ArrowLeft, ALargeSmall, Clock, Copy, Download, ExternalLink, Inbox, Info, LoaderCircle, Minus, NotebookPen, Plus, RotateCw, Star, Trash2,
+    Archive, ArrowLeft, ALargeSmall, Clock, Copy, Download, ExternalLink, Inbox, Info, LoaderCircle, Minus, NotebookPen, Pencil, Plus, RotateCw, Star, Trash2,
     TriangleAlert, Heart, ZoomIn, ZoomOut,
   } from '@lucide/svelte';
   import TagEditor from './TagEditor.svelte';
@@ -53,6 +53,15 @@
   const feedText = $derived(doc?.category === 'rss' && doc.full_text !== 'done');
 
   onMount(() => {
+    const handle: OpenReader = {
+      get doc() {
+        return doc;
+      },
+      update: (updated) => {
+        if (doc) doc = keepText(updated, doc);
+      },
+    };
+    app.reader = handle;
     (async () => {
       try {
         const [d, hl] = await Promise.all([api.doc(id), api.highlights(id)]);
@@ -68,6 +77,7 @@
     })();
     return () => {
       closed = true;
+      if (app.reader === handle) app.reader = null;
       storedImages.close();
       clearTimeout(saveTimer);
       clearTimeout(fullTimer);
@@ -183,9 +193,13 @@
     app.progressSave = api.update(id, { reading_progress: progress, feed_text: feedText }).catch(() => {});
   }
 
-  /** A document after a change, which comes without its text. `full_text` is about the text that is shown. */
+  /**
+   * A document after a change, which comes without its text. `full_text` is about the text that is shown. A document that
+   * was processing stays that way here, so that `checkStatus` loads its text.
+   */
   function keepText(updated: Doc, shown: Doc): Doc {
-    return { ...updated, content_html: shown.content_html, images: shown.images, full_text: shown.full_text };
+    const status = shown.status === 'processing' ? shown.status : updated.status;
+    return { ...updated, status, content_html: shown.content_html, images: shown.images, full_text: shown.full_text };
   }
 
   function setZoom(z: number) {
@@ -355,7 +369,7 @@
   }
 
   function onKey(e: KeyboardEvent) {
-    if (app.addOpen || app.paletteOpen || app.helpOpen || !doc) return;
+    if (app.dialogOpen || !doc) return;
     if (isTyping(e)) {
       if (e.key === 'Escape') (e.target as HTMLElement).blur();
       return;
@@ -396,6 +410,10 @@
         panel = 'info';
         tick().then(() => tagInput?.focus());
         break;
+      case 'shift+m':
+        handled();
+        app.editMetadata(doc);
+        break;
       case 'e':
         move('archive');
         break;
@@ -435,15 +453,30 @@
 
   // ------------------------------------------------------------ panel actions
 
-  async function saveMeta(patch: Partial<Doc>) {
+  async function saveNote(note: string) {
     if (!doc) return;
     try {
-      const updated = await api.update(id, patch);
+      const updated = await api.update(id, { note });
       doc = keepText(updated, doc);
       app.patchLocal(updated);
     } catch (e) {
       app.error(e);
     }
+  }
+
+  /** The title and the author can be edited in the panel too. */
+  async function editField(input: HTMLInputElement, field: 'title' | 'author') {
+    const value = input.value;
+    // A document always has a title.
+    if (doc && (field === 'author' || value.trim())) {
+      try {
+        await app.saveMetadata(doc, { [field]: value });
+      } catch (e) {
+        app.error(e);
+      }
+    }
+    // Shows what is stored, also after an error. Not when the user types again already.
+    if (input.value === value) input.value = doc?.[field] ?? '';
   }
 
   async function setTags(tags: string[]) {
@@ -674,12 +707,15 @@
         <div class="pane">
           <label>
             <span class="eyebrow">Title</span>
-            <input class="input" value={doc.title} onchange={(e) => saveMeta({ title: e.currentTarget.value })} />
+            <input class="input" value={doc.title} disabled={!app.canEditMetadata(doc)} onchange={(e) => editField(e.currentTarget, 'title')} />
           </label>
           <label>
             <span class="eyebrow">Author</span>
-            <input class="input" value={doc.author ?? ''} placeholder="Unknown" onchange={(e) => saveMeta({ author: e.currentTarget.value })} />
+            <input class="input" value={doc.author ?? ''} placeholder="Unknown" disabled={!app.canEditMetadata(doc)} onchange={(e) => editField(e.currentTarget, 'author')} />
           </label>
+          {#if !doc.deleted_at}
+            <button class="btn edit" title="Edit metadata (⇧M)" disabled={!app.canEditMetadata(doc)} onclick={() => app.editMetadata(doc)}><Pencil size={13} /> Edit metadata</button>
+          {/if}
           <div class="field">
             <span class="eyebrow">Tags</span>
             <TagEditor tags={doc.tags} onchange={setTags} bind:input={tagInput} />
@@ -692,7 +728,7 @@
               rows="4"
               placeholder="Your thoughts about this document…"
               value={doc.note ?? ''}
-              onchange={(e) => saveMeta({ note: e.currentTarget.value })}
+              onchange={(e) => saveNote(e.currentTarget.value)}
             ></textarea>
           </label>
           <dl>
@@ -704,7 +740,7 @@
             <dd>{new Date(doc.saved_at).toLocaleDateString(undefined, { dateStyle: 'medium' })} ({relativeDate(doc.saved_at)})</dd>
             {#if doc.published_at}
               <dt>Published</dt>
-              <dd>{new Date(doc.published_at).toLocaleDateString(undefined, { dateStyle: 'medium' })}</dd>
+              <dd>{publishedInWords(doc.published_at)}</dd>
             {/if}
             {#if doc.word_count}
               <dt>Length</dt>
@@ -721,7 +757,7 @@
             <dt>Progress</dt>
             <dd>{Math.round(progress * 100)}%</dd>
             {#if doc.url}
-              <dt>Source</dt>
+              <dt>Address</dt>
               <dd><button class="src" onclick={() => openExternal(doc!.url!)}>{doc.url}</button></dd>
             {/if}
           </dl>
@@ -1180,6 +1216,9 @@
     margin: 0;
     color: #c6d2df;
     overflow-wrap: anywhere;
+  }
+  .edit {
+    align-self: start;
   }
   .cap {
     text-transform: capitalize;

@@ -99,6 +99,12 @@ pub fn clean(s: impl Into<String>) -> String {
     if s.contains('\0') { s.replace('\0', "") } else { s }
 }
 
+/// For the `SET` of an `UPDATE documents`: gives a column the value of this SQL expression, unless the user edited the column.
+/// Every write that is not an edit by the user needs it, for the columns in `edited_fields`.
+pub fn unless_edited(column: &'static str, value: &'static str) -> String {
+    format!("{column} = CASE WHEN '{column}' = ANY (edited_fields) THEN {column} ELSE {value} END")
+}
+
 /// A tag as it is stored: lower case, no spaces around it, and short enough for the index.
 pub fn clean_tag(tag: &str) -> Option<String> {
     let tag: String = clean(tag).trim().to_lowercase().chars().take(500).collect();

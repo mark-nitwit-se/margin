@@ -9,6 +9,7 @@
   import DocList from './components/DocList.svelte';
   import Reader from './components/Reader.svelte';
   import AddDialog from './components/AddDialog.svelte';
+  import MetadataDialog from './components/MetadataDialog.svelte';
   import Palette from './components/Palette.svelte';
   import Help from './components/Help.svelte';
   import Toasts from './components/Toasts.svelte';
@@ -27,13 +28,14 @@
     ready = true;
   });
 
-  const modalOpen = () => app.addOpen || app.paletteOpen || app.helpOpen || !!document.querySelector('.overlay');
+  const modalOpen = () => app.dialogOpen || !!document.querySelector('.overlay');
 
   function onKey(e: KeyboardEvent) {
     if (!app.connected) return;
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
       e.preventDefault();
-      app.paletteOpen = !app.paletteOpen;
+      // The palette on top of this dialog could close it, and lose what the user typed.
+      if (!app.editing) app.paletteOpen = !app.paletteOpen;
       return;
     }
     if (isTyping(e) || modalOpen() || e.metaKey || e.ctrlKey || e.altKey) return;
@@ -105,6 +107,7 @@
   <div
     class="shell"
     role="application"
+    inert={!!app.editing}
     ondragover={(e) => {
       e.preventDefault();
       dragging = true;
@@ -143,6 +146,7 @@
   {#if app.addOpen}<AddDialog />{/if}
   {#if app.paletteOpen}<Palette onupload={() => fileInput.click()} />{/if}
   {#if app.helpOpen}<Help />{/if}
+  {#if app.editing}<MetadataDialog doc={app.editing} />{/if}
   <Toasts />
 {/if}
 

@@ -124,7 +124,8 @@ a {
 .btn.danger {
   color: var(--danger);
 }
-.btn:disabled {
+.btn:disabled,
+.input:disabled {
   opacity: 0.5;
   cursor: default;
 }

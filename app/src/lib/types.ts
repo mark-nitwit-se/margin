@@ -4,6 +4,17 @@ export type DocStatus = 'processing' | 'ready' | 'failed';
 export type FullText = 'pending' | 'done' | 'kept' | 'failed';
 export type LibraryMode = 'triage' | 'shortlist' | 'classic';
 
+/** The metadata that the user can edit. An empty text removes a value. */
+export interface Metadata {
+  title: string;
+  author: string;
+  site_name: string;
+  /** `2026-01-31`, or a time. */
+  published_at: string;
+  excerpt: string;
+  image_url: string;
+}
+
 export interface Doc {
   id: string;
   url: string | null;
@@ -19,7 +30,10 @@ export interface Doc {
   reading_progress: number;
   note: string | null;
   feed_id: string | null;
+  /** A date or a time in the words of the page or the feed. It can be any text. */
   published_at: string | null;
+  /** The metadata that the user edited. The server does not replace it. */
+  edited_fields: string[];
   saved_at: string;
   updated_at: string;
   last_opened_at: string | null;

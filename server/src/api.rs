@@ -17,7 +17,7 @@ use axum::middleware::from_fn_with_state;
 use axum::response::Response;
 use axum::routing::{on, MethodFilter};
 use axum::{Json, Router};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::postgres::{PgQueryResult, PgRow};
@@ -192,6 +192,8 @@ pub struct Doc {
     note: Option<String>,
     feed_id: Option<String>,
     published_at: Option<String>,
+    /// The fields that the user changed, by the names that they have here. Jobs do not change these.
+    edited_fields: Vec<String>,
     saved_at: String,
     updated_at: String,
     last_opened_at: Option<String>,
@@ -219,7 +221,7 @@ struct DocImage {
 }
 
 const SELECT_DOC: &str = "SELECT d.id, d.url, d.title, d.author, d.site_name, d.excerpt, d.image_url, d.word_count,
-    d.category, d.location, d.seen, d.reading_progress, d.note, d.feed_id, d.published_at, d.published_time, d.saved_at,
+    d.category, d.location, d.seen, d.reading_progress, d.note, d.feed_id, d.published_at, d.published_time, d.edited_fields, d.saved_at,
     d.updated_at, d.last_opened_at, d.deleted_at,
     ARRAY(SELECT name FROM doc_tags t WHERE t.doc_id = d.id ORDER BY name COLLATE \"C\") AS tags,
     (SELECT count(*) FROM highlights h WHERE h.doc_id = d.id) AS highlight_count,
@@ -252,6 +254,7 @@ fn row_to_doc(r: &PgRow) -> sqlx::Result<Doc> {
         // A feed item is saved at its publication date, and the API gives both in the same form.
         saved_at: published_at.clone().filter(|_| published_time == Some(saved_at)).unwrap_or_else(|| db::ts(saved_at)),
         published_at,
+        edited_fields: r.try_get("edited_fields")?,
         updated_at: db::ts(r.try_get("updated_at")?),
         last_opened_at: time(r, "last_opened_at")?,
         deleted_at: time(r, "deleted_at")?,
@@ -668,8 +671,18 @@ async fn get_document(State(state): State<AppState>, user: User, Path(id): Path<
 struct UpdateBody {
     location: Option<String>,
     reading_progress: Option<f64>,
+    // The metadata. An empty text removes the value, except the title. A missing one leaves it as it is.
     title: Option<String>,
     author: Option<String>,
+    site_name: Option<String>,
+    excerpt: Option<String>,
+    image_url: Option<String>,
+    /// `2026-01-31`, or a time in RFC 3339.
+    published_at: Option<String>,
+    /// The metadata in this request that goes back to what Margin found, for the undo of an edit. These fields do not count
+    /// as edited any more. What a page or a feed gave can be long (up to `FOUND_MAX`), and its date can be any text.
+    #[serde(default)]
+    as_found: Vec<String>,
     note: Option<String>,
     seen: Option<bool>,
     tags: Option<Vec<String>>,
@@ -681,18 +694,96 @@ struct UpdateBody {
     feed_text: bool,
 }
 
+/// A change of one metadata column. `value` is clean.
+struct Edit {
+    column: &'static str,
+    value: Option<String>,
+    /// False for a value that Margin found itself.
+    by_user: bool,
+}
+
+/// The most characters of a value in `as_found`. The address of the cover image keeps its own limit.
+const FOUND_MAX: usize = 20_000;
+
+/// The metadata in a request, or what is wrong with it.
+fn metadata_edits(body: &mut UpdateBody) -> ApiResult<Vec<Edit>> {
+    // The column, the value, and the name and the limit for the user.
+    let fields = [
+        ("title", body.title.take(), "The title", 500),
+        ("author", body.author.take(), "The author", 200),
+        ("site_name", body.site_name.take(), "The source", 200),
+        ("excerpt", body.excerpt.take(), "The summary", 2000),
+        ("image_url", body.image_url.take(), "The address of the cover image", 2000),
+        ("published_at", body.published_at.take(), "The date", 100),
+    ];
+    let mut edits = vec![];
+    for (column, value, name, max) in fields {
+        let Some(value) = value else { continue };
+        let value = Some(db::clean(value).trim().to_string()).filter(|v| !v.is_empty());
+        let by_user = !body.as_found.iter().any(|f| f == column);
+        match value.as_deref() {
+            None if column == "title" => return Err(AppError::bad_request("The title cannot be empty.")),
+            Some(v) => {
+                let max = if by_user || column == "image_url" { max } else { FOUND_MAX };
+                if v.chars().count() > max {
+                    let max = if max < 1000 { max.to_string() } else { format!("{},{:03}", max / 1000, max % 1000) };
+                    return Err(AppError::bad_request(format!("{name} is too long. It can have {max} characters.")));
+                }
+                if column == "image_url" && !is_web_address(v) {
+                    return Err(AppError::bad_request("The address of the cover image must start with http:// or https://."));
+                }
+                if column == "published_at" && by_user && !is_date(v) {
+                    return Err(AppError::bad_request("This is not a date. Write it as 2026-01-31."));
+                }
+            }
+            _ => {}
+        }
+        edits.push(Edit { column, value, by_user });
+    }
+    Ok(edits)
+}
+
+fn is_web_address(s: &str) -> bool {
+    let lower = s.to_ascii_lowercase();
+    (lower.starts_with("http://") || lower.starts_with("https://")) && url::Url::parse(s).is_ok()
+}
+
+/// A day (`2026-01-31`) or a time in RFC 3339.
+fn is_date(s: &str) -> bool {
+    (s.len() == 10 && NaiveDate::parse_from_str(s, "%Y-%m-%d").is_ok()) || DateTime::parse_from_rfc3339(s).is_ok()
+}
+
+/// Stores changed metadata, and remembers what the user edited: jobs leave that alone. Lock the document first.
+async fn store_edits(tx: &mut PgConnection, user: &UserId, id: &str, edits: &[Edit]) -> sqlx::Result<()> {
+    for e in edits {
+        let sql = format!(
+            "UPDATE documents SET {} = $1, edited_fields = array_remove(edited_fields, $2) || CASE WHEN $3 THEN ARRAY[$2] ELSE '{{}}' END
+             WHERE id = $4 AND user_id = $5",
+            e.column
+        );
+        sqlx::query(AssertSqlSafe(sql)).bind(&e.value).bind(e.column).bind(e.by_user).bind(id).bind(user).execute(&mut *tx).await?;
+        if e.column == "published_at" {
+            let time = e.value.as_deref().and_then(import::parse_date);
+            sqlx::query("UPDATE documents SET published_time = $1 WHERE id = $2 AND user_id = $3").bind(time).bind(id).bind(user).execute(&mut *tx).await?;
+        }
+    }
+    if edits.iter().any(|e| matches!(e.column, "title" | "author")) {
+        db::reindex_doc(tx, id).await?;
+    }
+    Ok(())
+}
+
 async fn update_document(
     State(state): State<AppState>,
     user: User,
     Path(id): Path<String>,
-    Json(body): Json<UpdateBody>,
+    Json(mut body): Json<UpdateBody>,
 ) -> ApiResult<Json<Doc>> {
     if body.location.as_deref().is_some_and(|l| !valid_location(l)) {
         return Err(AppError::bad_request("unknown location"));
     }
-    let title = body.title.map(|t| db::clean(t).trim().to_string()).filter(|t| !t.is_empty());
-    // An empty author or note removes it. A missing one leaves it as it is.
-    let author = body.author.map(|a| Some(db::clean(a).trim().to_string()).filter(|a| !a.is_empty()));
+    let edits = metadata_edits(&mut body)?;
+    // An empty note removes it. A missing one leaves it as it is.
     let note = body.note.map(|n| Some(db::clean(n).trim().to_string()).filter(|n| !n.is_empty()));
     let now = db::now();
     let mut tx = state.db.begin().await?;
@@ -702,21 +793,16 @@ async fn update_document(
         "UPDATE documents SET
             location = coalesce($2, location),
             seen = coalesce($3, seen OR $2 IS NOT NULL),
-            reading_progress = CASE WHEN $13 AND full_text = 'done' THEN reading_progress ELSE coalesce($4, reading_progress) END,
-            title = coalesce($5, title),
-            author = CASE WHEN $6 THEN $7 ELSE author END,
-            note = CASE WHEN $8 THEN $9 ELSE note END,
-            saved_at = CASE WHEN $10 THEN $11 ELSE saved_at END,
-            updated_at = $11
-         WHERE id = $1 AND user_id = $12",
+            reading_progress = CASE WHEN $10 AND full_text = 'done' THEN reading_progress ELSE coalesce($4, reading_progress) END,
+            note = CASE WHEN $5 THEN $6 ELSE note END,
+            saved_at = CASE WHEN $7 THEN $8 ELSE saved_at END,
+            updated_at = $8
+         WHERE id = $1 AND user_id = $9",
     )
     .bind(&id)
     .bind(&body.location)
     .bind(body.seen)
     .bind(body.reading_progress.map(|p| p.clamp(0.0, 1.0)))
-    .bind(&title)
-    .bind(author.is_some())
-    .bind(author.clone().flatten())
     .bind(note.is_some())
     .bind(note.flatten())
     .bind(body.bump == Some(true))
@@ -725,9 +811,7 @@ async fn update_document(
     .bind(body.feed_text)
     .execute(&mut *tx)
     .await?;
-    if title.is_some() || author.is_some() {
-        db::reindex_doc(&mut tx, &id).await?;
-    }
+    store_edits(&mut tx, &user.id, &id, &edits).await?;
     if let Some(tags) = &body.tags {
         set_tags(&mut tx, &id, tags).await?;
     }
@@ -864,10 +948,10 @@ async fn enqueue_for(tx: &mut PgConnection, user: &UserId, id: &str, category: &
 
 /// Adds the job that reads a failed document again from the HTML that the client sent. Wake the worker after the commit.
 async fn enqueue_supplied(tx: &mut PgConnection, user: &UserId, id: &str, url: &str, page: SuppliedPage) -> sqlx::Result<()> {
-    let (current, imported): (String, bool) =
-        sqlx::query_as("SELECT title, import_id IS NOT NULL FROM documents WHERE id = $1 AND user_id = $2").bind(id).bind(user).fetch_one(&mut *tx).await?;
+    let (current, imported, edited): (String, bool, bool) =
+        sqlx::query_as("SELECT title, import_id IS NOT NULL, 'title' = ANY (edited_fields) FROM documents WHERE id = $1 AND user_id = $2").bind(id).bind(user).fetch_one(&mut *tx).await?;
     // The address is no title, so the one from the client replaces it at once. A title that the user gave stays.
-    let title = page.title.filter(|t| current == url || *t == current);
+    let title = page.title.filter(|t| !edited && (current == url || *t == current));
     if let Some(title) = title.as_ref().filter(|t| **t != current) {
         sqlx::query("UPDATE documents SET title = $1 WHERE id = $2 AND user_id = $3").bind(title).bind(id).bind(user).execute(&mut *tx).await?;
         db::reindex_doc(tx, id).await?;
@@ -1386,7 +1470,8 @@ async fn update_feed(
     lock_feed(&mut tx, &user.id, &id).await?;
     if let Some(t) = body.title.map(|t| db::clean(t).trim().to_string()).filter(|t| !t.is_empty()) {
         sqlx::query("UPDATE feeds SET title = $1 WHERE id = $2 AND user_id = $3").bind(&t).bind(&id).bind(&user.id).execute(&mut *tx).await?;
-        sqlx::query("UPDATE documents SET site_name = $1 WHERE feed_id = $2 AND user_id = $3").bind(&t).bind(&id).bind(&user.id).execute(&mut *tx).await?;
+        // An item whose source the user edited keeps it.
+        sqlx::query("UPDATE documents SET site_name = $1 WHERE feed_id = $2 AND user_id = $3 AND NOT 'site_name' = ANY (edited_fields)").bind(&t).bind(&id).bind(&user.id).execute(&mut *tx).await?;
     }
     if let Some(f) = folder {
         sqlx::query("UPDATE feeds SET folder = $1 WHERE id = $2 AND user_id = $3").bind(f).bind(&id).bind(&user.id).execute(&mut *tx).await?;

@@ -8,11 +8,11 @@
     },
     {
       title: 'Lists',
-      keys: [['↓ / J', 'Next document'], ['↑ / K', 'Previous document'], ['↵ / O', 'Open'], ['E', 'Archive'], ['L', 'Later'], ['S', 'Shortlist'], ['⇧E', 'Inbox'], ['F', 'Favorite'], ['B', 'Bump to top'], ['M', 'Toggle seen'], ['R', 'Retry a document that failed'], ['#', 'Delete']],
+      keys: [['↓ / J', 'Next document'], ['↑ / K', 'Previous document'], ['↵ / O', 'Open'], ['E', 'Archive'], ['L', 'Later'], ['S', 'Shortlist'], ['⇧E', 'Inbox'], ['F', 'Favorite'], ['B', 'Bump to top'], ['M', 'Toggle seen'], ['⇧M', 'Edit metadata'], ['R', 'Retry a document that failed'], ['#', 'Delete']],
     },
     {
       title: 'Reading',
-      keys: [['↓ / ↑', 'Move the paragraph focus'], ['H', 'Highlight the paragraph or selection'], ['N', 'Note on the highlight'], ['⇧N', 'Document note'], ['T', 'Tags'], ['⇧H', 'Auto highlighting on or off'], ['⌥ drag', 'Select without a highlight'], ['O', 'Open the original'], [']', 'Toggle the right panel'], ['E / L / S', 'Move the document'], ['R', 'Retry a document that failed'], ['Esc', 'Back to the list']],
+      keys: [['↓ / ↑', 'Move the paragraph focus'], ['H', 'Highlight the paragraph or selection'], ['N', 'Note on the highlight'], ['⇧N', 'Document note'], ['T', 'Tags'], ['⇧M', 'Edit metadata'], ['⇧H', 'Auto highlighting on or off'], ['⌥ drag', 'Select without a highlight'], ['O', 'Open the original'], [']', 'Toggle the right panel'], ['E / L / S', 'Move the document'], ['R', 'Retry a document that failed'], ['Esc', 'Back to the list']],
     },
   ];
 </script>

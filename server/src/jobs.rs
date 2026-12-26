@@ -640,26 +640,35 @@ async fn store_article(state: &AppState, job: &Job, url: &str, page_url: &str, p
     // The parser gives the address as the title of a page that has none.
     let page_title = if parsed.title == page_url { String::new() } else { db::clean(parsed.title) };
     let title = article_title(&title, url, job.first_title().as_deref(), &page_title);
-    let author = parsed.author.map(db::clean);
     let published = parsed.published_at.map(db::clean);
-    sqlx::query(
-        "UPDATE documents SET title = $1, author = $2, site_name = $3, excerpt = $4, image_url = coalesce($5, image_url), published_at = $6,
-            published_time = $7, content_html = $8, word_count = $9, status = 'ready', error = NULL, updated_at = $10
-         WHERE id = $11",
-    )
-    .bind(&title)
-    .bind(&author)
-    .bind(parsed.site_name.map(db::clean))
-    .bind(parsed.excerpt.map(db::clean))
-    .bind(parsed.image_url.map(db::clean))
-    .bind(&published)
-    .bind(published.as_deref().and_then(import::parse_date))
-    .bind(db::clean(parsed.content_html))
-    .bind(parsed.word_count)
-    .bind(db::now())
-    .bind(job.doc())
-    .execute(&mut *tx)
-    .await?;
+    let metadata = [
+        ("title", "$1"),
+        ("author", "$2"),
+        ("site_name", "$3"),
+        ("excerpt", "$4"),
+        ("image_url", "coalesce($5, image_url)"),
+        ("published_at", "$6"),
+    ];
+    let metadata = metadata.map(|(column, value)| db::unless_edited(column, value)).join(", ");
+    let sql = format!(
+        "UPDATE documents SET {metadata}, published_time = CASE WHEN 'published_at' = ANY (edited_fields) THEN published_time ELSE $7 END,
+            content_html = $8, word_count = $9, status = 'ready', error = NULL, updated_at = $10
+         WHERE id = $11 RETURNING title, author"
+    );
+    let (title, author): (String, Option<String>) = sqlx::query_as(AssertSqlSafe(sql))
+        .bind(&title)
+        .bind(parsed.author.map(db::clean))
+        .bind(parsed.site_name.map(db::clean))
+        .bind(parsed.excerpt.map(db::clean))
+        .bind(parsed.image_url.map(db::clean))
+        .bind(&published)
+        .bind(published.as_deref().and_then(import::parse_date))
+        .bind(db::clean(parsed.content_html))
+        .bind(parsed.word_count)
+        .bind(db::now())
+        .bind(job.doc())
+        .fetch_one(&mut *tx)
+        .await?;
     db::index_doc(&mut tx, job.doc(), &title, author.as_deref(), &db::clean(parsed.content_text)).await?;
     // The worker sees the job by itself: it looks at the queue after each job.
     enqueue_images(&mut tx, &job.user_id, &[job.doc().to_string()], job.image_priority(), Utc::now()).await?;
@@ -670,7 +679,8 @@ async fn store_article(state: &AppState, job: &Job, url: &str, page_url: &str, p
 
 /// The title of a document after its page was read. The title of the page replaces a provisional title: the
 /// address, or the title that the job started with (an imported title). A title that the user changed in the
-/// meantime stays, and so does the current title when the page has none.
+/// meantime stays, and so does the current title when the page has none. (`edited_fields` protects such a title too. This
+/// also covers the titles from before there was that column.)
 pub fn article_title(current: &str, url: &str, first: Option<&str>, parsed: &str) -> String {
     let provisional = current == url || first.is_some_and(|f| f == current);
     if provisional && !parsed.trim().is_empty() {
@@ -769,18 +779,20 @@ async fn import_content(state: &AppState, job: &Job) -> Outcome {
 async fn store_page(state: &AppState, job: &Job, page: content::Page) -> sqlx::Result<Option<String>> {
     let mut tx = state.db.begin().await?;
     let Some(title) = lock_title(&mut tx, job.doc()).await? else { return Ok(Some("the document was deleted".into())) };
-    let author: Option<String> = sqlx::query_scalar(
-        "UPDATE documents SET content_html = $1, word_count = $2, excerpt = $3, image_url = coalesce($4, image_url), status = 'ready', error = NULL,
-            updated_at = $5 WHERE id = $6 RETURNING author",
-    )
-    .bind(&page.html)
-    .bind(page.text.split_whitespace().count() as i64)
-    .bind(parser::excerpt_of(&page.text, 280))
-    .bind(&page.image)
-    .bind(db::now())
-    .bind(job.doc())
-    .fetch_one(&mut *tx)
-    .await?;
+    let sql = format!(
+        "UPDATE documents SET content_html = $1, word_count = $2, {}, {}, status = 'ready', error = NULL, updated_at = $5 WHERE id = $6 RETURNING author",
+        db::unless_edited("excerpt", "$3"),
+        db::unless_edited("image_url", "coalesce($4, image_url)"),
+    );
+    let author: Option<String> = sqlx::query_scalar(AssertSqlSafe(sql))
+        .bind(&page.html)
+        .bind(page.text.split_whitespace().count() as i64)
+        .bind(parser::excerpt_of(&page.text, 280))
+        .bind(&page.image)
+        .bind(db::now())
+        .bind(job.doc())
+        .fetch_one(&mut *tx)
+        .await?;
     db::index_doc(&mut tx, job.doc(), &title, author.as_deref(), &page.text).await?;
     enqueue_images(&mut tx, &job.user_id, &[job.doc().to_string()], job.image_priority(), Utc::now()).await?;
     complete(&mut tx, job.id, None, Utc::now()).await?;
@@ -972,15 +984,20 @@ async fn store_pdf_text(state: &AppState, job: &Job, title: &str, text: pdf::Pdf
         Some(t) if unchanged => t.clone(),
         _ => current,
     };
-    sqlx::query("UPDATE documents SET title = $1, excerpt = $2, word_count = $3, status = 'ready', error = NULL, updated_at = $4 WHERE id = $5")
+    let sql = format!(
+        "UPDATE documents SET {}, {}, word_count = $3, status = 'ready', error = NULL, updated_at = $4 WHERE id = $5 RETURNING title, author",
+        db::unless_edited("title", "$1"),
+        db::unless_edited("excerpt", "$2"),
+    );
+    let (title, author): (String, Option<String>) = sqlx::query_as(AssertSqlSafe(sql))
         .bind(&new_title)
         .bind(text.excerpt())
         .bind(text.word_count())
         .bind(db::now())
         .bind(job.doc())
-        .execute(&mut *tx)
+        .fetch_one(&mut *tx)
         .await?;
-    db::index_doc(&mut tx, job.doc(), &new_title, None, &text.text).await?;
+    db::index_doc(&mut tx, job.doc(), &title, author.as_deref(), &text.text).await?;
     complete(&mut tx, job.id, note.as_deref(), Utc::now()).await?;
     tx.commit().await?;
     Ok(note)
@@ -1223,6 +1240,30 @@ mod tests {
             let now: String = sqlx::query_scalar("SELECT title FROM documents WHERE id = 'a'").fetch_one(&db.pool).await.unwrap();
             assert_eq!(now, expected);
         }
+        let _ = std::fs::remove_dir_all(&state.data_dir);
+    }
+
+    /// The user can edit a PDF while its text is read, and a PDF from an import can be read again later.
+    #[tokio::test]
+    async fn the_text_of_a_pdf_leaves_what_the_user_edited() {
+        let db = db().await;
+        let state = crate::testdb::state(&db);
+        // The title is the one that the job started with, so only `edited_fields` can protect it.
+        db.run("UPDATE documents SET title = 'file name', excerpt = 'Mine', author = 'Quokka', edited_fields = '{title,excerpt,author}' WHERE id = 'a'").await;
+        for (doc, expected) in [("a", ("file name", Some("Mine"), Some("Quokka"))), ("b", ("From the PDF", Some("words"), None))] {
+            let job = {
+                let conn = &mut *db.pool.acquire().await.unwrap();
+                enqueue(conn, &db.owner, EXTRACT_PDF, doc, Some(&pdf_payload(if doc == "a" { "file name" } else { "b" })), t0()).await.unwrap();
+                claim_next(conn, t0()).await.unwrap().unwrap()
+            };
+            let text = pdf::PdfText { title: Some("From the PDF".into()), text: "words".into(), pages: 1, failed_pages: 0 };
+            store_pdf_text(&state, &job, if doc == "a" { "file name" } else { "b" }, text, None).await.unwrap();
+            let row: (String, Option<String>, Option<String>) =
+                sqlx::query_as("SELECT title, excerpt, author FROM documents WHERE id = $1 AND status = 'ready'").bind(doc).fetch_one(&db.pool).await.unwrap();
+            assert_eq!((row.0.as_str(), row.1.as_deref(), row.2.as_deref()), expected);
+        }
+        // The search keeps the author.
+        assert_eq!(db.count("SELECT count(*) FROM document_search WHERE doc_id = 'a' AND tsv @@ to_tsquery('simple', 'quokka & words')").await, 1);
         let _ = std::fs::remove_dir_all(&state.data_dir);
     }
 
