@@ -3,7 +3,7 @@
   import { api, ApiError } from '../lib/api';
   import { byPosition, elementOffsets, notebookMarkdown, paint, rangeOffsets } from '../lib/highlight';
   import { prepareArticle, StoredImages } from '../lib/images';
-  import { narrow, phone, shortBar } from '../lib/layout.svelte';
+  import { narrow, phone, shortBar, tightBar } from '../lib/layout.svelte';
   import type { PageAnchor } from '../lib/pdftext';
   import { app, LOCATION_LABEL, type OpenReader } from '../lib/state.svelte';
   import type { Doc, Highlight, Location } from '../lib/types';
@@ -419,6 +419,9 @@
     action();
   }
 
+  /** On a phone the delete button is in the short bar, beside the moves. A document in the Trash keeps it in the menu: there it deletes for good. */
+  const deleteInBar = $derived(shortBar.current && !tightBar.current && !!doc && !doc.deleted_at);
+
   async function remove() {
     if (!doc) return;
     await app.trash(doc);
@@ -632,7 +635,7 @@
   <div class="more">
     <button onclick={() => fromMenu(favorite)}><Heart size={16} /> {doc.tags.includes('favorite') ? 'Remove from favorites' : 'Add to favorites'}</button>
     {#if doc.url}<button onclick={() => fromMenu(() => openExternal(doc.url!))}><ExternalLink size={16} /> Open the original</button>{/if}
-    <button onclick={() => fromMenu(remove)}><Trash2 size={16} /> Delete</button>
+    {#if !deleteInBar}<button onclick={() => fromMenu(remove)}><Trash2 size={16} /> Delete</button>{/if}
   </div>
   {#if doc.category === 'pdf'}<div class="stepper"><span>Zoom</span>{@render zoomButtons()}</div>{/if}
 {/snippet}
@@ -686,6 +689,9 @@
               </button>
             {/each}
           </div>
+        {/if}
+        {#if deleteInBar}
+          <button class="icon-btn" title="Delete" onclick={remove}><Trash2 size={15} /></button>
         {/if}
         {#if doc.status === 'failed' && !doc.deleted_at}
           <button class="icon-btn retry" title={app.withKey('Retry', 'reading.retry')} onclick={retry}><RotateCw size={15} /></button>
