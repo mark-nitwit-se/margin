@@ -281,8 +281,8 @@ async fn only_the_header_and_only_the_whole_token() {
     let hash: String = auth::hash_token(token).iter().map(|b| format!("{b:02x}")).collect();
     let hashed = format!("margin_{hash}");
     let upper = token.to_uppercase();
-    let spaced = format!(" {token}");
-    for wrong in ["margin_", &token[7..], &token[..token.len() - 1], &upper, &spaced, &hash, &hashed, &made.id, &auth::new_api_token()] {
+    let inside = format!("{} {}", &token[..20], &token[20..]);
+    for wrong in ["margin_", &token[7..], &token[..token.len() - 1], &upper, &inside, &hash, &hashed, &made.id, &auth::new_api_token()] {
         let (status, text) = t.s.send(Some(wrong), "GET", "/api/token", Send::Nothing).await;
         // The prefix alone decides about the text.
         assert_eq!((status, text.as_str()), (401, if wrong.starts_with("margin_") { BAD_TOKEN } else { SIGNED_OUT }), "{wrong}");
@@ -296,6 +296,11 @@ async fn only_the_header_and_only_the_whole_token() {
         }
     }
     assert_eq!(t.s.db.count("SELECT count(*) FROM documents").await, 0);
+
+    // A paste in a phone Shortcut adds spaces around the token.
+    for spaced in [format!(" {token}"), format!("{token} "), format!("\t{token}  ")] {
+        assert!(t.works(&spaced).await, "{spaced:?}");
+    }
 
     // Its name and no more: the email address is half of a sign-in.
     let (status, text) = t.s.send(Some(token), "GET", "/api/token", Send::Nothing).await;

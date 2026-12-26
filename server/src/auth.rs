@@ -169,10 +169,37 @@ fn signed_out() -> AppError {
     AppError::unauthorized("Your session has ended. Sign in again.")
 }
 
-/// The token of a request. This header is the only place where it can be.
+/// The token of a request. This header is the only place where it can be. A person types this header by hand in a phone
+/// Shortcut, and a paste there adds spaces: so the word can be `bearer` too, and spaces around the token do not count.
 fn bearer(headers: &HeaderMap) -> Option<&str> {
-    let token = headers.get(header::AUTHORIZATION)?.to_str().ok()?.strip_prefix("Bearer ")?;
-    Some(token).filter(|t| !t.is_empty())
+    let value = std::str::from_utf8(headers.get(header::AUTHORIZATION)?.as_bytes()).ok()?;
+    let (scheme, token) = value.trim().split_once(char::is_whitespace)?;
+    let token = token.trim();
+    (scheme.eq_ignore_ascii_case("bearer") && !token.is_empty()).then_some(token)
+}
+
+#[cfg(test)]
+mod bearer_tests {
+    use super::*;
+
+    fn read(value: &[u8]) -> Option<String> {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::AUTHORIZATION, axum::http::HeaderValue::from_bytes(value).unwrap());
+        bearer(&headers).map(str::to_string)
+    }
+
+    #[test]
+    fn spaces_and_the_case_of_the_word_do_not_count() {
+        for ok in ["Bearer abc", "bearer abc", "BEARER abc", "Bearer  abc", " Bearer abc ", "Bearer\tabc", "Bearer \u{a0}abc\u{a0}"] {
+            assert_eq!(read(ok.as_bytes()).as_deref(), Some("abc"), "{ok:?}");
+        }
+        for wrong in ["Bearer", "Bearer ", "Bearerabc", "abc", "Basic abc", "Token abc", ""] {
+            assert_eq!(read(wrong.as_bytes()), None, "{wrong:?}");
+        }
+        // A space inside is part of the token, and such a token is not found.
+        assert_eq!(read(b"Bearer ab c").as_deref(), Some("ab c"));
+        assert_eq!(read(&[b'B', 0xff]), None);
+    }
 }
 
 async fn authenticate(state: &AppState, headers: &HeaderMap) -> Result<User, AppError> {
