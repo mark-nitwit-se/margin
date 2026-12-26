@@ -173,7 +173,7 @@ pub async fn store_images(state: &AppState, job: &Job) -> anyhow::Result<String>
     }
     drop(fetches);
 
-    let mut tx = state.db.begin().await?;
+    let mut tx = jobs::change_with_result(state, job).await?;
     if jobs::lock_title(&mut tx, job.doc()).await?.is_none() {
         return Ok(DELETED.into());
     }

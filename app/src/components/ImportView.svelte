@@ -106,13 +106,17 @@
     try {
       const done = await api.importFile(file, { location, locations: app.locations, dryRun: false, content });
       const parts = [done.links ? plural(done.links, 'link') : '', done.feeds ? plural(done.feeds, 'feed') : ''].filter(Boolean);
-      app.toast(`Imported ${parts.join(' and ')}${done.with_content ? `, ${n(done.with_content)} from the ZIP file` : ''}`);
+      app.toast(`Imported ${parts.join(' and ') || 'nothing new'}${done.with_content ? `, ${n(done.with_content)} from the ZIP file` : ''}`);
       cancel();
       await app.loadImports();
       app.refreshMeta();
       app.revision++;
     } catch (e) {
       error = (e as Error).message;
+      // An import that stopped halfway has stored its first links.
+      app.loadImports();
+      app.refreshMeta();
+      app.revision++;
     } finally {
       busy = importing = false;
     }

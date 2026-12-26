@@ -20,6 +20,8 @@ use crate::{blobs, content, db, feeds, full_text, images, import, net, parser, p
 use chrono::{DateTime, Duration, Utc};
 use serde_json::{json, Value};
 use sqlx::{AssertSqlSafe, PgConnection};
+use std::sync::atomic::{AtomicI64, Ordering::Relaxed};
+use std::sync::Arc;
 use std::time::Duration as StdDuration;
 
 pub const FETCH_ARTICLE: &str = "fetch_article";
@@ -66,6 +68,56 @@ pub struct Job {
     /// Includes the current run.
     pub attempts: i64,
     pub payload: Option<Value>,
+    #[sqlx(skip)]
+    gave_way: GaveWay,
+}
+
+/// Set when a job did not get its turn to change the library: the seconds until it can run again. 0 if it did not give way.
+/// It belongs to one run and says nothing about the job.
+#[derive(Debug, Clone, Default)]
+struct GaveWay(Arc<AtomicI64>);
+
+impl PartialEq for GaveWay {
+    fn eq(&self, _: &GaveWay) -> bool {
+        true
+    }
+}
+
+/// How long a job waits for its turn to change the library of its user, and how many seconds later it runs again if it did
+/// not get it. There is one worker for all users, so it must not wait long for one of them.
+const PATIENCE: (StdDuration, i64) = (StdDuration::from_secs(1), 5);
+/// The same for a job that has a result in its hand, such as a page from the web. Without a turn the result is lost and the
+/// site is asked again, so it waits longer, and asks a good while later.
+#[cfg(not(test))]
+const PATIENCE_WITH_RESULT: (StdDuration, i64) = (StdDuration::from_secs(10), 60);
+#[cfg(test)]
+const PATIENCE_WITH_RESULT: (StdDuration, i64) = (StdDuration::from_secs(2), 1);
+
+/// `db::change` for a job. If the user has a long change now, this is an error and the job goes back to the queue, however
+/// it ends: the run does not count, and the worker goes on with the job of another user.
+pub async fn change(state: &AppState, job: &Job) -> sqlx::Result<db::Change> {
+    change_within(state, job, PATIENCE).await
+}
+
+/// The same for a job that would have to do slow work again, or ask a site again.
+pub async fn change_with_result(state: &AppState, job: &Job) -> sqlx::Result<db::Change> {
+    change_within(state, job, PATIENCE_WITH_RESULT).await
+}
+
+/// The pause after the first attempt to record a result that did not work. The next ones are longer.
+#[cfg(not(test))]
+const RECORD_PAUSE: StdDuration = StdDuration::from_secs(1);
+#[cfg(test)]
+const RECORD_PAUSE: StdDuration = StdDuration::from_millis(20);
+
+async fn change_within(state: &AppState, job: &Job, (patience, later): (StdDuration, i64)) -> sqlx::Result<db::Change> {
+    match db::change_within(state, &job.user_id, patience).await? {
+        Some(tx) => Ok(tx),
+        None => {
+            job.gave_way.0.store(later, Relaxed);
+            Err(sqlx::Error::Protocol("the library of the user is busy".into()))
+        }
+    }
 }
 
 /// What a job works on.
@@ -216,17 +268,20 @@ pub async fn enqueue_images_again(conn: &mut PgConnection, user: &UserId, ids: &
 
 /// Takes the job that can run now with the best priority, and marks it `running`. Among jobs with the same priority,
 /// it is the turn of the user whose last job started longest ago. Then the oldest job of that user runs.
-/// One statement, and a job that another worker is taking is skipped, so a job is never taken twice.
-pub async fn claim_next(conn: &mut PgConnection, now: DateTime<Utc>) -> sqlx::Result<Option<Job>> {
+/// One statement, and a job that another worker is taking is skipped, so a job is never taken twice. The users in `busy`
+/// have to wait: their libraries are being changed, and a job could not store its result.
+pub async fn claim_next(conn: &mut PgConnection, now: DateTime<Utc>, busy: &[String]) -> sqlx::Result<Option<Job>> {
     sqlx::query_as(
         "UPDATE jobs SET status = 'running', attempts = attempts + 1, started_at = $1, finished_at = NULL
          WHERE id = (SELECT j.id FROM users u
                      CROSS JOIN LATERAL (SELECT id, priority FROM jobs WHERE user_id = u.id AND status = 'queued' AND run_after <= $1
                                          ORDER BY priority, id LIMIT 1 FOR UPDATE SKIP LOCKED) j
+                     WHERE u.id != ALL ($2)
                      ORDER BY j.priority, (SELECT max(started_at) FROM jobs r WHERE r.user_id = u.id) NULLS FIRST, j.id LIMIT 1)
          RETURNING id, kind, user_id, priority, doc_id, feed_id, attempts, payload",
     )
     .bind(now)
+    .bind(busy)
     .fetch_optional(conn)
     .await
 }
@@ -244,8 +299,19 @@ pub async fn complete(conn: &mut PgConnection, id: i64, note: Option<&str>, now:
 
 /// Puts a job back in the queue because the server stops. The run does not count as an attempt.
 /// A job that finished in the meantime stays as it is.
-pub async fn put_back(conn: &mut PgConnection, id: i64) -> sqlx::Result<()> {
+pub async fn put_back_job(conn: &mut PgConnection, id: i64) -> sqlx::Result<()> {
     sqlx::query("UPDATE jobs SET status = 'queued', started_at = NULL, attempts = greatest(attempts - 1, 0) WHERE id = $1 AND status = 'running'")
+        .bind(id)
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
+/// Puts a job back in the queue because the library of its user is busy, or because its result could not be recorded. It can
+/// run again at `at`. The run does not count as an attempt, but the user had their turn: `started_at` stays.
+pub async fn give_way(conn: &mut PgConnection, id: i64, at: DateTime<Utc>) -> sqlx::Result<()> {
+    sqlx::query("UPDATE jobs SET status = 'queued', attempts = greatest(attempts - 1, 0), run_after = $1 WHERE id = $2 AND status = 'running'")
+        .bind(at)
         .bind(id)
         .execute(conn)
         .await?;
@@ -386,7 +452,7 @@ pub async fn run_worker(state: AppState, config: Config, mut stop: tokio::sync::
                 // The end of the task drops its transaction, which is then rolled back, and its PDF reader, which is stopped.
                 task.abort();
                 let _ = task.await;
-                let done = async { put_back(&mut *state.db.acquire().await?, job.id).await };
+                let done = async { put_back_job(&mut *state.db.acquire().await?, job.id).await };
                 match done.await {
                     Ok(()) => tracing::info!("jobs: {} for {} goes back to the queue", job.kind, job.target()),
                     // The next start does the same.
@@ -403,20 +469,46 @@ pub async fn run_worker(state: AppState, config: Config, mut stop: tokio::sync::
             }
         };
         let ms = started.elapsed().as_millis();
-        // The database can be away for a moment. A result that is lost leaves the job on `running` until a restart.
+        // The database can be away for a moment.
+        let mut recorded = false;
         for attempt in 1..=5 {
-            match record(&state, &job, &outcome, ms).await {
-                Ok(()) => break,
+            if gave_way(&job) != 0 {
+                break;
+            }
+            let result = tokio::select! {
+                r = record(&state, &job, &outcome, ms) => r,
+                // A last failure can wait for its turn, and the server must not wait for that. The next start runs the job again.
+                _ = until_stopped(&mut stop), if !matches!(outcome, Outcome::Done(_)) => break,
+            };
+            match result {
+                Ok(()) => recorded = true,
+                // Recording a last failure needs a turn too.
+                Err(_) if gave_way(&job) != 0 => {}
                 Err(e) => {
                     tracing::error!("jobs: could not record the result of job {} (attempt {attempt}): {e}", job.id);
-                    tokio::time::sleep(StdDuration::from_secs(attempt)).await;
+                    tokio::time::sleep(RECORD_PAUSE * attempt).await;
+                    continue;
                 }
+            }
+            break;
+        }
+        // Without this the job would stay on `running` until a restart. If this fails too, it does.
+        if !recorded {
+            let at = Utc::now() + Duration::seconds(gave_way(&job).max(PATIENCE.1));
+            let done = async { give_way(&mut *state.db.acquire().await?, job.id, at).await };
+            match done.await {
+                Ok(()) => tracing::info!("jobs: {} for {} goes back to the queue until {}", job.kind, job.target(), db::ts(at)),
+                Err(e) => tracing::error!("jobs: could not put job {} back: {e}", job.id),
             }
         }
         if job.kind == IMPORT_CONTENT {
             content::remove_finished(&state).await;
         }
     }
+}
+
+fn gave_way(job: &Job) -> i64 {
+    job.gave_way.0.load(Relaxed)
 }
 
 /// Waits until the server has to stop.
@@ -426,14 +518,16 @@ pub async fn until_stopped(stop: &mut tokio::sync::watch::Receiver<bool>) {
 
 /// The next job, or how long to wait for one.
 async fn next_job(state: &AppState) -> sqlx::Result<Result<Job, StdDuration>> {
+    let busy = state.turns.busy();
     let mut conn = state.db.acquire().await?;
-    if let Some(job) = claim_next(&mut conn, Utc::now()).await? {
+    if let Some(job) = claim_next(&mut conn, Utc::now(), &busy).await? {
         return Ok(Ok(job));
     }
-    let mut wait = StdDuration::from_secs(30);
+    // Nothing says when a busy user is ready, so look again soon.
+    let mut wait = StdDuration::from_millis(if busy.is_empty() { 30_000 } else { 200 });
     if let Some(at) = next_run_after(&mut conn).await? {
         let until = (at - Utc::now()).to_std().unwrap_or(StdDuration::ZERO);
-        wait = wait.min(until.max(StdDuration::from_millis(50)));
+        wait = wait.min(until.max(StdDuration::from_millis(if busy.is_empty() { 50 } else { 200 })));
     }
     Ok(Err(wait))
 }
@@ -461,44 +555,54 @@ impl Job {
 }
 
 async fn record(state: &AppState, job: &Job, outcome: &Outcome, ms: u128) -> sqlx::Result<()> {
-    let mut tx = state.db.begin().await?;
+    let now = Utc::now();
+    let msg = match outcome {
+        // The result is in the library already, so this changes only the job. It needs no turn and no lock of the document.
+        Outcome::Done(note) => {
+            let mut tx = db::begin(&state.db).await?;
+            complete(&mut tx, job.id, note.as_deref(), now).await?;
+            tx.commit().await?;
+            tracing::info!("jobs: {} for {} done in {ms} ms", job.kind, job.target());
+            return Ok(());
+        }
+        // The same. The document stays as it is until the last attempt.
+        Outcome::Retry(msg) if job.attempts < MAX_ATTEMPTS => {
+            let msg = db::clean(msg);
+            let mut tx = db::begin(&state.db).await?;
+            let next = fail(&mut tx, job.id, &msg, true, now).await?;
+            tx.commit().await?;
+            if let FailOutcome::Retry(at) = next {
+                tracing::warn!("jobs: {} for {} failed (attempt {}): {msg} Next attempt at {}", job.kind, job.target(), job.attempts, db::ts(at));
+            }
+            return Ok(());
+        }
+        Outcome::Retry(msg) | Outcome::Fail(msg) => db::clean(msg),
+    };
+    let mut tx = change_with_result(state, job).await?;
     // The document before the job, as when a document is deleted together with its jobs. The other order could
     // make the two wait for each other.
     if let Some(doc_id) = &job.doc_id {
         lock_title(&mut tx, doc_id).await?;
     }
-    let now = Utc::now();
-    match outcome {
-        Outcome::Done(note) => {
-            complete(&mut tx, job.id, note.as_deref(), now).await?;
-            tracing::info!("jobs: {} for {} done in {ms} ms", job.kind, job.target());
-        }
-        Outcome::Retry(msg) => finish_failure(&mut tx, job, &db::clean(msg), true, now).await?,
-        Outcome::Fail(msg) => finish_failure(&mut tx, job, &db::clean(msg), false, now).await?,
-    }
-    tx.commit().await
+    fail(&mut tx, job.id, &msg, false, now).await?;
+    give_up(&mut tx, job, &msg, now).await?;
+    tx.commit().await?;
+    tracing::warn!("jobs: {} for {} failed: {msg}", job.kind, job.target());
+    Ok(())
 }
 
-async fn finish_failure(conn: &mut PgConnection, job: &Job, msg: &str, retryable: bool, now: DateTime<Utc>) -> sqlx::Result<()> {
-    match fail(conn, job.id, msg, retryable, now).await? {
-        FailOutcome::Retry(at) => {
-            tracing::warn!("jobs: {} for {} failed (attempt {}): {msg} Next attempt at {}", job.kind, job.target(), job.attempts, db::ts(at));
-        }
-        FailOutcome::Failed => {
-            tracing::warn!("jobs: {} for {} failed: {msg}", job.kind, job.target());
-            if job.kind == FETCH_FULL_TEXT {
-                return full_text::give_up(conn, job, now).await;
-            }
-            // A feed keeps its row. Its `last_error` was set when the fetch failed. An article is good without its images.
-            if let Some(doc_id) = job.doc_id.as_ref().filter(|_| job.kind != FETCH_IMAGES) {
-                sqlx::query("UPDATE documents SET status = 'failed', error = $1, updated_at = $2 WHERE id = $3")
-                    .bind(msg)
-                    .bind(db::now())
-                    .bind(doc_id)
-                    .execute(conn)
-                    .await?;
-            }
-        }
+/// Shows in the library that a job failed for good.
+async fn give_up(conn: &mut PgConnection, job: &Job, msg: &str, now: DateTime<Utc>) -> sqlx::Result<()> {
+    if job.kind == FETCH_FULL_TEXT {
+        return full_text::give_up(conn, job, now).await;
+    }
+    // A feed keeps its row. Its `last_error` was set when the fetch failed, if the user was not busy then.
+    if let Some(feed_id) = &job.feed_id {
+        sqlx::query("UPDATE feeds SET last_error = coalesce(last_error, $1) WHERE id = $2 AND user_id = $3").bind(msg).bind(feed_id).bind(&job.user_id).execute(&mut *conn).await?;
+    }
+    // An article is good without its images.
+    if let Some(doc_id) = job.doc_id.as_ref().filter(|_| job.kind != FETCH_IMAGES) {
+        sqlx::query("UPDATE documents SET status = 'failed', error = $1, updated_at = $2 WHERE id = $3").bind(msg).bind(db::now()).bind(doc_id).execute(conn).await?;
     }
     Ok(())
 }
@@ -641,7 +745,7 @@ async fn read_html(state: &AppState, job: &Job) -> Outcome {
 
 /// Stores a page. The job is done in the same transaction, so a page that is stored is never read again.
 async fn store_article(state: &AppState, job: &Job, url: &str, page_url: &str, parsed: parser::Parsed) -> sqlx::Result<Option<String>> {
-    let mut tx = state.db.begin().await?;
+    let mut tx = change_with_result(state, job).await?;
     let Some(title) = lock_title(&mut tx, job.doc()).await? else { return Ok(Some("the document was deleted".into())) };
     // The parser gives the address as the title of a page that has none.
     let page_title = if parsed.title == page_url { String::new() } else { db::clean(parsed.title) };
@@ -713,26 +817,15 @@ async fn refresh_feed(state: &AppState, job: &Job) -> Outcome {
     };
     match feeds::fetch_feed(&state.http, &url).await {
         Ok((final_url, feed)) => {
-            // The address that answered is kept, unless the user has another subscription to it.
-            let _ = sqlx::query("UPDATE feeds f SET url = $1 WHERE id = $2 AND NOT EXISTS (SELECT 1 FROM feeds o WHERE o.user_id = f.user_id AND o.url = $1)")
-                .bind(&final_url)
-                .bind(feed_id)
-                .execute(&state.db)
-                .await;
-            let _ = sqlx::query("UPDATE feeds SET site_url = coalesce(site_url, $1) WHERE id = $2")
-                .bind(feeds::feed_site_url(&feed).map(db::clean))
-                .bind(feed_id)
-                .execute(&state.db)
-                .await;
             // A new subscription starts with its 20 most recent items.
-            match feeds::store_entries(state, feed_id, &title, &feed, 20).await {
+            match feeds::store_entries(state, Some((job, &final_url)), feed_id, &title, &feed, 20).await {
                 Ok(n) => Outcome::Done(Some(format!("{n} items"))),
                 Err(e) => Outcome::Retry(format!("Margin could not store the feed ({e:#}).")),
             }
         }
         Err(e) => {
             tracing::debug!("feed {url}: {e:#}");
-            feeds::set_error(state, feed_id, &e).await;
+            feeds::set_error(state, Some(PATIENCE.0), &job.user_id, feed_id, &e).await;
             let (msg, retry) = classify_fetch_error(&e);
             if retry { Outcome::Retry(msg) } else { Outcome::Fail(feeds::error_text(&e)) }
         }
@@ -783,7 +876,7 @@ async fn import_content(state: &AppState, job: &Job) -> Outcome {
 /// Stores a page from the ZIP, and the end of the job in the same transaction. The title from the CSV stays.
 /// Returns a note if the document is gone.
 async fn store_page(state: &AppState, job: &Job, page: content::Page) -> sqlx::Result<Option<String>> {
-    let mut tx = state.db.begin().await?;
+    let mut tx = change(state, job).await?;
     let Some(title) = lock_title(&mut tx, job.doc()).await? else { return Ok(Some("the document was deleted".into())) };
     let sql = format!(
         "UPDATE documents SET content_html = $1, word_count = $2, {}, {}, status = 'ready', error = NULL, updated_at = $5 WHERE id = $6 RETURNING author",
@@ -809,7 +902,7 @@ async fn store_page(state: &AppState, job: &Job, page: content::Page) -> sqlx::R
 /// Makes the document a PDF with this file, and queues the job that reads its text. The document stays `processing`.
 /// Returns a note if the document is gone.
 async fn store_pdf_file(state: &AppState, job: &Job, user: &UserId, file: &blobs::Stored) -> sqlx::Result<Option<String>> {
-    let mut tx = state.db.begin().await?;
+    let mut tx = change(state, job).await?;
     let Some(title) = lock_title(&mut tx, job.doc()).await? else { return Ok(Some("the document was deleted".into())) };
     let url: Option<String> = sqlx::query_scalar("UPDATE documents SET category = 'pdf', file_hash = $1, file_size = $2, updated_at = $3 WHERE id = $4 RETURNING url")
         .bind(&file.hash)
@@ -828,7 +921,7 @@ async fn store_pdf_file(state: &AppState, job: &Job, user: &UserId, file: &blobs
 /// Queues the fetch from the web that the document would have had without the ZIP, and ends this job.
 async fn fetch_instead(state: &AppState, job: &Job, user: &UserId, why: &str) -> Outcome {
     let work = async {
-        let mut tx = state.db.begin().await?;
+        let mut tx = change(state, job).await?;
         if lock_title(&mut tx, job.doc()).await?.is_none() {
             return Ok("the document was deleted".to_string());
         }
@@ -981,7 +1074,7 @@ async fn extract_pdf(state: &AppState, config: &Config, job: &Job) -> Outcome {
 
 /// Stores the text of a PDF, and the end of the job in the same transaction. Returns the note of the job.
 async fn store_pdf_text(state: &AppState, job: &Job, title: &str, text: pdf::PdfText, note: Option<String>) -> sqlx::Result<Option<String>> {
-    let mut tx = state.db.begin().await?;
+    let mut tx = change_with_result(state, job).await?;
     let Some(current) = lock_title(&mut tx, job.doc()).await? else { return Ok(Some("the document was deleted".into())) };
     // The title from the PDF replaces the file name, but not a title that the user changed.
     let keep = job.payload.as_ref().is_some_and(|p| p["keep_title"] == true);
@@ -1011,13 +1104,13 @@ async fn store_pdf_text(state: &AppState, job: &Job, title: &str, text: pdf::Pdf
 
 /// A PDF whose text could not be read is still readable. Only its search text is missing.
 async fn pdf_without_text(state: &AppState, job: &Job, note: &str) -> Outcome {
-    let res = sqlx::query("UPDATE documents SET status = 'ready', error = NULL, updated_at = $1 WHERE id = $2")
-        .bind(db::now())
-        .bind(job.doc())
-        .execute(&state.db)
-        .await;
-    match res {
-        Ok(_) => Outcome::Done(Some(note.to_string())),
+    let store = async {
+        let mut tx = change_with_result(state, job).await?;
+        sqlx::query("UPDATE documents SET status = 'ready', error = NULL, updated_at = $1 WHERE id = $2").bind(db::now()).bind(job.doc()).execute(&mut *tx).await?;
+        tx.commit().await
+    };
+    match store.await {
+        Ok(()) => Outcome::Done(Some(note.to_string())),
         Err(e) => Outcome::Retry(format!("Margin could not store the document ({e}).")),
     }
 }
@@ -1068,18 +1161,18 @@ mod tests {
         let b = enqueue(conn, &db.owner, EXTRACT_PDF, "b", Some(&pdf_payload("B")), t0()).await.unwrap();
         let c = enqueue(conn, &db.owner, FETCH_ARTICLE, "c", None, t0()).await.unwrap();
         let now = t0() + Duration::seconds(1);
-        let first = claim_next(conn, now).await.unwrap().unwrap();
+        let first = claim_next(conn, now, &[]).await.unwrap().unwrap();
         assert_eq!((first.id, first.doc_id.as_deref(), first.attempts), (a, Some("a"), 1));
         assert_eq!(status(conn, a).await, "running");
-        let second = claim_next(conn, now).await.unwrap().unwrap();
+        let second = claim_next(conn, now, &[]).await.unwrap().unwrap();
         assert_eq!((second.id, second.kind.as_str()), (b, EXTRACT_PDF));
         assert_eq!(second.payload, Some(pdf_payload("B")));
-        assert_eq!(claim_next(conn, now).await.unwrap().unwrap().id, c);
+        assert_eq!(claim_next(conn, now, &[]).await.unwrap().unwrap().id, c);
         // A running job is never taken again.
-        assert_eq!(claim_next(conn, now).await.unwrap(), None);
+        assert_eq!(claim_next(conn, now, &[]).await.unwrap(), None);
         complete(conn, a, None, now).await.unwrap();
         assert_eq!(status(conn, a).await, "done");
-        assert_eq!(claim_next(conn, now).await.unwrap(), None);
+        assert_eq!(claim_next(conn, now, &[]).await.unwrap(), None);
     }
 
     #[tokio::test]
@@ -1088,9 +1181,9 @@ mod tests {
         let conn = &mut *db.pool.acquire().await.unwrap();
         let id = enqueue(conn, &db.owner, FETCH_ARTICLE, "a", None, t0()).await.unwrap();
         run_at(conn, id, t0() + Duration::seconds(30)).await;
-        assert_eq!(claim_next(conn, t0()).await.unwrap(), None);
+        assert_eq!(claim_next(conn, t0(), &[]).await.unwrap(), None);
         assert_eq!(next_run_after(conn).await.unwrap(), Some(t0() + Duration::seconds(30)));
-        assert_eq!(claim_next(conn, t0() + Duration::seconds(30)).await.unwrap().unwrap().id, id);
+        assert_eq!(claim_next(conn, t0() + Duration::seconds(30), &[]).await.unwrap().unwrap().id, id);
         assert_eq!(next_run_after(conn).await.unwrap(), None);
     }
 
@@ -1102,13 +1195,13 @@ mod tests {
         let mut now = t0();
         let mut delays = vec![];
         for attempt in 1..=MAX_ATTEMPTS {
-            let job = claim_next(conn, now).await.unwrap().expect("the job runs again");
+            let job = claim_next(conn, now, &[]).await.unwrap().expect("the job runs again");
             assert_eq!(job.attempts, attempt);
             match fail(conn, id, "no network", true, now).await.unwrap() {
                 FailOutcome::Retry(at) => {
                     delays.push((at - now).num_seconds());
                     // Not before its time.
-                    assert_eq!(claim_next(conn, at - Duration::milliseconds(1)).await.unwrap(), None);
+                    assert_eq!(claim_next(conn, at - Duration::milliseconds(1), &[]).await.unwrap(), None);
                     now = at;
                 }
                 FailOutcome::Failed => assert_eq!(attempt, MAX_ATTEMPTS),
@@ -1118,7 +1211,7 @@ mod tests {
         assert_eq!(status(conn, id).await, "failed");
         let err: String = sqlx::query_scalar("SELECT error FROM jobs WHERE id = $1").bind(id).fetch_one(&mut *conn).await.unwrap();
         assert_eq!(err, "no network");
-        assert_eq!(claim_next(conn, now + Duration::days(1)).await.unwrap(), None);
+        assert_eq!(claim_next(conn, now + Duration::days(1), &[]).await.unwrap(), None);
     }
 
     #[tokio::test]
@@ -1126,7 +1219,7 @@ mod tests {
         let db = db().await;
         let conn = &mut *db.pool.acquire().await.unwrap();
         let id = enqueue(conn, &db.owner, FETCH_ARTICLE, "a", None, t0()).await.unwrap();
-        claim_next(conn, t0()).await.unwrap().unwrap();
+        claim_next(conn, t0(), &[]).await.unwrap().unwrap();
         assert_eq!(fail(conn, id, "not found", false, t0()).await.unwrap(), FailOutcome::Failed);
         assert_eq!(status(conn, id).await, "failed");
     }
@@ -1137,12 +1230,12 @@ mod tests {
         let conn = &mut *db.pool.acquire().await.unwrap();
         let a = enqueue(conn, &db.owner, FETCH_ARTICLE, "a", None, t0()).await.unwrap();
         let b = enqueue(conn, &db.owner, FETCH_ARTICLE, "b", None, t0()).await.unwrap();
-        claim_next(conn, t0()).await.unwrap().unwrap();
+        claim_next(conn, t0(), &[]).await.unwrap().unwrap();
         assert_eq!(reset_running(conn).await.unwrap(), 1);
         assert_eq!(status(conn, a).await, "queued");
         assert!(has_active_job(conn, "a").await.unwrap());
         // The interrupted job keeps its place at the front.
-        let job = claim_next(conn, t0()).await.unwrap().unwrap();
+        let job = claim_next(conn, t0(), &[]).await.unwrap().unwrap();
         assert_eq!((job.id, job.attempts), (a, 2));
         assert_eq!(status(conn, b).await, "queued");
     }
@@ -1157,7 +1250,7 @@ mod tests {
         let n = db.count("SELECT count(*) FROM jobs").await;
         assert_eq!(n, 1);
         assert!(!has_active_job(conn, "a").await.unwrap());
-        assert_eq!(claim_next(conn, t0()).await.unwrap().unwrap().doc_id.as_deref(), Some("b"));
+        assert_eq!(claim_next(conn, t0(), &[]).await.unwrap().unwrap().doc_id.as_deref(), Some("b"));
     }
 
     #[tokio::test]
@@ -1166,7 +1259,7 @@ mod tests {
         let conn = &mut *db.pool.acquire().await.unwrap();
         let a = enqueue(conn, &db.owner, FETCH_ARTICLE, "a", None, t0()).await.unwrap();
         enqueue(conn, &db.owner, FETCH_ARTICLE, "b", None, t0()).await.unwrap();
-        claim_next(conn, t0()).await.unwrap();
+        claim_next(conn, t0(), &[]).await.unwrap();
         complete(conn, a, None, t0()).await.unwrap();
         assert_eq!(prune(conn, 30, t0() + Duration::days(31)).await.unwrap(), 1);
         let n = db.count("SELECT count(*) FROM jobs").await;
@@ -1181,13 +1274,13 @@ mod tests {
         let low2 = enqueue_with(conn, &db.owner, FETCH_ARTICLE, Target::Doc("b"), None, PRIORITY_LOW, t0()).await.unwrap();
         let normal = enqueue(conn, &db.owner, FETCH_ARTICLE, "c", None, t0() + Duration::seconds(5)).await.unwrap();
         let now = t0() + Duration::seconds(10);
-        assert_eq!(claim_next(conn, now).await.unwrap().unwrap().id, normal);
-        assert_eq!(claim_next(conn, now).await.unwrap().unwrap().id, low1);
+        assert_eq!(claim_next(conn, now, &[]).await.unwrap().unwrap().id, normal);
+        assert_eq!(claim_next(conn, now, &[]).await.unwrap().unwrap().id, low1);
         // A normal job that waits for a retry does not block the low ones.
         let id = enqueue(conn, &db.owner, FETCH_ARTICLE, "c", None, now).await.unwrap();
         run_at(conn, id, now + Duration::seconds(60)).await;
-        assert_eq!(claim_next(conn, now).await.unwrap().unwrap().id, low2);
-        assert_eq!(claim_next(conn, now + Duration::seconds(60)).await.unwrap().unwrap().id, id);
+        assert_eq!(claim_next(conn, now, &[]).await.unwrap().unwrap().id, low2);
+        assert_eq!(claim_next(conn, now + Duration::seconds(60), &[]).await.unwrap().unwrap().id, id);
     }
 
     #[tokio::test]
@@ -1198,12 +1291,12 @@ mod tests {
         let link = enqueue_with(conn, &db.owner, FETCH_ARTICLE, Target::Doc("a"), None, PRIORITY_LOW, t0()).await.unwrap();
         let id = enqueue_with(conn, &db.owner, REFRESH_FEED, Target::Feed("f"), None, PRIORITY_FEED, t0()).await.unwrap();
         // An imported feed goes before the older links of an import.
-        let job = claim_next(conn, t0()).await.unwrap().unwrap();
+        let job = claim_next(conn, t0(), &[]).await.unwrap().unwrap();
         assert_eq!((job.id, job.doc_id, job.feed_id.as_deref()), (id, None, Some("f")));
         db.run("DELETE FROM feeds WHERE id = 'f'").await;
         let n = db.count("SELECT count(*) FROM jobs WHERE feed_id IS NOT NULL").await;
         assert_eq!(n, 0);
-        assert_eq!(claim_next(conn, t0()).await.unwrap().unwrap().id, link);
+        assert_eq!(claim_next(conn, t0(), &[]).await.unwrap().unwrap().id, link);
     }
 
     #[test]
@@ -1236,7 +1329,7 @@ mod tests {
             let job = {
                 let conn = &mut *db.pool.acquire().await.unwrap();
                 enqueue(conn, &db.owner, EXTRACT_PDF, "a", Some(&payload), t0()).await.unwrap();
-                claim_next(conn, t0()).await.unwrap().unwrap()
+                claim_next(conn, t0(), &[]).await.unwrap().unwrap()
             };
             let text = pdf::PdfText { title: Some("From the PDF".into()), text: "words".into(), pages: 2, failed_pages: 1 };
             let note = Some("a note".to_string());
@@ -1260,7 +1353,7 @@ mod tests {
             let job = {
                 let conn = &mut *db.pool.acquire().await.unwrap();
                 enqueue(conn, &db.owner, EXTRACT_PDF, doc, Some(&pdf_payload(if doc == "a" { "file name" } else { "b" })), t0()).await.unwrap();
-                claim_next(conn, t0()).await.unwrap().unwrap()
+                claim_next(conn, t0(), &[]).await.unwrap().unwrap()
             };
             let text = pdf::PdfText { title: Some("From the PDF".into()), text: "words".into(), pages: 1, failed_pages: 0 };
             store_pdf_text(&state, &job, if doc == "a" { "file name" } else { "b" }, text, None).await.unwrap();
@@ -1302,7 +1395,7 @@ mod tests {
                 let pool = db.pool.clone();
                 tokio::spawn(async move {
                     let mut mine = vec![];
-                    while let Some(job) = claim_next(&mut *pool.acquire().await.unwrap(), t0()).await.unwrap() {
+                    while let Some(job) = claim_next(&mut *pool.acquire().await.unwrap(), t0(), &[]).await.unwrap() {
                         mine.push(job.id);
                     }
                     mine
@@ -1325,13 +1418,26 @@ mod tests {
         let mut one = db.pool.begin().await.unwrap();
         let a = enqueue(&mut *db.pool.acquire().await.unwrap(), &db.owner, FETCH_ARTICLE, "a", None, t0()).await.unwrap();
         let b = enqueue(&mut *db.pool.acquire().await.unwrap(), &db.owner, FETCH_ARTICLE, "b", None, t0()).await.unwrap();
-        assert_eq!(claim_next(&mut one, t0()).await.unwrap().unwrap().id, a);
+        assert_eq!(claim_next(&mut one, t0(), &[]).await.unwrap().unwrap().id, a);
         // The first claim is not committed yet.
         let mut two = db.pool.acquire().await.unwrap();
-        assert_eq!(claim_next(&mut two, t0()).await.unwrap().unwrap().id, b);
-        assert_eq!(claim_next(&mut two, t0()).await.unwrap(), None);
+        assert_eq!(claim_next(&mut two, t0(), &[]).await.unwrap().unwrap().id, b);
+        assert_eq!(claim_next(&mut two, t0(), &[]).await.unwrap(), None);
         one.rollback().await.unwrap();
-        assert_eq!(claim_next(&mut two, t0()).await.unwrap().unwrap().id, a);
+        assert_eq!(claim_next(&mut two, t0(), &[]).await.unwrap().unwrap().id, a);
+    }
+
+    #[tokio::test]
+    async fn a_job_that_gives_way_waits_and_had_its_turn() {
+        let db = db().await;
+        let conn = &mut *db.pool.acquire().await.unwrap();
+        let id = enqueue(conn, &db.owner, FETCH_ARTICLE, "a", None, t0()).await.unwrap();
+        claim_next(conn, t0(), &[]).await.unwrap().unwrap();
+        give_way(conn, id, t0() + Duration::seconds(5)).await.unwrap();
+        assert_eq!(claim_next(conn, t0() + Duration::seconds(4), &[]).await.unwrap(), None);
+        let started: Option<DateTime<Utc>> = sqlx::query_scalar("SELECT started_at FROM jobs").fetch_one(&mut *conn).await.unwrap();
+        assert_eq!(started, Some(t0()));
+        assert_eq!(claim_next(conn, t0() + Duration::seconds(5), &[]).await.unwrap().unwrap().attempts, 1);
     }
 
     #[tokio::test]
@@ -1339,13 +1445,13 @@ mod tests {
         let db = db().await;
         let conn = &mut *db.pool.acquire().await.unwrap();
         let id = enqueue(conn, &db.owner, FETCH_ARTICLE, "a", None, t0()).await.unwrap();
-        claim_next(conn, t0()).await.unwrap().unwrap();
-        put_back(conn, id).await.unwrap();
-        let job = claim_next(conn, t0()).await.unwrap().unwrap();
+        claim_next(conn, t0(), &[]).await.unwrap().unwrap();
+        put_back_job(conn, id).await.unwrap();
+        let job = claim_next(conn, t0(), &[]).await.unwrap().unwrap();
         assert_eq!((job.id, job.attempts), (id, 1));
         // A job that is done stays done.
         complete(conn, id, None, t0()).await.unwrap();
-        put_back(conn, id).await.unwrap();
+        put_back_job(conn, id).await.unwrap();
         assert_eq!(status(conn, id).await, "done");
     }
 
@@ -1355,9 +1461,9 @@ mod tests {
         let conn = &mut *db.pool.acquire().await.unwrap();
         let ids = ["c", "a", "b"].map(String::from);
         enqueue_articles(conn, &db.owner, &ids, &[Some(article_payload("C")), None, None], t0()).await.unwrap();
-        let first = claim_next(conn, t0()).await.unwrap().unwrap();
+        let first = claim_next(conn, t0(), &[]).await.unwrap().unwrap();
         assert_eq!((first.doc_id.as_deref(), first.first_title().as_deref()), (Some("c"), Some("C")));
-        assert_eq!(claim_next(conn, t0()).await.unwrap().unwrap().doc_id.as_deref(), Some("a"));
+        assert_eq!(claim_next(conn, t0(), &[]).await.unwrap().unwrap().doc_id.as_deref(), Some("a"));
         // The payload of a job without one is empty, not a JSON null.
         assert_eq!(db.count("SELECT count(*) FROM jobs WHERE payload IS NULL").await, 2);
     }
@@ -1383,7 +1489,7 @@ mod tests {
                 enqueue(conn, &big, FETCH_ARTICLE, "a", None, t0()).await.unwrap();
             }
             now += Duration::seconds(1);
-            let job = claim_next(conn, now).await.unwrap().unwrap();
+            let job = claim_next(conn, now, &[]).await.unwrap().unwrap();
             complete(conn, job.id, None, now).await.unwrap();
             order.push(job.doc_id.unwrap());
         }

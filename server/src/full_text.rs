@@ -129,7 +129,7 @@ pub async fn run(state: &AppState, job: &Job) -> Outcome {
 
 /// Decides between the page and the text of the feed, and ends the job in the same transaction. Returns the note of the job.
 async fn store(state: &AppState, job: &Job, page: Option<Page>) -> sqlx::Result<String> {
-    let mut tx = state.db.begin().await?;
+    let mut tx = jobs::change_with_result(state, job).await?;
     let row: Option<(String, i64, bool)> = sqlx::query_as(
         "SELECT title, word_count, deleted_at IS NOT NULL FROM documents WHERE id = $1 AND user_id = $2 AND full_text = 'pending' FOR NO KEY UPDATE",
     )

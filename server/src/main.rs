@@ -19,6 +19,7 @@ mod jobs;
 mod net;
 mod parser;
 mod pdf;
+mod sync;
 #[cfg(test)]
 mod address_tests;
 #[cfg(test)]
@@ -42,6 +43,8 @@ mod metadata_tests;
 #[cfg(test)]
 mod pdf_files_tests;
 #[cfg(test)]
+mod sync_tests;
+#[cfg(test)]
 mod testdb;
 
 use sqlx::PgPool;
@@ -64,6 +67,14 @@ pub struct AppState {
     pub open_registration: bool,
     /// Wakes the job worker. Call it after the transaction that adds a job is committed.
     pub jobs: Arc<tokio::sync::Notify>,
+    /// One change of a library at a time. See `db::change`.
+    pub turns: db::Turns,
+    /// Held for reading while an import is stored in parts. Its ZIP file must stay until the last part is there.
+    pub importing: Arc<tokio::sync::RwLock<()>>,
+    /// The users with an import that is being stored: one at a time.
+    pub imports: db::Turns,
+    /// Documents that were opened during a long change of their user.
+    pub opened: db::Opened,
 }
 
 /// An environment variable. An empty one counts as not set: Compose passes on empty values.
@@ -103,7 +114,7 @@ fn main() -> anyhow::Result<()> {
     if args.get(1).map(String::as_str) == Some("healthcheck") {
         std::process::exit(healthcheck());
     }
-    if let Some("reset-password" | "list-users") = args.get(1).map(String::as_str) {
+    if let Some("reset-password" | "list-users" | "restart-sync") = args.get(1).map(String::as_str) {
         std::process::exit(users_cli(&args[1..]));
     }
     run(args)
@@ -139,6 +150,7 @@ async fn users_cli(args: &[String]) -> i32 {
         // No migration: that is for the server, when it starts.
         let pool = db::connect(db::options_from_env()?, Duration::from_secs(5)).await?;
         match reset {
+            _ if args[0] == "restart-sync" => sync::restart_cli(&pool).await,
             Some((email, enable)) => accounts::reset_password_cli(&pool, &email, enable).await,
             None => accounts::list_users_cli(&pool).await,
         }
@@ -244,7 +256,7 @@ async fn serve() -> anyhow::Result<()> {
     jobs::prune(&mut conn, 30, chrono::Utc::now()).await?;
     drop(conn);
     let auth = Arc::new(auth::Auth::new(setup_token(), trust_proxy));
-    let state = AppState { db: pool, http, data_dir, auth, open_registration, jobs: Arc::new(tokio::sync::Notify::new()) };
+    let state = AppState { db: pool, http, data_dir, auth, open_registration, jobs: Arc::default(), turns: db::Turns::default(), importing: Arc::default(), imports: db::Turns::default(), opened: db::Opened::default() };
 
     // Before the worker and the first request: a file that no import knows is a leftover now, not an upload in progress.
     content::clean_up(&state).await;
@@ -276,6 +288,9 @@ async fn serve() -> anyhow::Result<()> {
                 if let Err(e) = auth::prune(&mut conn).await {
                     tracing::warn!("could not remove old sessions: {e}");
                 }
+            }
+            if let Err(e) = sync::prune(&bg).await {
+                tracing::warn!("could not forget old deletions: {e}");
             }
             tokio::time::sleep(Duration::from_secs(15 * 60)).await;
         }

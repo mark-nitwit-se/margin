@@ -76,8 +76,8 @@ impl StoredZip {
         &self.rel
     }
 
-    /// Leaves the file on the disk. Call this when an import that points to it is committed.
-    pub fn keep(mut self) {
+    /// Leaves the file on the disk. Call this when the first part of an import that points to it is committed.
+    pub fn keep(&mut self) {
         self.kept = true;
     }
 }
@@ -206,6 +206,9 @@ fn page(raw: &str) -> Option<Page> {
 
 /// Deletes the ZIP of each import that has no `import_content` job left to run.
 pub async fn remove_finished(state: &AppState) {
+    // An import is being stored: the jobs of its next part are not there yet. This runs again after the next job, and with the
+    // feeds every 15 minutes.
+    let Ok(_none) = state.importing.try_write() else { return };
     // The row first: a file that is left by a crash in between is found at the next start.
     let done: sqlx::Result<Vec<Option<String>>> = sqlx::query_scalar(
         "UPDATE imports i SET content_path = NULL FROM (SELECT id, content_path FROM imports WHERE content_path IS NOT NULL) old

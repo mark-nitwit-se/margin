@@ -1,15 +1,17 @@
 //! The database: connection, migrations, first data and the search index.
 
 use crate::auth::UserId;
+use crate::AppState;
 use anyhow::{anyhow, bail, Result};
 use chrono::{DateTime, SecondsFormat, SubsecRound, Utc};
 use sqlx::postgres::{PgConnectOptions, PgPool, PgPoolOptions};
-use sqlx::{ConnectOptions, Connection, PgConnection};
-use std::collections::HashSet;
+use sqlx::{ConnectOptions, Connection, PgConnection, Postgres, Transaction};
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::str::FromStr;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock, Mutex, Weak};
 use std::time::Duration;
+use tokio::sync::OwnedMutexGuard;
 use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
 
 /// The database of docker-compose.dev.yml. The server uses it when nothing else is set.
@@ -117,6 +119,151 @@ pub fn clean_tags(tags: &[String]) -> Vec<String> {
     tags.sort();
     tags.dedup();
     tags
+}
+
+/// The turns of the users of this server: one change of a library at a time. See `change`.
+#[derive(Clone, Default)]
+pub struct Turns(Arc<Mutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>>);
+
+impl Turns {
+    fn of(&self, user: &UserId) -> Arc<tokio::sync::Mutex<()>> {
+        let mut all = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(turn) = all.get(user.as_str()).and_then(Weak::upgrade) {
+            return turn;
+        }
+        // Those that nobody has or waits for.
+        all.retain(|_, turn| turn.strong_count() > 0);
+        let turn = Arc::default();
+        all.insert(user.as_str().into(), Arc::downgrade(&turn));
+        turn
+    }
+
+    /// Takes the turn if nobody has it.
+    pub fn try_take(&self, user: &UserId) -> Option<OwnedMutexGuard<()>> {
+        self.of(user).try_lock_owned().ok()
+    }
+
+    /// The users whose library is being changed now.
+    pub fn busy(&self) -> Vec<String> {
+        let all = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        all.iter().filter(|(_, turn)| turn.upgrade().is_some_and(|t| t.try_lock().is_err())).map(|(user, _)| user.clone()).collect()
+    }
+}
+
+/// The documents that a user opened during a long change, until the mark can be stored. One task for each user writes all of
+/// them when it is their turn, so there is never more than one task that waits for a user.
+#[derive(Clone, Default)]
+pub struct Opened(Arc<Mutex<HashMap<String, HashMap<String, DateTime<Utc>>>>>);
+
+impl Opened {
+    /// The most marks that wait, of all users together. One more is not kept.
+    pub const MOST: usize = 1000;
+
+    /// Keeps a mark. True if this is the first one of the user: then start the task that calls `take`.
+    pub fn add(&self, user: &UserId, doc: String, at: DateTime<Utc>) -> bool {
+        let mut all = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let full = all.values().map(HashMap::len).sum::<usize>() >= Self::MOST;
+        match all.get_mut(user.as_str()) {
+            Some(docs) => {
+                if !full || docs.contains_key(&doc) {
+                    docs.insert(doc, at);
+                }
+                false
+            }
+            None if full => false,
+            None => all.insert(user.as_str().into(), HashMap::from([(doc, at)])).is_none(),
+        }
+    }
+
+    /// The marks of a user. The next one needs a task again.
+    pub fn take(&self, user: &UserId) -> HashMap<String, DateTime<Utc>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).remove(user.as_str()).unwrap_or_default()
+    }
+
+    #[cfg(test)]
+    pub fn count(&self) -> usize {
+        self.0.lock().unwrap().values().map(HashMap::len).sum()
+    }
+}
+
+/// A transaction that changes the library of a user, and the turn of that user. Both end together, also when this is dropped
+/// because of an error. The fields are dropped in this order.
+pub struct Change {
+    tx: Transaction<'static, Postgres>,
+    _turn: OwnedMutexGuard<()>,
+}
+
+impl Change {
+    pub async fn commit(self) -> sqlx::Result<()> {
+        self.tx.commit().await
+    }
+}
+
+impl std::ops::Deref for Change {
+    type Target = PgConnection;
+    fn deref(&self) -> &PgConnection {
+        &self.tx
+    }
+}
+
+impl std::ops::DerefMut for Change {
+    fn deref_mut(&mut self) -> &mut PgConnection {
+        &mut self.tx
+    }
+}
+
+/// How long a statement of a change waits for a row that somebody else has. In one server the turns leave little to wait
+/// for. A second server on the same database does not know them, and must not use up the connections of this one.
+#[cfg(not(test))]
+const BEGIN: &str = "BEGIN; SET LOCAL lock_timeout = '5s'";
+#[cfg(test)]
+const BEGIN: &str = "BEGIN; SET LOCAL lock_timeout = '2s'";
+
+/// True if a statement waited for longer than that.
+pub fn waited_too_long(e: &sqlx::Error) -> bool {
+    e.as_database_error().and_then(|d| d.code()).as_deref() == Some("55P03")
+}
+
+/// Starts a transaction that changes something in the library of this user. Every change of a library starts with this, also
+/// one of a single statement. Do not start a second one before the first has ended: it would wait for ever.
+///
+/// The triggers of `0015_sync.sql` lock the counter of the user at the first change, and until the transaction ends. So
+/// two changes of one user never run at the same time, and this makes the second one wait in the right place:
+/// - It waits for its turn before it takes a connection. The connections are for all users, and one user with a long change
+///   and some more requests would have them all. Never call this while you hold a connection.
+/// - It locks the counter before everything else. A transaction that locks a document first, and then waits for the counter,
+///   would stop one that has the counter and waits for the document.
+///
+/// A change that forgets this still gets its number, but a request can fail when two run at the same time.
+pub async fn change(state: &AppState, user: &UserId) -> sqlx::Result<Change> {
+    let turn = state.turns.of(user).lock_owned().await;
+    begin_change(state, user, turn).await
+}
+
+/// The same if it is the turn of the user within `patience`. Otherwise `None`.
+pub async fn change_within(state: &AppState, user: &UserId, patience: Duration) -> sqlx::Result<Option<Change>> {
+    match tokio::time::timeout(patience, state.turns.of(user).lock_owned()).await {
+        Ok(turn) => begin_change(state, user, turn).await.map(Some),
+        Err(_) => Ok(None),
+    }
+}
+
+/// Starts a transaction that changes nothing in a library and can wait for a row, with the same limit.
+pub async fn begin(pool: &PgPool) -> sqlx::Result<Transaction<'static, Postgres>> {
+    pool.begin_with(BEGIN).await
+}
+
+async fn begin_change(state: &AppState, user: &UserId, turn: OwnedMutexGuard<()>) -> sqlx::Result<Change> {
+    let mut tx = begin(&state.db).await?;
+    lock_counter(&mut tx, user).await?;
+    Ok(Change { tx, _turn: turn })
+}
+
+/// Locks the counter of a user until the transaction ends. For a transaction that does not come from `change`: the commands
+/// `import-sqlite` and `restart-sync`, which are processes of their own.
+pub async fn lock_counter(conn: &mut PgConnection, user: &UserId) -> sqlx::Result<()> {
+    sqlx::query("SELECT 1 FROM sync_state WHERE user_id = $1 FOR NO KEY UPDATE").bind(user).execute(conn).await?;
+    Ok(())
 }
 
 /// Things that must not happen twice at the same time in the library of one user. The lock is held until the
@@ -310,6 +457,7 @@ pub async fn prepare(pool: &PgPool) -> Result<()> {
     }
     let mut tx = pool.begin().await?;
     lock_server(&mut tx, ServerLock::Startup).await?;
+    crate::sync::notice_a_copy(pool).await?;
     // The owner of a new server gets the built-in views here. Other users get them with their account.
     let new_users: Vec<UserId> = sqlx::query_scalar(
         "SELECT id FROM users u WHERE NOT EXISTS (SELECT 1 FROM user_settings s WHERE s.user_id = u.id AND s.key = 'views_seeded')",
@@ -531,7 +679,11 @@ mod tests {
             ("SELECT count(*) FROM jobs JOIN users u ON u.id = user_id", 2),
             ("SELECT count(*) FROM highlights", 1),
             ("SELECT count(*) FROM user_settings JOIN users u ON u.id = user_id WHERE key = 'client' AND value->>'font' = 'mono'", 1),
-            ("SELECT count(*) FROM settings", 1),
+            ("SELECT count(*) FROM settings WHERE key = 'search_config'", 1),
+            // Each user has a counter, and a client that has seen numbers of this server before starts again.
+            ("SELECT count(*) FROM sync_state JOIN users u ON u.id = user_id WHERE pruned_rev > 0", 1),
+            ("SELECT count(*) FROM highlights JOIN users u ON u.id = user_id WHERE rev = 0", 1),
+            ("SELECT count(*) FROM documents WHERE rev = 0 AND content_rev = 0", 2),
         ] {
             assert_eq!(db.count(sql).await, n, "{sql}");
         }

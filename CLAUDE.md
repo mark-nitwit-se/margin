@@ -17,7 +17,7 @@ A self-hosted read-later app in the style of Readwise Reader: save links, PDFs a
 - **PostgreSQL is the only database.** SQLite stays in `convert.rs` only, to bring in an old library.
 - **One Docker image** (server plus web UI) with a Postgres container, started from `docker-compose.yml` and a `.env` file. The public server will run the same image.
 - **Many users on each server,** self-hosted too. The owner invites others. Do not add code that assumes one user.
-- **Clients will keep a local copy** and sync, so they work offline. Not built yet.
+- **Clients will keep a local copy** and sync, so they work offline. The server part is built (see "Sync"), the client is not.
 
 ## Layout
 
@@ -48,6 +48,8 @@ A self-hosted read-later app in the style of Readwise Reader: save links, PDFs a
 | `server/src/api_token_tests.rs` | What an API token can do, and that every other route refuses it |
 | `server/src/metadata_tests.rs` | Edits of metadata, and that no job overwrites them |
 | `server/src/isolation_tests.rs` | Tries every route as another user |
+| `server/src/sync.rs` | What changed since a number (`GET /api/sync`), and the content of many documents for a local copy |
+| `server/src/sync_tests.rs` | Which statement gives which row a new number, and a client that must end with what the lists say |
 | `server/src/filter.rs` | Query language of filtered views, compiled to SQL |
 | `scripts/` | Backup and restore of a Compose installation (bash, also works with the 3.2 of macOS) |
 | `app/` | UI: Svelte 5 (runes) + TypeScript + Vite |
@@ -104,6 +106,10 @@ On this machine a hook blocks type checks, tests and builds unless the Bash time
 - **Downloads go by ticket.** A browser cannot send the session with a download, so `POST /api/exports` gives an address with a ticket: for one export of one user, once, and only when it starts within 60 seconds. `export_tickets` has only the hash. A new export goes through this too: add it to `What` in `exports.rs`, stream it in batches, and have `user_id` in each query. In the UI: `api.exportUrl`, then `download` in `util.ts`. The format of the Markdown is in `exports.rs` and in `notebookMarkdown` (`highlight.ts`): change both.
 - **Never log** a password, a token, or a link with a token or a ticket in it.
 - **Database.** `state.db` is a connection pool, and requests run at the same time. Put changes that belong together in one transaction. When you read a row and then change it, lock it first (`FOR NO KEY UPDATE`, see `lock_doc`). A statement that changes many documents takes `db::lock(.., ManyDocuments)`, and adding links takes `AddLinks`. Lock a document before its job.
+- **Sync.** Each user has a counter (`sync_state`). Triggers in `0015_sync.sql` give each changed row the next number in `rev`, so no code sets it. `content_rev` of a document changes only when what the reader shows is new. A transaction that changes the library of a user starts with `db::change(&state, &user)`, not `state.db.begin()`: it waits for the turn of the user and then locks the counter before any row, or two requests can stop each other. Never call it while you hold a connection or another change: the first takes the connections of all users, the second waits for ever. Keep such a transaction short, and store much in parts, as `store_import` does. A job uses `jobs::change`, which gives up after a second and puts the job back, so that one user does not hold up the worker, or `jobs::change_with_result` (10 seconds) when it has something from the web or from slow work in its hand. A failure that is tried again, and the end of a job, change only `jobs` and need no turn. The exceptions are `import-sqlite` and `restart-sync`, processes of their own: they take `db::lock_counter` first in their own transaction.
+  - A new column of a synced table goes in the trigger of that table, or in the list of columns that do not count in `sync_tests.rs`. Leave out what no client shows and what the server writes by itself all the time (`last_fetched_at`, `url_key`, `file_path`).
+  - A new table of a user that clients need gets `user_id` and `rev`, the triggers for insert and update, one for delete that writes `sync_deleted`, and a part in `sync.rs`. A table that only adds to a document touches the document (`sync_touch_documents`).
+  - A row that is deleted for good must leave a row in `sync_deleted`, which stays for 90 days. Highlights that go with their document do not.
 - **SQL** uses `sqlx::query` with `$1` parameters, never the `query!` macros: a build must not need a database.
 - **Schema changes** are a new numbered file in `server/migrations/`. Never edit a file that is committed.
 - **Text from outside** goes through `db::clean` before it is stored: PostgreSQL cannot store the NUL character.

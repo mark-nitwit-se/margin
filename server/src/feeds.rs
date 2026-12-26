@@ -2,6 +2,7 @@
 
 use crate::auth::UserId;
 use crate::net::Fetcher;
+use crate::jobs::{self, Job};
 use crate::{address, db, import, net, parser, AppState};
 use anyhow::{anyhow, Context, Result};
 use feed_rs::model::Feed;
@@ -109,7 +110,9 @@ async fn known_items(conn: &mut PgConnection, user: &UserId, feed_id: &str, addr
 }
 
 /// Stores the entries of a feed that are not in the database yet, for the user who has the feed. Returns the number added.
-pub async fn store_entries(state: &AppState, feed_id: &str, feed_name: &str, feed: &Feed, limit: usize) -> Result<usize> {
+/// `job` is the job of a new subscription, if there is one, and the address that answered. A job does not wait long (see
+/// `jobs::change_with_result`), and it does everything in this one change.
+pub async fn store_entries(state: &AppState, job: Option<(&Job, &str)>, feed_id: &str, feed_name: &str, feed: &Feed, limit: usize) -> Result<usize> {
     let keys: Vec<String> = feed.entries.iter().take(limit).map(entry_key).collect();
     let owner: Option<UserId> = sqlx::query_scalar("SELECT user_id FROM feeds WHERE id = $1").bind(feed_id).fetch_optional(&state.db).await?;
     let Some(owner) = owner else { return Ok(0) };
@@ -123,10 +126,28 @@ pub async fn store_entries(state: &AppState, feed_id: &str, feed_name: &str, fee
         .map(|(entry, key)| read_entry(key, entry))
         .collect();
 
-    let mut tx = state.db.begin().await?;
+    let mut tx = match job {
+        Some((job, _)) => jobs::change_with_result(state, job).await?,
+        None => db::change(state, &owner).await?,
+    };
     // The lock on the feed keeps a second refresh of the same feed from adding the same entries.
     let owner: Option<UserId> = sqlx::query_scalar("SELECT user_id FROM feeds WHERE id = $1 FOR NO KEY UPDATE").bind(feed_id).fetch_optional(&mut *tx).await?;
     let Some(owner) = owner else { return Ok(0) };
+    if let Some((_, url)) = job {
+        // The address that answered is kept, unless the user has another subscription to it.
+        sqlx::query("UPDATE feeds f SET url = $1 WHERE id = $2 AND user_id = $3 AND NOT EXISTS (SELECT 1 FROM feeds o WHERE o.user_id = f.user_id AND o.url = $1)")
+            .bind(url)
+            .bind(feed_id)
+            .bind(&owner)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("UPDATE feeds SET site_url = coalesce(site_url, $1) WHERE id = $2 AND user_id = $3")
+            .bind(feed_site_url(feed).map(db::clean))
+            .bind(feed_id)
+            .bind(&owner)
+            .execute(&mut *tx)
+            .await?;
+    }
     let keys: Vec<String> = new.iter().map(|e| e.key.clone()).collect();
     let known = known_items(&mut tx, &owner, feed_id, &keys).await?;
     let mut added = 0;
@@ -160,7 +181,7 @@ pub async fn store_entries(state: &AppState, feed_id: &str, feed_name: &str, fee
         db::index_doc(&mut tx, &id, &e.title, e.author.as_deref(), &e.text).await?;
         added += 1;
     }
-    sqlx::query("UPDATE feeds SET last_fetched_at = $1, last_error = NULL WHERE id = $2").bind(db::now()).bind(feed_id).execute(&mut *tx).await?;
+    sqlx::query("UPDATE feeds SET last_fetched_at = $1, last_error = NULL WHERE id = $2 AND user_id = $3").bind(db::now()).bind(feed_id).bind(&owner).execute(&mut *tx).await?;
     tx.commit().await?;
     Ok(added)
 }
@@ -173,10 +194,21 @@ pub fn error_text(e: &anyhow::Error) -> String {
     }
 }
 
-/// Keeps the reason why a feed could not be fetched, for the user.
-pub async fn set_error(state: &AppState, feed_id: &str, e: &anyhow::Error) {
-    let res = sqlx::query("UPDATE feeds SET last_error = $1 WHERE id = $2").bind(db::clean(error_text(e))).bind(feed_id).execute(&state.db).await;
-    if let Err(e) = res {
+/// Keeps the reason why a feed could not be fetched, for the user. With `patience` it is left out if the user is busy for
+/// longer than that: the job then writes it when it fails for good.
+pub async fn set_error(state: &AppState, patience: Option<std::time::Duration>, user: &UserId, feed_id: &str, e: &anyhow::Error) {
+    let store = async {
+        let mut tx = match patience {
+            Some(patience) => match db::change_within(state, user, patience).await? {
+                Some(tx) => tx,
+                None => return Ok(()),
+            },
+            None => db::change(state, user).await?,
+        };
+        sqlx::query("UPDATE feeds SET last_error = $1 WHERE id = $2 AND user_id = $3").bind(db::clean(error_text(e))).bind(feed_id).bind(user).execute(&mut *tx).await?;
+        tx.commit().await
+    };
+    if let Err(e) = store.await {
         tracing::error!("could not store the error of feed {feed_id}: {e}");
     }
 }
@@ -184,8 +216,8 @@ pub async fn set_error(state: &AppState, feed_id: &str, e: &anyhow::Error) {
 /// Fetches the feeds of one user, or of all users who can sign in. Each user has their own subscriptions.
 pub async fn refresh(state: &AppState, user: Option<&UserId>) -> usize {
     // A feed that waits for its first fetch in the job queue is left to that job.
-    let feeds: sqlx::Result<Vec<(String, String, String)>> = sqlx::query_as(
-        "SELECT f.id, f.url, f.title FROM feeds f JOIN users u ON u.id = f.user_id
+    let feeds: sqlx::Result<Vec<(String, String, String, UserId)>> = sqlx::query_as(
+        "SELECT f.id, f.url, f.title, f.user_id FROM feeds f JOIN users u ON u.id = f.user_id
          WHERE ($1::text IS NULL OR f.user_id = $1) AND u.disabled_at IS NULL
             AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.feed_id = f.id AND j.status IN ('queued', 'running')) ORDER BY f.created_at, f.id",
     )
@@ -197,16 +229,16 @@ pub async fn refresh(state: &AppState, user: Option<&UserId>) -> usize {
         vec![]
     });
     let mut total = 0;
-    for (id, url, title) in feeds {
+    for (id, url, title, owner) in feeds {
         let result = match fetch_feed(&state.http, &url).await {
-            Ok((_, feed)) => store_entries(state, &id, &title, &feed, 50).await,
+            Ok((_, feed)) => store_entries(state, None, &id, &title, &feed, 50).await,
             Err(e) => Err(e),
         };
         match result {
             Ok(n) => total += n,
             Err(e) => {
                 tracing::warn!("feed {url} failed: {e:#}");
-                set_error(state, &id, &e).await;
+                set_error(state, None, &owner, &id, &e).await;
             }
         }
     }

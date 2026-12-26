@@ -17,8 +17,10 @@ BookOrbit is the model for how the project is packaged and run, as well as for t
 - [ ] **The rest of the Docker setup.** Secrets from files (`*_FILE`) and `APP_URL`, as BookOrbit has them, when something needs them. A published image for amd64 and arm64, so that nobody has to build it. A guide for a reverse proxy.
 - [ ] **Where the public server runs.** Open. A container host with managed Postgres (Fly.io, Railway, a VM). Vercel can host the static web UI and a sign-up site, not the server.
 - [ ] **More for accounts.** Email (invitations, password reset, confirming an address), magic links, OIDC, two-factor sign-in, a change of email address, limits and quotas per user, and an export of all data of a user. Needed before a public server: email and quotas.
-- [ ] **Offline sync.** Each client keeps a local copy and does not ask the server for each read. Needs a local store on the device, change tracking on the server, a rule for conflicts, and a queue of local changes for when the connection returns.
-- [ ] **Push channel.** Replace polling with server-sent events (or a websocket). Sync needs it too.
+- [ ] **Offline sync.** The server part is done: `GET /api/sync` says what changed since a number, and `POST /api/sync/content` gives the content of many documents. The plan is in `docs/DECISIONS.md`. Left:
+  - [ ] **Reading offline.** A local copy in IndexedDB that lists, counts, filters and the reader use, filled in the background, and a service worker for the web UI. Three things need data that a sync does not have: the filters `import:` and `published:` (the columns `import_id` and `published_time`), the Daily Digest, and a search that gives the same results as the server.
+  - [ ] **Changes made offline.** A queue on the device, sent in order. First make the routes that add something safe to send twice: a new highlight, view, uploaded PDF or import is there twice when the first answer was lost. They need an id from the client.
+- [ ] **Push channel.** Replace polling with server-sent events (or a websocket). Sync needs it too: `sync_next` in the database can send a `NOTIFY` with the user, which PostgreSQL delivers after the commit, and the client then asks `GET /api/sync`.
 - [ ] **API version.** Put the API under `/api/v1` and state what is stable, before the extension, the command line tool and mobile apps depend on it.
 
 ### Getting content in
@@ -69,6 +71,9 @@ BookOrbit is the model for how the project is packaged and run, as well as for t
 ## Fixes and improvements
 
 Small things: bugs, gaps and polish. Most are a few lines to a few hours.
+
+- [ ] A large import holds the counter of its user until it is stored, and the other changes of that user wait for it. Store it in parts if somebody notices.
+- [ ] The time of the last fetch of a feed is old in a local copy: it does not count as a change, or every poll would wake every client.
 
 ### To check by hand in Margin.app
 
@@ -150,7 +155,7 @@ The phone layout was only seen in a browser pane of 375 and 320 px that emulates
 - [ ] The PDF reader drops some images, it seems those whose data starts with a line break. The page then counts as failed, and text after the image can be missing. Seen in a generated PDF only.
 - [ ] The last word of a PDF page and the first word of the next become one word when both are on the same height of the page, for example with one line on each page.
 - [ ] No request log. Add a trace layer for debugging.
-- [ ] Only one server can use a database. A second one could take jobs safely, but at its start it also queues the running jobs of the first again (`jobs::reset_running`).
+- [ ] Two servers on one database are not supported. The turns of the users (`db::Turns`) are in the memory of one server. With a second one, a change waits in the database with a connection, for up to 5 seconds, and then says "Try again in a moment". A second one could take jobs safely, but at its start it also queues the running jobs of the first again (`jobs::reset_running`).
 - [ ] In documents of more than 16,000 words, a search for joined words such as `read-later` finds the words anywhere in the text.
 - [ ] `scripts/backup.sh` and `scripts/restore.sh` were tested on macOS with Docker Desktop only. Try both once on a Linux server, and run `shellcheck`.
 - [ ] Registration and invitations say when an email address has an account already. That cannot change without email.
@@ -171,6 +176,13 @@ The phone layout was only seen in a browser pane of 375 and 320 px that emulates
 - [ ] An export that breaks off has to start from the beginning. The size of a ZIP is not known before, so the browser shows no progress in percent.
 - [ ] `http` and `https`, and an address with and without `www.`, are still two documents.
 - [ ] Copies of one page from before the address key stay two documents. Nothing finds or merges them.
+
+- [ ] One user makes one change at a time: a change waits while a long one of the same user runs (a bulk action, Empty Trash, one part of an import). It never waits for another user. Reading, lists, sync and opening an article do not wait, and "opened" is stored when it is the turn of the user. If the server stops before that, or more than 1,000 documents wait for their mark, the mark is lost, so "Continue reading" can have an old place after a restart during an import.
+- [ ] While a user has a long change, their jobs wait in the queue and those of the other users go on. A job that has its page already waits up to 10 seconds for its turn, and the jobs of all users wait with it. Only after that it goes back, and it asks the site again a minute later. Nothing limits how often that can happen to one job. Feed polling does wait for the user: it reads one feed after the other, so the feeds after it are late.
+- [ ] A second import of a user is refused while the first is being stored, but only after its file has arrived. A ZIP of some GB is uploaded for nothing.
+- [ ] The rest of an import that stops halfway comes only when the user imports the file again. The import history does not say that it stopped, only how many links it has.
+- [ ] Each update of a document writes all its indexes, because `rev` changes with every update and has an index (`idx_documents_rev`), so PostgreSQL cannot use its short way (HOT). That is more dead rows for the autovacuum, most of all from the reading progress. A separate table for the progress would avoid it. Not measured over a long time.
+- [ ] `restart-sync` is a step that a person has to remember after a restore that does not use `scripts/restore.sh`.
 
 ### UI
 

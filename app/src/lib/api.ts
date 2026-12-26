@@ -1,5 +1,5 @@
 import type {
-  AccountLink, ApiToken, Counts, Device, Digest, Doc, ExportCounts, ExportKind, Feed, FullText, Highlight, ImportRecord, ImportSummary, Invite, Location, NewLink, Person, Role, SavedView, ServerStatus, Settings, SignedIn, Tag, User,
+  AccountLink, ApiToken, Counts, Device, Digest, Doc, ExportCounts, ExportKind, Feed, FullText, Highlight, ImportRecord, ImportSummary, Invite, Location, NewLink, Person, Role, SavedView, ServerStatus, Settings, SignedIn, SyncAnswer, SyncContent, Tag, User,
 } from './types';
 
 export const isTauri = '__TAURI_INTERNALS__' in window;
@@ -255,6 +255,10 @@ export const api = {
   /** How many articles have images without copies, and how many wait for their copies already. */
   missingImages: () => req<{ documents: number; running: number }>('GET', '/api/images/missing'),
   copyMissingImages: () => req<{ queued: number }>('POST', '/api/images/missing'),
+  /** What changed since a number, or everything. The next page needs only `next` of the one before. */
+  sync: (from: { since?: number; next?: string }) => req<SyncAnswer>('GET', '/api/sync' + qs(from)),
+  /** The content of up to 100 documents. Ask again for the `rest`. It does not count as opening them. */
+  syncContent: (ids: string[]) => req<SyncContent>('POST', '/api/sync/content', { ids }),
   settings: () => req<Partial<Settings>>('GET', '/api/settings'),
   saveSettings: (s: Settings) => req<Settings>('PUT', '/api/settings', s),
 };

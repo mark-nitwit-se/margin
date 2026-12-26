@@ -49,6 +49,9 @@ export interface Doc {
   content_html?: string;
   /** The images of the article that the server has a copy of. Comes together with `content_html`. */
   images?: StoredImage[];
+  /** The number of the last change, and of the last change of the content. See `SyncPage`. */
+  rev: number;
+  content_rev: number;
 }
 
 /** The selection of one day. The server makes it once, so it is the same all day. */
@@ -297,3 +300,44 @@ export type View =
   /** `section` is a part of the tab to scroll to: 'images' on General, 'tokens' on Account. */
   | { kind: 'settings'; tab?: SettingsTab; section?: 'export' | 'images' | 'tokens' }
   | { kind: 'import' };
+
+/**
+ * One page of what changed since a number. Apply `deleted` before the rows. A deleted document means: drop every highlight
+ * with this `doc_id`, also when the document was never here. A highlight can come before its document (which then comes in
+ * the next sync), so keep it, and do not show it until the document is there.
+ * Store `upto` as the new `since` after the last page. With `reset`, forget the local copy and start without `since`.
+ */
+export type SyncAnswer = { reset: true } | SyncPage;
+
+export interface SyncPage {
+  reset: false;
+  upto: number;
+  /** Asks for the next page. `null` on the last page. */
+  next: string | null;
+  /** The ids. A kind without deletions is not there. */
+  deleted: Partial<Record<'documents' | 'highlights' | 'feeds' | 'views', string[]>>;
+  /** `null` if they did not change. */
+  settings: Partial<Settings> | null;
+  /** Without what a client counts in its own copy. The time of the last fetch can be old. In the order of `title`, then `created_at`. */
+  feeds: (Omit<Feed, 'unseen'> & { created_at: string })[];
+  /** In the order of `position`, then `created_at`. */
+  views: (Omit<SavedView, 'count'> & { position: number; created_at: string })[];
+  documents: Doc[];
+  highlights: Highlight[];
+}
+
+/** The content of documents for the local copy. */
+export interface SyncContent {
+  documents: {
+    id: string;
+    /** The copy is current while the document has the same number. */
+    content_rev: number;
+    content_html: string;
+    images: StoredImage[];
+    full_text: FullText | null;
+    /** Of a PDF. The file itself comes from `api.file`. The size is in bytes, if the server knows it. */
+    file: { size: number | null } | null;
+  }[];
+  /** The ids that did not fit in this answer. */
+  rest: string[];
+}

@@ -69,6 +69,14 @@ This replaces the library of all users with the one in the backup, and asks firs
 
 The scripts are for the database in `docker-compose.yml`. With your own PostgreSQL, use its own tools.
 
+**If you restore in another way, run one more command.** This is for `pg_restore --clean`, a snapshot of the disk, a copy of the `postgres` folder, or a restore to a point in time. Margin cannot see such a restore, and a device that keeps a copy of the library would keep what the restore took away. Start Margin, then run:
+
+```bash
+docker compose exec app margin-server restart-sync
+```
+
+Every device then gets its library again at its next sync. Nothing in the library changes. `scripts/restore.sh` does not need this.
+
 ### Forgot your password
 
 An administrator can make a reset link for a member in Settings, People. If you are an administrator yourself, run this on the server:

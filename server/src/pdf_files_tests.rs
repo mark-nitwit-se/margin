@@ -153,7 +153,7 @@ async fn two_users_upload_the_same_pdf() {
     // The second answer is like the first.
     for doc in [&mut one, &mut two] {
         assert_eq!((&doc["title"], &doc["status"], &doc["category"]), (&json!("my paper"), &json!("processing"), &json!("pdf")));
-        for own in ["id", "saved_at", "updated_at"] {
+        for own in ["id", "saved_at", "updated_at", "rev", "content_rev"] {
             doc[own] = json!(null);
         }
     }

@@ -35,7 +35,10 @@ impl IntoResponse for AppError {
 
 impl From<anyhow::Error> for AppError {
     fn from(e: anyhow::Error) -> Self {
-        AppError(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}"))
+        match e.downcast::<sqlx::Error>() {
+            Ok(e) => e.into(),
+            Err(e) => AppError(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+        }
     }
 }
 
@@ -53,6 +56,10 @@ impl From<sqlx::Error> for AppError {
             if matches!(d.code().as_deref(), Some("22021") | Some("22P05")) {
                 return AppError::bad_request("the text has a character that Margin cannot store");
             }
+        }
+        if crate::db::waited_too_long(&e) {
+            tracing::warn!("database: {e}");
+            return AppError(StatusCode::SERVICE_UNAVAILABLE, "Another change of your library takes long. Try again in a moment.".into());
         }
         tracing::error!("database: {e}");
         match e {

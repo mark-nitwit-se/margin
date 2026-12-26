@@ -49,6 +49,7 @@ pub async fn run(path: &Path, email: Option<&str>, data_dir: &Path) -> Result<()
     let old = open(path)?;
     let mut tx = pool.begin().await?;
     let user = find_user(&mut tx, email).await?;
+    db::lock_counter(&mut tx, &user).await?;
     let done = convert(&old.conn, &mut tx, &user).await?;
     tx.commit().await?;
     tracing::info!(

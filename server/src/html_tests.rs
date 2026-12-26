@@ -238,11 +238,11 @@ async fn the_html_stays_until_the_job_ends() {
     t.save(json!({ "url": URL, "html": page("T", "") })).await;
     let conn = &mut *t.s.db.pool.acquire().await.unwrap();
     for attempt in 1..=jobs::MAX_ATTEMPTS {
-        let job = jobs::claim_next(conn, chrono::Utc::now() + chrono::Duration::days(attempt)).await.unwrap().unwrap();
+        let job = jobs::claim_next(conn, chrono::Utc::now() + chrono::Duration::days(attempt), &[]).await.unwrap().unwrap();
         if attempt == 1 {
-            jobs::put_back(conn, job.id).await.unwrap();
+            jobs::put_back_job(conn, job.id).await.unwrap();
             assert_eq!(t.s.db.count(STORED).await, 1);
-            jobs::claim_next(conn, chrono::Utc::now() + chrono::Duration::days(attempt)).await.unwrap().unwrap();
+            jobs::claim_next(conn, chrono::Utc::now() + chrono::Duration::days(attempt), &[]).await.unwrap().unwrap();
         }
         jobs::fail(conn, job.id, "x", true, chrono::Utc::now()).await.unwrap();
         assert_eq!(t.s.db.count(STORED).await, (attempt < jobs::MAX_ATTEMPTS) as i64);

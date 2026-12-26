@@ -121,7 +121,7 @@ async fn an_item_of_a_feed_comes_once() {
     let store = async |links: &[&str]| {
         let items: String = links.iter().map(|l| format!("<item><title>T</title><link>{l}</link></item>")).collect();
         let xml = format!("<rss version=\"2.0\"><channel><title>F</title><link>https://f.example.test</link><description>d</description>{items}</channel></rss>");
-        feeds::store_entries(&t.s.state, "f", "F", &feed_rs::parser::parse(xml.as_bytes()).unwrap(), 50).await.unwrap()
+        feeds::store_entries(&t.s.state, None, "f", "F", &feed_rs::parser::parse(xml.as_bytes()).unwrap(), 50).await.unwrap()
     };
     assert_eq!(store(&["https://example.test/old/", "https://example.test/1?utm_source=rss", "https://example.test/1/"]).await, 1);
     assert_eq!(store(&["https://example.test/1"]).await, 0);

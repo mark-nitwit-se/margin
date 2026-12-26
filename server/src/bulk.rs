@@ -17,7 +17,7 @@ use axum::http::StatusCode;
 use axum::Json;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
-use sqlx::{PgConnection, Row};
+use sqlx::{AssertSqlSafe, PgConnection, Row};
 use std::collections::BTreeMap;
 
 /// The largest request. An undo sends the id of each document, and this is enough for 200,000 of them.
@@ -97,7 +97,7 @@ pub async fn bulk(State(state): State<AppState>, user: User, body: Result<Json<B
         return Ok(Json(json!({ "count": row.try_get::<i64, _>(0)?, "changed": [] })));
     }
 
-    let mut tx = state.db.begin().await?;
+    let mut tx = db::change(&state, &user.id).await?;
     db::lock(&mut tx, db::Lock::ManyDocuments, &user.id).await?;
     // Only a restore touches the Trash. The documents stay locked until the end, so that a change of one of them at the
     // same time comes before or after all of this.
@@ -115,22 +115,12 @@ pub async fn bulk(State(state): State<AppState>, user: User, body: Result<Json<B
         Action::Move(to) => move_to(&mut tx, &user.id, docs, &to).await?,
         Action::AddTag(tag) => {
             // The statement says who got the tag, not the list above: it also sees a tag that was added just before the lock.
-            let changed = sqlx::query_scalar("INSERT INTO doc_tags (doc_id, name) SELECT unnest($1::text[]), $2 ON CONFLICT DO NOTHING RETURNING doc_id")
-                .bind(ids(docs))
-                .bind(tag)
-                .fetch_all(&mut *tx)
-                .await?;
-            touch(&mut tx, &user.id, &changed).await?;
-            list(changed)
+            let add = "INSERT INTO doc_tags (doc_id, name) SELECT unnest($1::text[]), $2 ON CONFLICT DO NOTHING RETURNING doc_id";
+            list(change_tag(&mut tx, &user.id, add, ids(docs), tag).await?)
         }
         Action::RemoveTag(tag) => {
-            let changed = sqlx::query_scalar("DELETE FROM doc_tags WHERE doc_id = ANY ($1) AND name = $2 RETURNING doc_id")
-                .bind(ids(docs))
-                .bind(tag)
-                .fetch_all(&mut *tx)
-                .await?;
-            touch(&mut tx, &user.id, &changed).await?;
-            list(changed)
+            let remove = "DELETE FROM doc_tags WHERE doc_id = ANY ($1) AND name = $2 RETURNING doc_id";
+            list(change_tag(&mut tx, &user.id, remove, ids(docs), tag).await?)
         }
         Action::Seen(seen) => {
             let changed = ids(docs.into_iter().filter(|d| d.seen != seen).collect());
@@ -179,10 +169,12 @@ fn list(changed: Vec<String>) -> Value {
     json!({ "count": changed.len(), "changed": changed })
 }
 
-/// A new tag changes `updated_at`, as it does for one document. Lock the documents first.
-async fn touch(tx: &mut PgConnection, user: &UserId, ids: &[String]) -> sqlx::Result<()> {
-    sqlx::query("UPDATE documents SET updated_at = $1 WHERE id = ANY ($2) AND user_id = $3").bind(db::now()).bind(ids).bind(user).execute(tx).await?;
-    Ok(())
+/// Changes a tag of these documents and answers which ones really changed. That also changes `updated_at`, as it does for one
+/// document. It is one statement on purpose: the trigger on `doc_tags` runs at its end, and then finds that the documents
+/// have their new number already. With two statements, each document is written twice. Lock the documents first.
+async fn change_tag(tx: &mut PgConnection, user: &UserId, change: &'static str, ids: Vec<String>, tag: String) -> sqlx::Result<Vec<String>> {
+    let sql = format!("WITH changed AS ({change}) UPDATE documents d SET updated_at = $3 FROM changed c WHERE d.id = c.doc_id AND d.user_id = $4 RETURNING d.id");
+    sqlx::query_scalar(AssertSqlSafe(sql)).bind(ids).bind(tag).bind(db::now()).bind(user).fetch_all(tx).await
 }
 
 /// Moves the documents that are somewhere else. The answer has their ids by the location that they had. A move also makes a

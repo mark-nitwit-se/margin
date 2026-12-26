@@ -259,17 +259,40 @@ async fn a_text_with_highlights_never_changes() {
     }
 }
 
-/// The job waits for the lock of a document, and a highlight is made by the one who has it.
+/// The page has arrived while the user makes a highlight. The job waits for the turn of the user, and then sees the highlight.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_highlight_that_has_the_turn_comes_first() {
+    let t = setup().await;
+    t.item("one", "/slow", 20).await;
+    t.ask("one").await;
+    let highlight = async {
+        while t.asked("/slow") == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let mut tx = db::change(&t.s.state, &UserId::from("a")).await.unwrap();
+        // The page comes after 0.7 seconds, and the job waits for a second.
+        tokio::time::sleep(Duration::from_millis(1000)).await;
+        sqlx::query("INSERT INTO highlights (id, doc_id, text, start_offset, end_offset, created_at, updated_at) VALUES ('h', 'one', 'short', 0, 5, now(), now())").execute(&mut *tx).await.unwrap();
+        tx.commit().await.unwrap();
+    };
+    tokio::join!(t.work(), highlight);
+    assert_eq!(t.asked("/slow"), 1);
+    t.has_feed_text("one", "kept").await;
+}
+
+/// The same with a transaction that has the counter and the document in the database, and no turn: a second server.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_highlight_that_holds_the_lock_comes_first() {
     let t = setup().await;
     t.item("one", "/long", 20).await;
     t.ask("one").await;
     let mut tx = t.s.db.pool.begin().await.unwrap();
+    db::lock_counter(&mut tx, &UserId::from("a")).await.unwrap();
     jobs::lock_title(&mut tx, "one").await.unwrap();
     sqlx::query("INSERT INTO highlights (id, doc_id, text, start_offset, end_offset, created_at, updated_at) VALUES ('h', 'one', 'short', 0, 5, now(), now())").execute(&mut *tx).await.unwrap();
     let commit = async {
-        while t.s.db.count("SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%word_count, deleted_at IS NOT NULL%' AND pg_blocking_pids(pid) != '{}'").await == 0 {
+        while t.s.db.count("SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%FROM sync_state%' AND pg_blocking_pids(pid) != '{}'
+            AND application_name = current_setting('application_name')").await == 0 {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         tx.commit().await.unwrap();
@@ -277,6 +300,26 @@ async fn a_highlight_that_holds_the_lock_comes_first() {
     tokio::join!(t.work(), commit);
     assert_eq!(t.asked("/long"), 1);
     t.has_feed_text("one", "kept").await;
+}
+
+/// The document alone is locked, by something that makes no change of the library. The job waits for that too.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_locked_document_is_waited_for() {
+    let t = setup().await;
+    t.item("one", "/long", 20).await;
+    t.ask("one").await;
+    let mut tx = t.s.db.pool.begin().await.unwrap();
+    jobs::lock_title(&mut tx, "one").await.unwrap();
+    let commit = async {
+        while t.s.db.count("SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%word_count, deleted_at IS NOT NULL%' AND pg_blocking_pids(pid) != '{}'
+            AND application_name = current_setting('application_name')").await == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        tx.commit().await.unwrap();
+    };
+    tokio::join!(t.work(), commit);
+    assert_eq!(t.asked("/long"), 1);
+    assert_eq!(t.doc("one").await["full_text"], "done");
 }
 
 /// A client that still shows the summary, after the page has replaced it.

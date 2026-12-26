@@ -119,6 +119,10 @@ pub fn state(db: &TestDb) -> crate::AppState {
         auth: std::sync::Arc::new(crate::auth::Auth::new(Some("setup-token".into()), false)),
         open_registration: false,
         jobs: Default::default(),
+        turns: Default::default(),
+        importing: Default::default(),
+        imports: Default::default(),
+        opened: Default::default(),
     }
 }
 

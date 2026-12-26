@@ -142,6 +142,8 @@ async fn everything(s: &TestServer, user: &UserId) -> String {
         "SELECT to_jsonb(t) FROM api_tokens t WHERE user_id = $1 ORDER BY id",
         "SELECT to_jsonb(t) FROM export_tickets t WHERE user_id = $1 ORDER BY token_hash",
         "SELECT to_jsonb(t) FROM account_links t WHERE user_id = $1 OR created_by = $1 ORDER BY id",
+        "SELECT to_jsonb(t) FROM sync_state t WHERE user_id = $1",
+        "SELECT to_jsonb(t) FROM sync_deleted t WHERE user_id = $1 ORDER BY rev, kind, id",
     ] {
         let rows: Vec<Value> = sqlx::query_scalar(sql).bind(user).fetch_all(&s.db.pool).await.unwrap_or_else(|e| panic!("{sql}: {e}"));
         for row in rows {
@@ -319,6 +321,14 @@ fn case(route: &Route, target: &Person) -> Case {
         // `person` has an article that these count and queue. Which ones they take is in `images_tests.rs`.
         ("GET", "/api/images/missing") => Whole(plain(), false),
         ("POST", "/api/images/missing") => Whole(plain(), false),
+        // The whole library, and the deletions too. A made-up page cannot name a user.
+        ("GET", "/api/sync") => Whole(
+            ["".into(), "?limit=2".into(), "?since=0".into(), format!("?user_id={}", t.id.as_str()), "?next=0.99999999999999.0.0.".into(), format!("?next=.99999999999999.4.0.{}", t.ready), format!("?since=1&next=.1.4.0.{}", t.ready)]
+                .map(|q: String| (q, Send::Nothing))
+                .to_vec(),
+            true,
+        ),
+        ("POST", "/api/sync/content") => Whole(post(json!({ "ids": t.docs(), "user_id": t.id.as_str() })), false),
         ("GET", "/api/settings") => Whole(plain(), true),
         ("PUT", "/api/settings") => Whole(post(json!({ "font": "x", "user_id": t.id.as_str() })), false),
         ("POST", "/api/trash/empty") => Whole(plain(), false),

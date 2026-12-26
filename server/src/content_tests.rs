@@ -450,3 +450,44 @@ async fn delete_failed_leaves_the_files_of_other_pdfs() {
     assert_eq!(blobs::sweep(&t.s.state).await.unwrap(), 0);
     assert!(!old.exists() && blobs::path(&t.s.state.data_dir, &left[0].1).exists());
 }
+
+/// An import is stored in parts. The jobs of the first part can be done before the next part is there, and its ZIP stays.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_zip_stays_until_the_last_part() {
+    let t = setup().await;
+    let url = format!("{}/1", t.site);
+    let content = zip(&[(format!("Library/Title 1 ({}).html", id(1)), PAGE)]);
+    let (status, v) = t.import(form(csv(&[(1, &url, "0", "new", "False")]), Some(content), false)).await;
+    assert_eq!((status, &v["with_content"]), (200, &json!(1)));
+    let storing = t.s.state.importing.clone().read_owned().await;
+    t.work_until_none(WAITING).await;
+    assert_eq!((t.s.db.count(STORED).await, t.files("imports").len()), (1, 1));
+    drop(storing);
+    crate::content::remove_finished(&t.s.state).await;
+    assert_eq!((t.s.db.count(STORED).await, t.files("imports").len()), (0, 0));
+}
+
+/// A link that was saved after the plan is not stored again, and its content does not count.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_content_that_was_really_stored() {
+    let t = setup().await;
+    let urls = [format!("{}/1", t.site), format!("{}/2", t.site)];
+    let rows = csv(&[(1, &urls[0], "0", "new", "False"), (2, &urls[1], "0", "new", "False")]);
+    let content = zip(&[(format!("Library/Title 1 ({}).html", id(1)), PAGE), (format!("Library/Title 2 ({}).html", id(2)), PAGE)]);
+    let mut long = crate::db::change(&t.s.state, &t.user).await.unwrap();
+    let other = async {
+        while t.s.state.imports.busy().is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        sqlx::query("INSERT INTO documents (user_id, id, url, title, category, location, content_html, saved_at, updated_at) VALUES ($1, 'late', $2, 'L', 'article', 'inbox', '', now(), now())")
+            .bind(&t.user)
+            .bind(&urls[1])
+            .execute(&mut *long)
+            .await
+            .unwrap();
+        long.commit().await.unwrap();
+    };
+    let ((status, v), ()) = tokio::join!(t.import(form(rows, Some(content), false)), other);
+    assert_eq!((status, &v["links"], &v["existing_links"], &v["with_content"]), (200, &json!(1), &json!(1), &json!(1)));
+}

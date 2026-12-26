@@ -575,7 +575,7 @@ impl From<sqlx::Error> for RemoveError {
 
 /// Returns the files of the user, and whether this was the only user.
 async fn remove_user_rows(state: &AppState, id: &UserId) -> Result<(Vec<Option<String>>, bool), RemoveError> {
-    let mut tx = state.db.begin().await?;
+    let mut tx = db::change(state, id).await?;
     db::lock_server(&mut tx, ServerLock::Accounts).await?;
     sqlx::query("SELECT 1 FROM users WHERE id = $1 AND email IS NOT NULL").bind(id).fetch_one(&mut *tx).await?;
     let others: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM users WHERE id != $1)").bind(id).fetch_one(&mut *tx).await?;
@@ -586,7 +586,7 @@ async fn remove_user_rows(state: &AppState, id: &UserId) -> Result<(Vec<Option<S
     db::lock(&mut tx, Lock::ManyDocuments, id).await?;
     let files = sqlx::query_scalar("DELETE FROM documents WHERE user_id = $1 RETURNING file_path").bind(id).fetch_all(&mut *tx).await?;
     sqlx::query("DELETE FROM feeds WHERE user_id = $1").bind(id).execute(&mut *tx).await?;
-    // Sessions, API tokens, views, imports, settings, digests and links go with the user.
+    // Sessions, API tokens, views, imports, settings, digests, links and what sync remembers go with the user.
     sqlx::query("DELETE FROM users WHERE id = $1").bind(id).execute(&mut *tx).await?;
     if !others {
         let owner = UserId::from(uuid::Uuid::new_v4().to_string().as_str());
