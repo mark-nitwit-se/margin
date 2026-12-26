@@ -70,6 +70,13 @@ export interface Feed {
   unseen: number;
 }
 
+/** The feeds with the same folder name. A folder without feeds does not exist. */
+export interface FeedFolder {
+  name: string;
+  feeds: Feed[];
+  unseen: number;
+}
+
 export interface Tag {
   name: string;
   count: number;
@@ -135,6 +142,8 @@ export interface Settings {
   width: number;
   autoHighlight: boolean;
   afterMove: 'next' | 'list';
+  /** The names of the feed folders that are open in the sidebar. */
+  openFolders: string[];
 }
 
 export type Role = 'admin' | 'member';
@@ -211,7 +220,8 @@ export type SettingsTab = 'general' | 'account' | 'people';
 export type View =
   | { kind: 'home' }
   | { kind: 'library'; location: Location }
-  | { kind: 'feed'; feedId?: string; unseenOnly: boolean }
+  /** All feeds, one feed, or the feeds in one folder. */
+  | { kind: 'feed'; feedId?: string; folder?: string; unseenOnly: boolean }
   | { kind: 'tag'; tag: string }
   | { kind: 'search'; q: string }
   | { kind: 'view'; id: string }

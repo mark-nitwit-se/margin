@@ -52,6 +52,7 @@
       case 'library':
         return LOCATION_LABEL[v.location];
       case 'feed':
+        if (v.folder) return v.folder;
         return v.feedId ? (app.feeds.find((f) => f.id === v.feedId)?.title ?? 'Feed') : v.unseenOnly ? 'Unseen' : 'All items';
       case 'tag':
         return `#${v.tag}`;
@@ -65,7 +66,7 @@
         return '';
     }
   });
-  const eyebrow = $derived(v.kind === 'library' ? 'Library' : v.kind === 'feed' ? 'Feed' : v.kind === 'tag' ? 'Tag' : v.kind === 'view' ? 'Filtered view' : '');
+  const eyebrow = $derived(v.kind === 'library' ? 'Library' : v.kind === 'feed' ? (v.folder ? 'Feed folder' : 'Feed') : v.kind === 'tag' ? 'Tag' : v.kind === 'view' ? 'Filtered view' : '');
   const categories = [
     { id: '', label: 'All' },
     { id: 'article', label: 'Articles' },
@@ -100,7 +101,7 @@
   }
 
   async function markAllSeen() {
-    await api.markFeedSeen(v.kind === 'feed' ? v.feedId : undefined);
+    await api.markFeedSeen(v.kind === 'feed' ? { feed_id: v.feedId, folder: v.folder } : {});
     app.toast('Marked all as seen');
     app.loadDocs();
     app.refreshMeta();

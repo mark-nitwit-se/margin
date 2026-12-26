@@ -92,6 +92,7 @@ export interface ListParams {
   category?: string;
   tag?: string;
   feed_id?: string;
+  folder?: string;
   seen?: boolean;
   q?: string;
   filter?: string;
@@ -177,9 +178,12 @@ export const api = {
   removeView: (id: string) => req<SavedView[]>('DELETE', `/api/views/${id}`),
   feeds: () => req<Feed[]>('GET', '/api/feeds'),
   addFeed: (url: string) => req<Feed[]>('POST', '/api/feeds', { url }),
+  /** An empty folder name takes the feed out of its folder. */
+  updateFeed: (id: string, patch: { folder: string }) => req<Feed[]>('PATCH', `/api/feeds/${id}`, patch),
+  renameFolder: (from: string, to: string) => req<Feed[]>('POST', '/api/feeds/rename-folder', { from, to }),
   removeFeed: (id: string) => req<Feed[]>('DELETE', `/api/feeds/${id}`),
   refreshFeeds: () => req<{ added: number }>('POST', '/api/feeds/refresh'),
-  markFeedSeen: (feed_id?: string) => req<unknown>('POST', '/api/feed/mark-seen', { feed_id }),
+  markFeedSeen: (only: { feed_id?: string; folder?: string }) => req<unknown>('POST', '/api/feed/mark-seen', only),
   /** `content` is the ZIP file of a Readwise Reader export. The server reads it as it arrives, so it goes last. */
   importFile: (file: File, opts: { location: string; locations: string[]; dryRun: boolean; content?: File | null }) => {
     const form = new FormData();

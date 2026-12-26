@@ -1,8 +1,8 @@
 <script lang="ts">
   import { app, LOCATION_LABEL } from '../lib/state.svelte';
-  import type { Location, View } from '../lib/types';
+  import type { Feed, FeedFolder, Location, View } from '../lib/types';
   import {
-    Archive, BookOpenText, Clock, Highlighter, House, Inbox, Plus, Rss, Search, Settings, Star, Tag, Trash2, Upload, Radio,
+    Archive, BookOpenText, ChevronRight, Clock, Highlighter, House, Inbox, Plus, Rss, Search, Settings, Star, Tag, Trash2, Upload, Radio,
   } from '@lucide/svelte';
 
   let { onupload }: { onupload: () => void } = $props();
@@ -13,6 +13,8 @@
     if (app.openDocId) return false;
     return JSON.stringify(app.view) === JSON.stringify(v);
   }
+
+  const isFeed = (feed: Feed) => is({ kind: 'feed', feedId: feed.id, unseenOnly: false });
 </script>
 
 {#snippet item(view: View, label: string, Icon: typeof Inbox, count?: number, accent = false)}
@@ -21,6 +23,39 @@
     <span class="label">{label}</span>
     {#if count}<span class="count" class:accent>{count}</span>{/if}
   </button>
+{/snippet}
+
+{#snippet feedRow(feed: Feed, inFolder: boolean)}
+  <button
+    class={['item sub', inFolder && 'nested', isFeed(feed) && 'active']}
+    onclick={() => app.navigate({ kind: 'feed', feedId: feed.id, unseenOnly: false })}
+  >
+    <span class={['dot', feed.unseen > 0 && 'on']}></span>
+    <span class="label">{feed.title}</span>
+    {#if feed.unseen}<span class="count">{feed.unseen}</span>{/if}
+  </button>
+{/snippet}
+
+{#snippet folderRow(folder: FeedFolder, open: boolean)}
+  <!-- A closed folder also stands for the feed in it that is on the screen. -->
+  <div class={['item folder', (is({ kind: 'feed', folder: folder.name, unseenOnly: false }) || (!open && folder.feeds.some(isFeed))) && 'active']}>
+    <button
+      class={['toggle', open && 'open']}
+      title={`Folder ${folder.name}`}
+      aria-label={`Folder ${folder.name}`}
+      aria-expanded={open}
+      onclick={() => app.toggleFolder(folder.name)}><ChevronRight size={14} /></button
+    >
+    <button class="open-folder" onclick={() => app.navigate({ kind: 'feed', folder: folder.name, unseenOnly: false })}>
+      <span class="label">{folder.name}</span>
+      {#if folder.unseen}<span class="count">{folder.unseen}</span>{/if}
+    </button>
+  </div>
+  {#if open}
+    {#each folder.feeds as feed (feed.id)}
+      {@render feedRow(feed, true)}
+    {/each}
+  {/if}
 {/snippet}
 
 <aside class="card">
@@ -66,16 +101,11 @@
     </div>
     {@render item({ kind: 'feed', unseenOnly: true }, 'Unseen', Radio, app.counts.feed_unseen, true)}
     {@render item({ kind: 'feed', unseenOnly: false }, 'All items', Rss)}
-    {#each app.feeds as feed (feed.id)}
-      <button
-        class="item sub"
-        class:active={is({ kind: 'feed', feedId: feed.id, unseenOnly: false })}
-        onclick={() => app.navigate({ kind: 'feed', feedId: feed.id, unseenOnly: false })}
-      >
-        <span class="dot" class:on={feed.unseen > 0}></span>
-        <span class="label">{feed.title}</span>
-        {#if feed.unseen}<span class="count">{feed.unseen}</span>{/if}
-      </button>
+    {#each app.folders as folder (folder.name)}
+      {@render folderRow(folder, app.settings.openFolders.includes(folder.name))}
+    {/each}
+    {#each app.feedsWithoutFolder as feed (feed.id)}
+      {@render feedRow(feed, false)}
     {/each}
 
     {#if app.tags.length}
@@ -222,6 +252,36 @@
   .sub {
     padding-left: 12px;
     color: var(--muted);
+  }
+  .nested {
+    padding-left: 30px;
+  }
+  .folder {
+    padding: 0;
+    gap: 0;
+  }
+  .toggle {
+    display: grid;
+    place-items: center;
+    width: 31px;
+    height: 100%;
+    flex: none;
+  }
+  .toggle :global(svg) {
+    transition: transform 0.12s;
+  }
+  .toggle.open :global(svg) {
+    transform: rotate(90deg);
+  }
+  .open-folder {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    flex: 1;
+    min-width: 0;
+    height: 100%;
+    padding-right: 8px;
+    text-align: left;
   }
   .dot {
     width: 6px;

@@ -1,5 +1,5 @@
 import { api, ApiError, configure, defaultServer, isSessionError, servedByServer, whenSessionEnds, type ListParams } from './api';
-import type { AccountLink, Counts, Doc, Feed, ImportRecord, LibraryMode, Location, SavedView, Settings, SignedIn, Tag, User, View } from './types';
+import type { AccountLink, Counts, Doc, Feed, FeedFolder, ImportRecord, LibraryMode, Location, SavedView, Settings, SignedIn, Tag, User, View } from './types';
 import { parseAccountLink } from './util';
 
 const CONN_KEY = 'margin.connection';
@@ -26,6 +26,7 @@ const DEFAULT_SETTINGS: Settings = {
   width: 680,
   autoHighlight: true,
   afterMove: 'next',
+  openFolders: [],
 };
 
 /** A search that has a field, such as `tag:favorite`, is a query in the language of filtered views. */
@@ -84,6 +85,19 @@ class AppState {
   counts = $state<Counts>({});
   tags = $state<Tag[]>([]);
   feeds = $state<Feed[]>([]);
+  /** The folders by name, each with its feeds in the order of `feeds`. */
+  readonly folders = $derived.by(() => {
+    const byName = new Map<string, FeedFolder>();
+    for (const feed of this.feeds) {
+      if (!feed.folder) continue;
+      const folder = byName.get(feed.folder) ?? { name: feed.folder, feeds: [], unseen: 0 };
+      folder.feeds.push(feed);
+      folder.unseen += feed.unseen;
+      byName.set(folder.name, folder);
+    }
+    return [...byName.values()].sort((a, b) => a.name.localeCompare(b.name));
+  });
+  readonly feedsWithoutFolder = $derived(this.feeds.filter((f) => !f.folder));
   views = $state<SavedView[]>([]);
   /** The selected tab of a view that is split by location or by seen state. Empty means all. */
   splitTab = $state('');
@@ -311,6 +325,9 @@ class AppState {
     try {
       [this.counts, this.tags, this.feeds, this.views] = await Promise.all([api.counts(), api.tags(), api.feeds(), api.views()]);
       this.noteProcessing(this.counts);
+      // The folder of the list can be gone, for example after a rename on another device. An open document stays open.
+      const v = this.view;
+      if (v.kind === 'feed' && v.folder && !this.openDocId && !this.hasFolder(v.folder)) this.navigate({ kind: 'feed', unseenOnly: false });
     } catch (e) {
       this.error(e);
     }
@@ -391,7 +408,7 @@ class AppState {
       case 'library':
         return { location: v.location, category };
       case 'feed':
-        return { location: 'feed', feed_id: v.feedId, seen: v.unseenOnly ? false : undefined };
+        return { location: 'feed', feed_id: v.feedId, folder: v.folder, seen: v.unseenOnly ? false : undefined };
       case 'tag':
         return { tag: v.tag, category };
       case 'search': {
@@ -622,6 +639,35 @@ class AppState {
   async removeView(id: string) {
     this.views = await api.removeView(id);
     if (this.view.kind === 'view' && this.view.id === id) this.navigate({ kind: 'views' });
+  }
+
+  // ------------------------------------------------------------ feed folders
+
+  private hasFolder(name: string): boolean {
+    return this.folders.some((f) => f.name === name);
+  }
+
+  /** Saves which folders are open, without those that are gone: a later folder with the same name starts closed. */
+  private saveOpenFolders(names: string[]) {
+    const open = [...new Set(names)].filter((n) => this.hasFolder(n));
+    if (open.join('\0') !== this.settings.openFolders.join('\0')) this.updateSettings({ openFolders: open });
+  }
+
+  /** Takes the feeds that the server gave after a change that can end a folder. */
+  setFeeds(feeds: Feed[]) {
+    this.feeds = feeds;
+    this.saveOpenFolders(this.settings.openFolders);
+  }
+
+  toggleFolder(name: string) {
+    const open = this.settings.openFolders;
+    this.saveOpenFolders(open.includes(name) ? open.filter((n) => n !== name) : [...open, name]);
+  }
+
+  /** Errors go to the caller. */
+  async renameFolder(from: string, to: string) {
+    this.feeds = await api.renameFolder(from, to);
+    this.saveOpenFolders(this.settings.openFolders.map((n) => (n === from ? to : n)));
   }
 
   updateSettings(patch: Partial<Settings>) {

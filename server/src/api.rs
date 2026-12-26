@@ -150,6 +150,7 @@ pub fn routes(state: &AppState) -> (Router<AppState>, Vec<Route>) {
         .add(User, GET, "/api/feeds", list_feeds)
         .add(User, POST, "/api/feeds", add_feed)
         .add(User, POST, "/api/feeds/refresh", refresh_feeds)
+        .add(User, POST, "/api/feeds/rename-folder", rename_folder)
         .add(User, PATCH, "/api/feeds/{id}", update_feed)
         .add(User, DELETE, "/api/feeds/{id}", delete_feed)
         .add(User, POST, "/api/feed/mark-seen", mark_feed_seen)
@@ -293,6 +294,8 @@ struct ListParams {
     category: Option<String>,
     tag: Option<String>,
     feed_id: Option<String>,
+    /// Documents of all feeds in this folder. It does not limit the location: items that moved to the library are in it too.
+    folder: Option<String>,
     seen: Option<bool>,
     q: Option<String>,
     /// A query in the language of filtered views.
@@ -321,6 +324,11 @@ async fn list_documents(State(state): State<AppState>, user: User, Query(p): Que
     }
     if let Some(f) = p.feed_id {
         wheres.push(format!("d.feed_id = {}", push(&mut args, Arg::Text(f))));
+    }
+    if let Some(f) = p.folder {
+        let owner = push(&mut args, Arg::Text(user.id.as_str().into()));
+        let folder = push(&mut args, Arg::Text(f));
+        wheres.push(format!("d.feed_id IN (SELECT f.id FROM feeds f WHERE f.user_id = {owner} AND f.folder = {folder})"));
     }
     if let Some(s) = p.seen {
         wheres.push(format!("d.seen = {}", push(&mut args, Arg::Bool(s))));
@@ -1268,6 +1276,23 @@ async fn list_feeds(State(state): State<AppState>, user: User) -> ApiResult<Json
     Ok(Json(feeds_json(&state, &user.id).await?))
 }
 
+/// The longest name of a feed folder, in characters.
+const MAX_FOLDER: usize = 100;
+
+/// The name of a feed folder as it is stored. A name with nothing in it means no folder.
+fn clean_folder(name: &str) -> Option<String> {
+    Some(db::clean(name).trim().to_string()).filter(|n| !n.is_empty())
+}
+
+/// The same for a name that the user typed, which can be too long.
+fn typed_folder(name: String) -> ApiResult<Option<String>> {
+    let name = clean_folder(&name);
+    if name.as_ref().is_some_and(|n| n.chars().count() > MAX_FOLDER) {
+        return Err(AppError::bad_request(format!("The name of a folder can have at most {MAX_FOLDER} characters.")));
+    }
+    Ok(name)
+}
+
 #[derive(Deserialize)]
 struct FeedBody {
     url: String,
@@ -1275,6 +1300,7 @@ struct FeedBody {
 }
 
 async fn add_feed(State(state): State<AppState>, user: User, Json(body): Json<FeedBody>) -> ApiResult<Json<Vec<Value>>> {
+    let folder = body.folder.map(typed_folder).transpose()?.flatten();
     let mut url = body.url.trim().to_string();
     if !url.starts_with("http://") && !url.starts_with("https://") {
         url = format!("https://{url}");
@@ -1289,7 +1315,7 @@ async fn add_feed(State(state): State<AppState>, user: User, Json(body): Json<Fe
         .bind(&final_url)
         .bind(&title)
         .bind(feeds::feed_site_url(&feed).map(db::clean))
-        .bind(body.folder.map(db::clean))
+        .bind(folder)
         .bind(db::now())
         .bind(&user.id)
         .execute(&state.db)
@@ -1318,6 +1344,7 @@ async fn update_feed(
     Path(id): Path<String>,
     Json(body): Json<FeedPatch>,
 ) -> ApiResult<Json<Vec<Value>>> {
+    let folder = body.folder.map(typed_folder).transpose()?;
     let mut tx = state.db.begin().await?;
     db::lock(&mut tx, db::Lock::ManyDocuments, &user.id).await?;
     lock_feed(&mut tx, &user.id, &id).await?;
@@ -1325,10 +1352,27 @@ async fn update_feed(
         sqlx::query("UPDATE feeds SET title = $1 WHERE id = $2 AND user_id = $3").bind(&t).bind(&id).bind(&user.id).execute(&mut *tx).await?;
         sqlx::query("UPDATE documents SET site_name = $1 WHERE feed_id = $2 AND user_id = $3").bind(&t).bind(&id).bind(&user.id).execute(&mut *tx).await?;
     }
-    if let Some(f) = body.folder {
-        let f = Some(db::clean(f).trim().to_string()).filter(|f| !f.is_empty());
+    if let Some(f) = folder {
         sqlx::query("UPDATE feeds SET folder = $1 WHERE id = $2 AND user_id = $3").bind(f).bind(&id).bind(&user.id).execute(&mut *tx).await?;
     }
+    tx.commit().await?;
+    Ok(Json(feeds_json(&state, &user.id).await?))
+}
+
+#[derive(Deserialize)]
+struct RenameFolderBody {
+    from: String,
+    to: String,
+}
+
+/// A folder is only a name on its feeds. The new name can be that of another folder, and then the two become one.
+async fn rename_folder(State(state): State<AppState>, user: User, Json(body): Json<RenameFolderBody>) -> ApiResult<Json<Vec<Value>>> {
+    let to = typed_folder(body.to)?.ok_or_else(|| AppError::bad_request("The folder needs a name."))?;
+    let mut tx = state.db.begin().await?;
+    // The other changes to feeds take this lock too, so two of them never wait for each other.
+    db::lock(&mut tx, db::Lock::ManyDocuments, &user.id).await?;
+    let done = sqlx::query("UPDATE feeds SET folder = $1 WHERE folder = $2 AND user_id = $3").bind(to).bind(body.from).bind(&user.id).execute(&mut *tx).await?;
+    found(done)?;
     tx.commit().await?;
     Ok(Json(feeds_json(&state, &user.id).await?))
 }
@@ -1353,6 +1397,8 @@ async fn refresh_feeds(State(state): State<AppState>, user: User) -> ApiResult<J
 #[derive(Deserialize)]
 struct MarkSeenBody {
     feed_id: Option<String>,
+    /// Only the items of the feeds in this folder.
+    folder: Option<String>,
 }
 
 async fn mark_feed_seen(State(state): State<AppState>, user: User, Json(body): Json<MarkSeenBody>) -> ApiResult<Json<Value>> {
@@ -1361,11 +1407,15 @@ async fn mark_feed_seen(State(state): State<AppState>, user: User, Json(body): J
     if let Some(feed) = &body.feed_id {
         lock_feed(&mut tx, &user.id, feed).await?;
     }
-    let done = sqlx::query("UPDATE documents SET seen = TRUE WHERE user_id = $2 AND location = 'feed' AND ($1::text IS NULL OR feed_id = $1)")
-        .bind(body.feed_id)
-        .bind(&user.id)
-        .execute(&mut *tx)
-        .await?;
+    let done = sqlx::query(
+        "UPDATE documents SET seen = TRUE WHERE user_id = $2 AND location = 'feed' AND ($1::text IS NULL OR feed_id = $1)
+            AND ($3::text IS NULL OR feed_id IN (SELECT id FROM feeds WHERE user_id = $2 AND folder = $3))",
+    )
+    .bind(body.feed_id)
+    .bind(&user.id)
+    .bind(body.folder)
+    .execute(&mut *tx)
+    .await?;
     tx.commit().await?;
     Ok(Json(json!({ "updated": done.rows_affected() })))
 }
@@ -1680,11 +1730,13 @@ async fn store_import(
         let f = &plan.parsed.feeds[i];
         let id = uuid::Uuid::new_v4().to_string();
         let title = f.title.clone().or_else(|| parser::host_of(&f.url)).unwrap_or_else(|| f.url.clone());
+        // A name that is too long is cut. It must not stop the import.
+        let folder = f.folder.as_deref().and_then(|n| clean_folder(&n.trim().chars().take(MAX_FOLDER).collect::<String>()));
         let done = sqlx::query("INSERT INTO feeds (id, url, title, folder, created_at, user_id) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING")
             .bind(&id)
             .bind(&f.url)
             .bind(db::clean(title))
-            .bind(f.folder.clone().map(db::clean))
+            .bind(folder)
             .bind(now)
             .bind(user)
             .execute(&mut *tx)
@@ -2060,6 +2112,85 @@ mod tests {
         }
         let highlight = json!({ "text": "t", "start_offset": 0, "end_offset": 1 });
         assert_eq!(api.call("POST", "/api/documents/x/highlights", highlight).await.0, StatusCode::NOT_FOUND);
+    }
+
+    /// The ids of the documents that a list gives.
+    fn ids(docs: &Value) -> Vec<&str> {
+        let mut ids: Vec<&str> = docs.as_array().unwrap().iter().map(|d| d["id"].as_str().unwrap()).collect();
+        ids.sort();
+        ids
+    }
+
+    #[tokio::test]
+    async fn feed_folders() {
+        let api = Api::new().await;
+        // Another user has a folder with the same name.
+        api.db.user("other").await;
+        for (user, id, folder) in [(api.db.owner.as_str(), "a", Some("News")), (api.db.owner.as_str(), "b", Some("News")), (api.db.owner.as_str(), "c", Some("Tech & more")), (api.db.owner.as_str(), "d", None), ("other", "x", Some("News"))] {
+            sqlx::query("INSERT INTO feeds (user_id, id, url, title, folder, created_at) VALUES ($1, $2, 'https://' || $2 || '.example.com', $2, $3, now())")
+                .bind(user)
+                .bind(id)
+                .bind(folder)
+                .execute(&api.db.pool)
+                .await
+                .unwrap();
+            sqlx::query("INSERT INTO documents (user_id, id, title, category, location, feed_id, saved_at, updated_at) VALUES ($1, $2 || '1', $2, 'rss', 'feed', $2, now(), now())")
+                .bind(user)
+                .bind(id)
+                .execute(&api.db.pool)
+                .await
+                .unwrap();
+        }
+        let get = |path: &'static str| api.ok("GET", path, json!(null));
+        let folder_of = |feeds: &Value, id: &str| feeds.as_array().unwrap().iter().find(|f| f["id"] == id).unwrap()["folder"].clone();
+        assert_eq!(ids(&get("/api/documents?location=feed&folder=News").await), ["a1", "b1"]);
+        assert_eq!(ids(&get("/api/documents?location=feed&folder=Tech%20%26%20more").await), ["c1"]);
+        assert_eq!(ids(&get("/api/documents?folder=News&feed_id=b").await), ["b1"]);
+        assert_eq!(get("/api/documents?folder=Nothing").await, json!([]));
+
+        // "Mark all seen" of a folder leaves the other feeds alone.
+        assert_eq!(api.ok("POST", "/api/feed/mark-seen", json!({ "folder": "News" })).await["updated"], 2);
+        assert_eq!(ids(&get("/api/documents?location=feed&seen=false").await), ["c1", "d1"]);
+        assert_eq!(api.db.count("SELECT count(*) FROM documents WHERE user_id = 'other' AND seen").await, 0);
+
+        // A name is trimmed, and an empty one means no folder.
+        let feeds = api.ok("PATCH", "/api/feeds/d", json!({ "folder": "  New\0s " })).await;
+        assert_eq!(folder_of(&feeds, "d"), "News");
+        for empty in ["", " \t ", "\0"] {
+            api.ok("PATCH", "/api/feeds/d", json!({ "folder": "News" })).await;
+            assert_eq!(folder_of(&api.ok("PATCH", "/api/feeds/d", json!({ "folder": empty })).await, "d"), Value::Null);
+        }
+        // The limit counts characters, not bytes. A name that is too long changes nothing, also not the title.
+        api.ok("PATCH", "/api/feeds/d", json!({ "folder": "å".repeat(100) })).await;
+        let (status, v) = api.call("PATCH", "/api/feeds/d", json!({ "title": "T", "folder": "å".repeat(101) })).await;
+        assert_eq!((status, &v["error"]), (StatusCode::BAD_REQUEST, &json!("The name of a folder can have at most 100 characters.")));
+        let feeds = get("/api/feeds").await;
+        assert_eq!(folder_of(&feeds, "d"), "å".repeat(100));
+        assert!(feeds.as_array().unwrap().iter().all(|f| f["title"] != "T"));
+
+        // A new name goes to all feeds of the folder, and to no other feed.
+        let rename = |from: &str, to: &str| api.call("POST", "/api/feeds/rename-folder", json!({ "from": from, "to": to }));
+        let (status, feeds) = rename("News", " Daily ").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(["a", "b", "c"].map(|id| folder_of(&feeds, id)), ["Daily", "Daily", "Tech & more"]);
+        assert_eq!(api.db.count("SELECT count(*) FROM feeds WHERE id = 'x' AND folder = 'News'").await, 1);
+        for (from, to, expected) in [("Daily", " ", StatusCode::BAD_REQUEST), ("Daily", &*"x".repeat(101), StatusCode::BAD_REQUEST), ("News", "Mine", StatusCode::NOT_FOUND)] {
+            assert_eq!(rename(from, to).await.0, expected);
+        }
+        assert_eq!(get("/api/feeds").await, feeds);
+        // The name of another folder puts the two together.
+        let (_, feeds) = rename("Daily", "Tech & more").await;
+        assert!(["a", "b", "c"].iter().all(|id| folder_of(&feeds, id) == "Tech & more"));
+    }
+
+    #[tokio::test]
+    async fn an_import_cuts_the_long_name_of_a_folder() {
+        let s = crate::testdb::TestServer::new(TestDb::new().await);
+        let token = s.session(&s.db.user("a").await).await;
+        let opml = format!(r#"<opml version="2.0"><body><outline text="{}"><outline type="rss" text="F" xmlUrl="https://x.example.com/rss"/></outline></body></opml>"#, "x".repeat(150));
+        let form = crate::testdb::Send::Form(vec![("file", Some("f.opml"), opml)]);
+        assert_eq!(s.send(Some(&token), "POST", "/api/import", form).await.0, 200);
+        assert_eq!(s.db.count("SELECT count(*) FROM feeds WHERE length(folder) = 100").await, 1);
     }
 
     #[tokio::test]

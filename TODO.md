@@ -38,6 +38,7 @@ BookOrbit is the model for how the project is packaged and run, as well as for t
 - [ ] **Markdown and HTML upload.** Today only PDFs can be uploaded.
 - [ ] **Full article for each new feed item.** A setting on a feed to fetch the full article of each new item, and to put new items in the Inbox. A later Instapaper feed needs it.
 - [ ] **Mobile share target.** Comes with the mobile apps.
+- [ ] **API tokens and an iPhone Shortcut.** A long-lived token that a user makes and revokes in Settings, and a documented Shortcut that saves from the share sheet. The phone must reach the server (Tailscale, the home network, or a public address).
 
 ### Reading
 
@@ -59,7 +60,6 @@ BookOrbit is the model for how the project is packaged and run, as well as for t
 
 ### Organising and finding
 
-- [ ] **Feed folders.** The server stores a folder for each feed (OPML import fills it), but the sidebar does not group by it.
 - [ ] **Order of pinned views.** Drag views into order in the sidebar.
 - [ ] **Home configuration.** Choose and order the sections. Today Quick reads and Long reads are fixed cards, separate from the views of the same name.
 - [ ] **Daily Digest.** A short selection from the Feed and from Later at the top of Home.
@@ -140,12 +140,18 @@ No agent has loaded the extension in a real Chrome. Its popup was tested in a no
 - [ ] Ten wrong passwords block new sign-ins to that account for 15 minutes, so a stranger can keep someone from signing in. Sessions that exist still work.
 - [ ] The limits on wrong passwords are in memory. A restart clears them, and they do not work across several servers.
 - [ ] No limit on the size of a fetched page or feed.
+- [ ] The address of a feed item is stored without a check that it is http or https (`feeds::entry_key`). No attack is known; the safety is in the clients.
 - [ ] `/api/highlights` returns at most 500 highlights and has no paging.
 - [ ] Document lists return at most 1,000 rows and the UI asks for 200, with no paging or infinite scroll.
 
 ### UI
 
+- [ ] Feed folders whose names differ only in capitals are two folders. Nothing warns about it.
+- [ ] A slow answer to a feed list request can put an older list back for a moment (no sequence counter for `feeds`).
+- [ ] A new subscription starts without a folder. Its folder is chosen in the list after that.
 - [ ] A document has no address in the web UI, so "Open in Margin" in the extension opens the start page.
+- [ ] A proxy in front of the server that refuses a large upload gives "Request failed (413)". Say that the limit is in the proxy, and write the guide for a reverse proxy.
+- [ ] The desktop app has no content security policy (`tauri.conf.json`), and its HTTP plugin allows every host. This matters only if the HTML sanitiser fails.
 - [ ] Svelte compiler warnings: `class:` and `{@const}` are deprecated. About 40 warnings. Migrate in one pass.
 - [ ] The reading progress of a PDF is not exactly stable across zoom levels.
 - [ ] A PDF selection that crosses a page which is not rendered skips that page.

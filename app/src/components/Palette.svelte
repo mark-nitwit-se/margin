@@ -39,6 +39,8 @@
     ...(Object.keys(MODES) as LibraryMode[]).map((m) => ({ label: `Library mode: ${MODES[m].label} (${MODES[m].blurb})`, run: () => app.setLibraryMode(m) })),
     ...app.views.map((v) => ({ label: `View: ${v.name}`, run: () => app.navigate({ kind: 'view', id: v.id }) })),
     { label: 'Manage filtered views', run: () => app.navigate({ kind: 'views' }) },
+    ...app.folders.map((f) => ({ label: `Feed folder: ${f.name}`, run: () => app.navigate({ kind: 'feed', folder: f.name, unseenOnly: false }) })),
+    ...app.feeds.map((f) => ({ label: `Feed: ${f.title}`, run: () => app.navigate({ kind: 'feed', feedId: f.id, unseenOnly: false }) })),
     ...app.tags.map((t) => ({ label: `Tag: ${t.name}`, run: () => app.navigate({ kind: 'tag', tag: t.name }) })),
   ];
 

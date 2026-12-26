@@ -149,7 +149,7 @@ The extension in `extension/` saves the page in the current tab as the browser s
 - A Chrome extension that saves the page as the browser shows it
 - Save links (clean article text), upload PDFs, subscribe to RSS and Atom feeds
 - Library locations with three configurations: Triage, Shortlist, Classic
-- Feed with seen and unseen states
+- Feed with seen and unseen states, and folders for feeds
 - Home with Continue reading, Recently added, New in Feed, Quick reads, Long reads
 - Reading view with typography controls and reading progress
 - Highlights by selection or by keyboard, notes, colours, a Notebook with Markdown export

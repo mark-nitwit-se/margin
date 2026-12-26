@@ -185,6 +185,7 @@ fn case(route: &Route, target: &Person) -> Case {
                 "tag=shared".into(),
                 format!("tag={}", t.mark),
                 format!("feed_id={}", t.feed),
+                format!("folder={}", t.mark),
                 "seen=false".into(),
                 "seen=true".into(),
                 "category=pdf".into(),
@@ -248,10 +249,11 @@ fn case(route: &Route, target: &Person) -> Case {
         // This one is tried with a real feed in `background_work_stays_with_its_user`. Here the site does not exist.
         ("POST", "/api/feeds") => Whole(post(json!({ "url": "http://127.0.0.1:1/rss", "folder": "x" })), false),
         ("POST", "/api/feeds/refresh") => Whole(plain(), false),
+        ("POST", "/api/feeds/rename-folder") => Whole(post(json!({ "from": t.mark, "to": "Mine", "user_id": t.id.as_str() })), false),
         ("PATCH", "/api/feeds/{id}") => Id(of(&[&t.feed]), Send::Json(json!({ "title": "Mine", "folder": "Mine" }))),
         ("DELETE", "/api/feeds/{id}") => Id(of(&[&t.feed]), Send::Nothing),
         ("POST", "/api/feed/mark-seen") => {
-            Whole(vec![(String::new(), Send::Json(json!({}))), (String::new(), Send::Json(json!({ "feed_id": t.feed })))], false)
+            Whole([json!({}), json!({ "feed_id": t.feed }), json!({ "folder": t.mark })].map(|v| (String::new(), Send::Json(v))).to_vec(), false)
         }
         // `person` has an article that these count and queue. Which ones they take is in `images_tests.rs`.
         ("GET", "/api/images/missing") => Whole(plain(), false),
