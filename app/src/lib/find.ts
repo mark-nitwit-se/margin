@@ -330,6 +330,8 @@ export class ArticleFinder implements Finder {
     private root: () => HTMLElement | undefined,
     private scroller: () => HTMLElement | undefined,
     private tell: (state: FindState) => void,
+    /** Called before the find scrolls to a match. */
+    private jumping: () => void,
   ) {}
 
   search(query: string, go: boolean) {
@@ -364,7 +366,10 @@ export class ArticleFinder implements Finder {
   private go(index: number, scroller: HTMLElement) {
     this.index = index;
     const range = rangeOf(this.read!.pieces, this.matches[index]);
-    if (range) reveal(range, scroller);
+    if (range) {
+      this.jumping();
+      reveal(range, scroller);
+    }
     this.anchor = { start: this.matches[index].start, top: scroller.scrollTop };
   }
 
@@ -434,6 +439,8 @@ export interface PdfPages {
   /** The page at the top of the view. */
   top(): number;
   scroller(): HTMLElement | undefined;
+  /** Called before the find scrolls to a match. */
+  jumping(): void;
   /** The text layers that are there now. */
   layers(): [page: number, layer: HTMLElement][];
   /** Scrolls to a page if it has no text layer yet, and waits for it. */
@@ -556,7 +563,10 @@ export class PdfFinder implements Finder {
     if (going !== this.going) return;
     const range = layer && rangeOf(piecesOf(layer), match);
     const scroller = this.pdf.scroller();
-    if (range && scroller) reveal(range, scroller);
+    if (range && scroller) {
+      this.pdf.jumping();
+      reveal(range, scroller);
+    }
     this.anchor.top = scroller?.scrollTop ?? null;
     this.refresh();
   }

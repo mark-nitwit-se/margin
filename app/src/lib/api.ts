@@ -214,19 +214,29 @@ export const api = {
     const c: Change = { kind: 'metadata', target: doc.id, set, found, before };
     return canWait(c, (signal) => change<Doc>('PATCH', `/api/documents/${doc.id}`, { ...set, as_found: found }, signal), () => copy.after(doc, c));
   },
-  /** Offline, the copy keeps the progress, and the next sync sends it. `feed_text`: the reader shows the text of a feed item, not its full article. The server then ignores a progress that is about the wrong text. */
-  async saveProgress(id: string, reading_progress: number, feed_text: boolean) {
+  /**
+   * Offline, the copy keeps the progress, and the next sync sends it. `furthest` is how far the user read, as far as this call
+   * knows: the server keeps the highest one, and 0 changes nothing. `feed_text`: the reader shows the text of a feed item, not its
+   * full article. The server then ignores a progress that is about the wrong text.
+   */
+  async saveProgress(id: string, place: number, furthest: number, feed_text: boolean) {
     try {
       if (connection.offline) throw new OfflineError();
-      await requests.send<Doc>('PATCH', `/api/documents/${id}`, { reading_progress, feed_text });
-      copy.progressSaved(id, reading_progress).catch(() => {});
+      const saved = await requests.send<Doc>('PATCH', `/api/documents/${id}`, { reading_progress: place, furthest_progress: furthest, feed_text });
+      copy.progressSaved(id, feed_text, saved).catch(() => {});
     } catch (e) {
       if (isAnswer(e)) throw e;
-      await copy.keepProgress(id, reading_progress, feed_text);
+      await copy.keepProgress(id, place, furthest, feed_text);
     }
   },
+  /** Makes this place the furthest one. It cannot wait: later it could undo what the user read on another device. */
+  async setFurthest(id: string, place: number, feed_text: boolean) {
+    const saved = await change<Doc>('PATCH', `/api/documents/${id}`, { reading_progress: place, furthest_here: true, feed_text });
+    await copy.furthestSet(saved).catch(() => {});
+    return saved;
+  },
   /** Sends the progress from the time without a connection. */
-  sendProgress: (id: string, reading_progress: number, feed_text: boolean) => requests.sendWhileThere<Doc>('PATCH', `/api/documents/${id}`, { reading_progress, feed_text }),
+  sendProgress: (id: string, progress: Partial<Pick<Doc, 'reading_progress' | 'furthest_progress'>>, feed_text: boolean) => requests.sendWhileThere<Doc>('PATCH', `/api/documents/${id}`, { ...progress, feed_text }),
   /** To the Trash. */
   trash: (id: string) => canWait<unknown>({ kind: 'trash', target: id, trashed: true }, (signal) => change('DELETE', `/api/documents/${id}`, undefined, signal), () => null),
   /** For good. This cannot wait: nobody could take it back. */

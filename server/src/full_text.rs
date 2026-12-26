@@ -177,7 +177,7 @@ async fn replace(conn: &mut PgConnection, job: &Job, title: &str, page: Page, no
     let Page { parsed, images } = page;
     // The progress is a fraction of the length of the text, and the length is a different one now.
     let sql = format!(
-        "UPDATE documents SET content_html = $1, word_count = $2, {}, {}, {}, full_text = 'done', reading_progress = 0, updated_at = $6
+        "UPDATE documents SET content_html = $1, word_count = $2, {}, {}, {}, full_text = 'done', reading_progress = 0, furthest_progress = 0, updated_at = $6
          WHERE id = $7 AND user_id = $8 RETURNING author",
         db::unless_edited("excerpt", "$3"),
         db::unless_edited("image_url", "coalesce(image_url, $4)"),

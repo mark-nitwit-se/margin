@@ -261,7 +261,7 @@ impl Parser {
                     _ => Err(bad_op()),
                 }
             }
-            "words" | "highlights" | "progress" => {
+            "words" | "highlights" | "progress" | "furthest" => {
                 let n: Option<f64> = value.trim_end_matches('%').parse().ok().filter(|n: &f64| !n.is_nan());
                 let mut n = n.ok_or_else(|| format!("\"{value}\" is not a number"))?;
                 let col = match field {
@@ -272,7 +272,7 @@ impl Parser {
                         if n > 1.0 || value.ends_with('%') {
                             n /= 100.0;
                         }
-                        "d.reading_progress"
+                        if field == "furthest" { "d.furthest_progress" } else { "d.reading_progress" }
                     }
                 };
                 let cmp = compare_op(op).ok_or_else(bad_op)?;
@@ -473,9 +473,10 @@ mod tests {
             // The columns have the names of the fields.
             sqlx::query(
                 "INSERT INTO documents (user_id, id, title, location, category, word_count, reading_progress, saved_at, updated_at, url, seen, author, site_name,
-                    note, excerpt, status, published_at, published_time, last_opened_at, import_id)
+                    note, excerpt, status, published_at, published_time, last_opened_at, import_id, furthest_progress)
                  SELECT owner(), id, title, location, category, word_count, reading_progress, $2, $2, url, seen, author, site_name,
-                    note, excerpt, status, published_at, published_time, last_opened_at, import_id FROM jsonb_populate_record(NULL::documents, $1)",
+                    note, excerpt, status, published_at, published_time, last_opened_at, import_id, coalesce(furthest_progress, reading_progress)
+                 FROM jsonb_populate_record(NULL::documents, $1)",
             )
             .bind(doc)
             .bind(saved)

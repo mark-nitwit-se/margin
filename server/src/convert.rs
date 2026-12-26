@@ -265,9 +265,9 @@ async fn copy(old: &Connection, tx: &mut PgConnection, user: &UserId) -> Result<
             let q = sqlx::query(
                 "INSERT INTO documents (id, url, title, author, site_name, excerpt, image_url, content_html, word_count, category, location,
                     seen, reading_progress, note, feed_id, file_path, published_at, published_time, saved_at, updated_at, last_opened_at,
-                    deleted_at, status, error, import_id, user_id, url_key)
+                    deleted_at, status, error, import_id, user_id, url_key, furthest_progress)
                  VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, (SELECT id FROM feeds WHERE id = $15 AND user_id = $26), $16, $17, $18,
-                    $19, $20, $21, $22, $23, $24, (SELECT id FROM imports WHERE id = $25 AND user_id = $26), $26, $27)",
+                    $19, $20, $21, $22, $23, $24, (SELECT id FROM imports WHERE id = $25 AND user_id = $26), $26, $27, $13)",
             )
             .bind(o.need("id"))
             .bind(o.text("url"))
@@ -503,7 +503,7 @@ mod tests {
 
         for check in [
             "SELECT count(*) FROM documents WHERE id = 'item' AND saved_at = published_time AND published_at = '2026-11-27T00:00:00+00:00' AND seen AND feed_id = 'f'",
-            "SELECT count(*) FROM documents WHERE id = 'pdf' AND file_path = 'files/pdf.pdf' AND reading_progress = 0.25 AND deleted_at = '2026-12-22T00:00:00.001Z' AND NOT seen",
+            "SELECT count(*) FROM documents WHERE id = 'pdf' AND file_path = 'files/pdf.pdf' AND reading_progress = 0.25 AND furthest_progress = 0.25 AND deleted_at = '2026-12-22T00:00:00.001Z' AND NOT seen",
             "SELECT count(*) FROM highlights WHERE id = 'h' AND start_offset = 12 AND end_offset = 34 AND page = 2 AND tags = ARRAY['x', 'y'] AND color = 'blue'",
             "SELECT count(*) FROM views WHERE id = 'v' AND NOT pinned AND on_home AND show_count AND split = 'seen' AND sort = 'oldest' AND position = 4",
             // Quick reads was a card of its own on Home. The other view has a query of the user.

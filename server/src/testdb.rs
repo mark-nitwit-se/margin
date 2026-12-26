@@ -65,6 +65,14 @@ impl TestDb {
         UserId::from(id)
     }
 
+    /// A database from before the migration with this number, with nothing in it but the owner. `db::migrate` does the others.
+    pub async fn before(version: i64) -> TestDb {
+        let mut db = TestDb::empty().await;
+        db::migrate_before(&db.pool, version).await.unwrap();
+        db.owner = sqlx::query_scalar("SELECT id FROM users").fetch_one(&db.pool).await.unwrap();
+        db
+    }
+
     /// A database with no tables.
     pub async fn empty() -> TestDb {
         let mut conn = admin().await;

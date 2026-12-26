@@ -1,8 +1,8 @@
 {
-  "about": "The query language of filtered views, for the tests of filter.rs and of app/src/lib/filter.ts. A query and the ids of the documents that match. `saved` is new (now) or old (60 days ago). An error has its message, which is the same in both.",
+  "about": "The query language of filtered views, for the tests of filter.rs and of app/src/lib/filter.ts. A query and the ids of the documents that match. `saved` is new (now) or old (60 days ago). A document without `furthest_progress` is one that a client stored before there was one. An error has its message, which is the same in both.",
   "documents": [
     {"id": "a", "title": "Rust in production", "location": "later", "category": "article", "word_count": 900, "reading_progress": 0.5, "saved": "new", "url": "https://blog.rust-lang.org/a", "seen": true, "author": "Zoë ÅNGSTRÖM", "site_name": "Rust Blog", "note": "", "excerpt": null, "status": "ready", "tags": ["favorite"], "highlight_count": 0, "published_at": "2024-02-29", "published_time": "2024-02-29T00:00:00Z", "last_opened_at": "2026-03-31T23:59:59.999Z", "import_id": 7},
-    {"id": "b", "title": "Cooking with gas", "location": "archive", "category": "article", "word_count": 5000, "reading_progress": 0.0, "saved": "old", "url": "https://food.example.com/b", "seen": true, "author": null, "site_name": null, "note": null, "excerpt": "İstanbul, ΣΑΣ", "status": "failed", "tags": ["100%_done", "food"], "highlight_count": 1, "published_at": "last spring", "published_time": null, "last_opened_at": null, "import_id": 7},
+    {"id": "b", "title": "Cooking with gas", "location": "archive", "category": "article", "word_count": 5000, "reading_progress": 0.0, "furthest_progress": 0.75, "saved": "old", "url": "https://food.example.com/b", "seen": true, "author": null, "site_name": null, "note": null, "excerpt": "İstanbul, ΣΑΣ", "status": "failed", "tags": ["100%_done", "food"], "highlight_count": 1, "published_at": "last spring", "published_time": null, "last_opened_at": null, "import_id": 7},
     {"id": "c", "title": "Rust weekly", "location": "feed", "category": "rss", "word_count": 300, "reading_progress": 0.0, "saved": "new", "url": "https://this-week-in-rust.org/c", "seen": false, "author": null, "site_name": null, "note": null, "excerpt": null, "status": "ready", "tags": [], "highlight_count": 0, "published_at": null, "published_time": null, "last_opened_at": null, "import_id": null},
     {"id": "d", "title": "A paper", "location": "inbox", "category": "pdf", "word_count": 0, "reading_progress": 0.0, "saved": "old", "url": null, "seen": true, "author": null, "site_name": null, "note": null, "excerpt": null, "status": "processing", "tags": [], "highlight_count": 0, "published_at": null, "published_time": null, "last_opened_at": null, "import_id": null}
   ],
@@ -31,6 +31,11 @@
     ["words__gt:899.5 words__lt:900.5", "a"],
     ["progress__gt:25", "a"],
     ["progress:50%", "a"],
+    ["furthest__gt:25", "ab"],
+    ["furthest:75%", "b"],
+    ["furthest:0.5", "a"],
+    ["furthest__gt:0.5 progress__lt:0.5", "b"],
+    ["furthest__lte:0", "cd"],
     ["seen:false", "c"],
     ["seen__not:false", "abd"],
     ["domain:rust-lang.org", "a"],

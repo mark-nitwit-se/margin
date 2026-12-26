@@ -85,6 +85,13 @@ pub async fn migrate(pool: &PgPool) -> Result<()> {
     MIGRATOR.run(pool).await.map_err(|e| anyhow!("Margin could not update the database: {e}"))
 }
 
+/// Does only the migrations before this one, for the test of a migration.
+#[cfg(test)]
+pub async fn migrate_before(pool: &PgPool, version: i64) -> Result<()> {
+    let migrations: Vec<_> = MIGRATOR.iter().filter(|m| m.version < version).cloned().collect();
+    Ok(sqlx::migrate::Migrator::with_migrations(migrations).run(pool).await?)
+}
+
 /// The current time. The API gives times in milliseconds, so they are stored in milliseconds too.
 pub fn now() -> DateTime<Utc> {
     Utc::now().trunc_subsecs(3)

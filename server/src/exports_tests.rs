@@ -163,7 +163,7 @@ async fn documents_as_csv() {
     t.doc("feed", 2, Some("https://x.example.com/d"), "In the feed").await;
     t.doc("trash", 1, Some("https://x.example.com/e"), "In the Trash").await;
     for sql in [
-        "UPDATE documents SET author = '-Ann', site_name = 'X', location = 'later', seen = TRUE, reading_progress = 0.25, word_count = 1200, published_at = '2026-01-01', note = E'Two\nlines' WHERE id = 'one'",
+        "UPDATE documents SET author = '-Ann', site_name = 'X', location = 'later', seen = TRUE, reading_progress = 0.25, furthest_progress = 0.5, word_count = 1200, published_at = '2026-01-01', note = E'Two\nlines' WHERE id = 'one'",
         "UPDATE documents SET category = 'pdf' WHERE id = 'two'",
         "UPDATE documents SET location = 'feed' WHERE id = 'feed'",
         "UPDATE documents SET deleted_at = now() WHERE id = 'trash'",
@@ -180,10 +180,10 @@ async fn documents_as_csv() {
     assert_eq!((&headers["cache-control"], &headers["x-content-type-options"]), (&"no-store".parse().unwrap(), &"nosniff".parse().unwrap()));
     assert_eq!(
         String::from_utf8(bytes).unwrap(),
-        "\u{feff}url,title,author,site_name,category,location,tags,seen,reading_progress,word_count,saved_at,published_at,note,id\n\
-         \"https://x.example.com/a?b=1,2\",\"One, \"\"two\"\"\",'-Ann,X,article,later,\"long read, rust\",true,0.25,1200,2026-01-05T10:00:00.123Z,2026-01-01,\"Two\nlines\",one\n\
-         ,'=SUM(A1),,,pdf,inbox,,false,0,0,2026-01-04T10:00:00.123Z,,,two\n\
-         https://x.example.com/c,Three,,,article,inbox,\"[\"\"a, b\"\",\"\"c\"\"]\",false,0,0,2026-01-03T10:00:00.123Z,,,three\n"
+        "\u{feff}url,title,author,site_name,category,location,tags,seen,reading_progress,furthest_progress,word_count,saved_at,published_at,note,id\n\
+         \"https://x.example.com/a?b=1,2\",\"One, \"\"two\"\"\",'-Ann,X,article,later,\"long read, rust\",true,0.25,0.5,1200,2026-01-05T10:00:00.123Z,2026-01-01,\"Two\nlines\",one\n\
+         ,'=SUM(A1),,,pdf,inbox,,false,0,0,0,2026-01-04T10:00:00.123Z,,,two\n\
+         https://x.example.com/c,Three,,,article,inbox,\"[\"\"a, b\"\",\"\"c\"\"]\",false,0,0,0,2026-01-03T10:00:00.123Z,,,three\n"
     );
 }
 

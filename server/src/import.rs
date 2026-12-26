@@ -341,9 +341,10 @@ impl Cols {
     fn has(&self, name: &str) -> bool {
         self.names.iter().any(|h| h == name)
     }
-    /// True for the CSV that Margin exports: it has all of its columns.
+    /// True for the CSV that Margin exports: it has all of its columns. Files from before there was a furthest place have no
+    /// column for it.
     fn is_margin(&self) -> bool {
-        exports::COLUMNS.iter().all(|c| self.has(&norm_header(c)))
+        exports::COLUMNS.iter().filter(|c| **c != "furthest_progress").all(|c| self.has(&norm_header(c)))
     }
 }
 
@@ -1070,6 +1071,18 @@ mod tests {
         let r = p("url,id,reading progress,seen\nhttps://o.example.com/1,5,0.5,false\nprivate://read/x,6,0,false\n", "other.csv");
         assert_eq!((r.format, r.ignored, r.invalid), (Some(Format::Csv), 0, 1));
         assert_eq!((&r.items[0].source_id, r.items[0].progress, r.items[0].seen), (&None, None, None));
+    }
+
+    /// The export of Margin got a column for the furthest place later. A file from before that is still one of Margin.
+    #[test]
+    fn an_older_export_of_margin() {
+        let old = "url,title,author,site_name,category,location,tags,seen,reading_progress,word_count,saved_at,published_at,note,id\n\
+                   https://o.example.com/1,'=One,,,article,later,,true,0.25,5,2026-01-01T00:00:00Z,,,x\n";
+        for s in [old.to_string(), old.replace("reading_progress,", "reading_progress,furthest_progress,").replace("0.25,", "0.25,0.5,")] {
+            let r = p(&s, "margin-documents.csv");
+            assert_eq!((r.format, r.items.len()), (Some(Format::Margin), 1), "{s}");
+            assert_eq!((r.items[0].title.as_deref(), r.items[0].progress), (Some("=One"), Some(0.25)), "{s}");
+        }
     }
 
     const ID: &str = "01jj2ee77j04atdj5pccdzq6dn";

@@ -196,7 +196,7 @@ async fn an_export_with_its_content() {
     assert_eq!((status, &v["links"], &v["with_content"]), (200, &json!(2), &json!(0)));
     assert!(t.files("imports").is_empty());
     // Asked in the database: to open a document makes it seen.
-    assert_eq!(t.s.db.count("SELECT count(*) FROM documents WHERE NOT seen AND reading_progress = 0.5 AND url LIKE '%/8'").await, 1);
+    assert_eq!(t.s.db.count("SELECT count(*) FROM documents WHERE NOT seen AND reading_progress = 0.5 AND furthest_progress = 0.5 AND url LIKE '%/8'").await, 1);
     assert_eq!(t.s.db.count("SELECT count(*) FROM documents WHERE seen AND reading_progress = 0 AND url LIKE '%/9'").await, 1);
 }
 

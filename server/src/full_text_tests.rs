@@ -61,8 +61,8 @@ impl Setup {
         let url = if url.starts_with('/') { format!("{}{url}", self.site) } else { url.to_string() };
         let text = "short ".repeat(words);
         sqlx::query(
-            "INSERT INTO documents (user_id, id, url, title, category, location, content_html, word_count, excerpt, reading_progress, saved_at, updated_at)
-             VALUES ('a', $1, $2, 'Title of the feed', 'rss', 'feed', '<p>' || $3 || '</p><img src=\"' || $4 || '/old.png\">', $5, 'From the feed', 0.9, now(), now())",
+            "INSERT INTO documents (user_id, id, url, title, category, location, content_html, word_count, excerpt, reading_progress, furthest_progress, saved_at, updated_at)
+             VALUES ('a', $1, $2, 'Title of the feed', 'rss', 'feed', '<p>' || $3 || '</p><img src=\"' || $4 || '/old.png\">', $5, 'From the feed', 0.9, 0.95, now(), now())",
         )
         .bind(id)
         .bind(url)
@@ -145,7 +145,8 @@ async fn a_summary_is_replaced_by_its_page() {
 
     let d = t.doc("one").await;
     assert_eq!((&d["full_text"], &d["status"], &d["word_count"]), (&json!("done"), &json!("ready"), &json!(601)));
-    assert_eq!((&d["title"], &d["author"], &d["reading_progress"]), (&json!("Title of the feed"), &json!("Page Author"), &json!(0.0)));
+    assert_eq!((&d["title"], &d["author"]), (&json!("Title of the feed"), &json!("Page Author")));
+    assert_eq!((&d["reading_progress"], &d["furthest_progress"]), (&json!(0.0), &json!(0.0)));
     let html = d["content_html"].as_str().unwrap();
     assert!(html.contains("Zebra") && !html.contains("short") && !html.contains("<script"), "{html}");
     assert_ne!(d["excerpt"], "From the feed");
@@ -331,13 +332,15 @@ async fn a_client_with_the_old_text_changes_nothing() {
     t.work().await;
     let (status, v) = t.highlight("one", true).await;
     assert_eq!((status, v["error"].as_str().unwrap().contains("full article")), (409, true));
-    t.call("PATCH", "/api/documents/one", json!({ "reading_progress": 1.0, "feed_text": true, "note": "n" })).await;
+    t.call("PATCH", "/api/documents/one", json!({ "reading_progress": 0.7, "furthest_here": true, "feed_text": true })).await;
+    t.call("PATCH", "/api/documents/one", json!({ "reading_progress": 0.8, "furthest_progress": 1.0, "feed_text": true, "note": "n" })).await;
     let d = t.doc("one").await;
-    assert_eq!((&d["reading_progress"], &d["note"], &d["highlight_count"]), (&json!(0.0), &json!("n"), &json!(0)));
+    assert_eq!((&d["reading_progress"], &d["furthest_progress"], &d["note"], &d["highlight_count"]), (&json!(0.0), &json!(0.0), &json!("n"), &json!(0)));
     // With the new text both work.
     assert_eq!(t.highlight("one", false).await.0, 200);
     t.call("PATCH", "/api/documents/one", json!({ "reading_progress": 0.5 })).await;
-    assert_eq!(t.doc("one").await["reading_progress"], 0.5);
+    let d = t.doc("one").await;
+    assert_eq!((&d["reading_progress"], &d["furthest_progress"]), (&json!(0.5), &json!(0.5)));
 }
 
 #[tokio::test(flavor = "multi_thread")]

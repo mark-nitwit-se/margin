@@ -1,0 +1,105 @@
+import type { Doc } from './types';
+
+/**
+ * Where the reader is in a document, and how far the user read. A place is a fraction of the way that the text can scroll.
+ * Without a browser: the reader gives the clock and the sizes.
+ */
+
+/** Less than this is the same place. */
+export const SAME_PLACE = 0.001;
+
+// ---------------------------------------------------------------- how far the user read
+
+/** The user has read a place after this time, in milliseconds. */
+export const STAY = 5000;
+
+/** The places that the user scrolled to by hand, the oldest first. A jump by code starts an empty list. */
+export type Visits = readonly { place: number; at: number }[];
+
+/** The visit that was on the screen 5 seconds ago, or -1. */
+function fiveSecondsAgo(visits: Visits, now: number): number {
+  let i = visits.length - 1;
+  while (i >= 0 && visits[i].at > now - STAY) i--;
+  return i;
+}
+
+/** The visits after the user scrolled to `place`. Those that `readUpTo` does not need any more go. */
+export function visit(visits: Visits, place: number, now: number): Visits {
+  const from = fiveSecondsAgo(visits, now);
+  return [...visits.slice(Math.max(0, from)), { place, at: now }];
+}
+
+/**
+ * How far the user read, or null if that is not known. All that was on the screen in the last 5 seconds must be within one
+ * screen (`screen`, as a fraction of the way), and the first place of it counts. So the end of the text, a scroll bar that was
+ * dragged and a quick look further on count only if the user stays there.
+ */
+export function readUpTo(visits: Visits, screen: number, now: number): number | null {
+  const from = fiveSecondsAgo(visits, now);
+  if (from < 0) return null;
+  const places = visits.slice(from).map((v) => v.place);
+  const first = Math.min(...places);
+  return Math.max(...places) - first <= screen ? first : null;
+}
+
+/** The scroll position at the end is not always whole. */
+const END = 0.99;
+
+/**
+ * The user scrolled to the end, and all that was left of the text after `read` is within one screen. Then the end is read without
+ * a wait: few stay 5 seconds at the last lines. A text of less than two screens is read as soon as its end is there.
+ */
+export function atTheEnd(visits: Visits, read: number, screen: number): boolean {
+  return (visits.at(-1)?.place ?? 0) >= END && read + screen >= 1;
+}
+
+// ---------------------------------------------------------------- the text of a feed item and its full article
+
+/** The document has the text of the feed, which the server can replace with the full article. */
+export const isSummary = (d: Pick<Doc, 'category' | 'full_text'>) => d.category === 'rss' && d.full_text !== 'done';
+
+/**
+ * Which place counts when an answer of the server comes to the open document. `moved`: the user scrolled here. `summary`: what
+ * is known here is about the text of the feed. `same`: the text and the place on the screen are those of the answer.
+ * - `screen`: the text is another one now, so what is on the screen has to be measured again.
+ * - `server`: the place of the answer.
+ * - `keep`: the one that the reader has.
+ */
+export function placeAfterAnswer(at: { moved: boolean; summary: boolean; same: boolean }, answer: Pick<Doc, 'category' | 'full_text'>): 'screen' | 'server' | 'keep' {
+  if (at.summary && !isSummary(answer)) return at.moved ? 'screen' : 'server';
+  return at.moved || at.same ? 'keep' : 'server';
+}
+
+// ---------------------------------------------------------------- images without a size
+
+/** An image that is not loaded yet: where it is in the text, and how much higher it will be, in pixels. */
+export interface Gap {
+  top: number;
+  missing: number;
+}
+
+const heightOf = (gaps: Gap[]) => gaps.reduce((sum, g) => sum + g.missing, 0);
+
+/** The place of a scroll position, as if all images were there. `max` is how far the text scrolls now. */
+export function placeOf(top: number, max: number, gaps: Gap[] = []): number {
+  const way = max + heightOf(gaps);
+  return way > 0 ? Math.min(1, Math.max(0, (top + heightOf(gaps.filter((g) => g.top < top))) / way)) : 1;
+}
+
+/** The height of the view as a fraction of the way. */
+export function screenOf(height: number, max: number, gaps: Gap[] = []): number {
+  const way = max + heightOf(gaps);
+  return way > 0 ? Math.min(1, height / way) : 1;
+}
+
+/** The scroll position of a place: the other way round. The gaps are in the order of the text. */
+export function topOf(place: number, max: number, gaps: Gap[] = []): number {
+  let top = place * (max + heightOf(gaps));
+  for (const g of gaps) {
+    if (top <= g.top) break;
+    // The place is in the image that is not there.
+    if (top - g.missing <= g.top) return Math.min(max, g.top);
+    top -= g.missing;
+  }
+  return Math.min(max, top);
+}

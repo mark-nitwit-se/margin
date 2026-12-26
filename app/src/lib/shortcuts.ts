@@ -53,6 +53,8 @@ const REGISTRY = [
   { id: 'reading.autoHighlight', label: 'Auto highlighting on or off', keys: ['shift+h'], fixed: [] },
   { id: 'reading.original', label: 'Open the original', keys: ['o'], fixed: [] },
   { id: 'reading.find', label: 'Find in document', keys: ['shift+f'], fixed: [] },
+  { id: 'reading.furthest', label: 'Jump to the furthest place, and back', keys: ['g'], fixed: [] },
+  { id: 'reading.setFurthest', label: 'Set the furthest place here', keys: [], fixed: [] },
   { id: 'reading.panel', label: 'Toggle the right panel', keys: [']'], fixed: [] },
   { id: 'reading.archive', label: 'Archive', keys: ['e'], fixed: [] },
   { id: 'reading.later', label: 'Later', keys: ['l'], fixed: [] },

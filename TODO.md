@@ -43,7 +43,6 @@ BookOrbit is the model for how the project is packaged and run, as well as for t
 
 ### Reading
 
-- [ ] **Furthest progress and last position.** Reader keeps both, with a button to jump back. Margin stores the current position only.
 - [ ] **PDF text view.** Reflow a PDF into ordinary text, so that the typography settings apply. Also a snapshot tool for figures, and a download with annotations.
 - [ ] **Long-form view.** Paged scroll and two columns for long documents.
 - [ ] **Text to speech.** Open question: Reader uses AI voices, which is out of scope. The system voices of each platform are an option.
@@ -240,6 +239,8 @@ The phone layout was only seen in a browser pane of 375 and 320 px that emulates
 - [ ] The desktop app has no content security policy (`tauri.conf.json`), and its HTTP plugin allows every host. This matters only if the HTML sanitiser fails.
 - [ ] Svelte compiler warnings: `class:` and `{@const}` are deprecated. About 40 warnings. Migrate in one pass.
 - [ ] The reading progress of a PDF is not exactly stable across zoom levels.
+- [ ] Somebody who reads a finished document again gets "Jump to furthest (100%)" each time, until "Set furthest place here" at the top. An action "Start over" could do both. The flag `furthest_here` of the PATCH is there for it.
+- [ ] The import of a Margin CSV does not read the column `furthest_progress`. The furthest place starts at the progress of the file.
 - [ ] A PDF selection that crosses a page which is not rendered skips that page.
 - [ ] Zoom level of a PDF is not saved per document.
 - [ ] Home reloads on each drop in the processing count during a large import.
@@ -273,7 +274,11 @@ The phone layout was only seen in a browser pane of 375 and 320 px that emulates
 - [ ] "Find in document" does not search the title and the line below it, closed "details" of an article, or a match that goes from one page of a PDF to the next.
 - [ ] "Find in document" in a PDF reads a hyphen at the end of a line as a divided word. So `read-later` that is broken after the hyphen is found as `readlater` only.
 - [ ] "Find in document" has no button in the wide layout, so a touch tablet from 900 px without a keyboard cannot open it.
-- [ ] Going to a match moves the reading progress, as each scroll does.
+- [ ] After a look at the end of a text (the End key, a search and a scroll) the document opens at the end, and no button offers the way back to the furthest place. `G` and the command palette go there. The button shows only when the furthest place is further on.
+- [ ] A jump to a highlight far down in an article with images stops too early when images on the way are not loaded yet: the browser takes the target of a smooth scroll at the start. Measured with ten images of 800 px: 5000 px short. The Home key can stop one image short for the same reason.
+- [ ] The places in an article with images of an unknown size are an estimate until the images are there (`gapsIn` in `anchor.ts`). The size of a stored image could come from the server.
+- [ ] A place that was stored before version 0017 of the schema was measured without the images that were not loaded. An article with images of an unknown size can open about a screen off once.
+- [ ] Safari and the Mac app keep the paragraph in view only through `keepPlace`, because WebKit may not move the scroll position itself when an image above loads (not checked). `keepPlace` leaves it to the browser when an image is still to come between the top of the element and the top of the view (one long list item with images and no paragraphs in it), so there the text can move by the height of the image. Check in the Mac app: open an article with many images in the middle, and scroll with the trackpad while they load.
 - [ ] The letters `ø`, `đ`, `ł` and `æ` are not the same as `o`, `d`, `l` and `ae` in "Find in document".
 - [ ] A change of the tags, the note or the colour of a highlight has no undo.
 - [ ] The text filter on the Highlights screen looks only in the highlights that are loaded (at most 500). The tag filter is done by the server.

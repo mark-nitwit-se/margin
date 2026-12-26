@@ -3,21 +3,23 @@
   import { api, ApiError, isAnswer, isSessionError, madeOf, settled } from '../lib/api';
   import { connection } from '../lib/connection.svelte';
   import { copy as localCopy, NotHere } from '../lib/copy';
+  import { anchorAt, anchorsIn, boxOf, elementAt, gapsIn, topOfAnchor, type Anchor, type Anchors } from '../lib/anchor';
   import { ArticleFinder, isFindSelection, NOTHING, type Finder, type FindState } from '../lib/find';
   import { byPosition, elementOffsets, notebookMarkdown, paint, rangeOffsets } from '../lib/highlight';
   import { adoptCopies, prepareArticle, StoredImages } from '../lib/images';
   import { narrow, phone, shortBar, tightBar } from '../lib/layout.svelte';
   import type { PageAnchor } from '../lib/pdftext';
+  import { atTheEnd, isSummary, placeAfterAnswer, placeOf, readUpTo, SAME_PLACE, screenOf, STAY, topOf, visit, type Gap, type Visits } from '../lib/place';
   import { applyTags, newId, tagChange } from '../lib/queue';
   import { isFindKey } from '../lib/shortcuts';
-  import { app, LOCATION_LABEL, type OpenReader } from '../lib/state.svelte';
+  import { app, LOCATION_LABEL, withTimeout, type OpenReader } from '../lib/state.svelte';
   import { noteKey } from '../lib/local';
-  import { afterSync, mergeDocument, mergeHighlights, type Changed } from '../lib/syncrules';
+  import { afterSync, furthestOf, mergeDocument, mergeHighlights, type Changed } from '../lib/syncrules';
   import type { Doc, Highlight, Location } from '../lib/types';
   import { copyText, isTyping, openExternal, publishedInWords, readingTime, relativeDate } from '../lib/util';
   import {
-    Archive, ArrowDown, ArrowLeft, ArrowUp, ALargeSmall, Clock, Copy, Download, Ellipsis, ExternalLink, Highlighter, Inbox, Info, LoaderCircle, Minus, NotebookPen, Pencil, Plus, RotateCw, Search, Star, Tag, Trash2,
-    TriangleAlert, Heart, X, ZoomIn, ZoomOut,
+    Archive, ArrowDown, ArrowDownToLine, ArrowLeft, ArrowUp, ALargeSmall, Clock, Copy, Download, Ellipsis, ExternalLink, Highlighter, Inbox, Info, LoaderCircle, Minus, NotebookPen, Pencil, Plus, RotateCw, Search, Star, Tag, Trash2,
+    TriangleAlert, Heart, Undo2, X, ZoomIn, ZoomOut,
   } from '@lucide/svelte';
   import FindBar from './FindBar.svelte';
   import HighlightTags from './HighlightTags.svelte';
@@ -40,6 +42,18 @@
   let pdfTry = $state(0);
   let zoom = $state(1);
   let progress = $state(0);
+  /** How far the user read in this visit, or on this device before the server heard of it. */
+  let reached = $state(0);
+  const furthest = $derived(doc ? Math.max(furthestOf(doc), reached) : 0);
+  /** A jump over less than this is not worth a button: it is about one screen of a long article. */
+  const FAR = 0.03;
+  /** The button that is offered: to the furthest place, or back to `cameFrom` after a jump. */
+  let offer = $state<'furthest' | 'back' | null>(null);
+  let cameFrom = $state(0);
+  /** Where the last jump went. Away from there, the way back is of no use any more. */
+  let landed = 0;
+  /** The place where the document opened was compared with the furthest one. That happens once in a visit. */
+  let compared = false;
   type Panel = 'info' | 'notebook' | null;
   const savedPanel = () => localStorage.getItem('margin.panel') as 'info' | 'notebook' | '' | null;
   /** In a narrow window the panel covers the text, so it starts closed. Only `setPanel` saves what the user chose. */
@@ -66,10 +80,19 @@
   let popNoteEl = $state<HTMLTextAreaElement>();
   let blocks: HTMLElement[] = [];
   let restored = false;
-  /** The server said how far the user read. Until then the progress is that of the local copy, which can be old. */
-  let answered = false;
   /** The user scrolled. Until then the reader puts the text where it was, and an image that loads does not count as reading. */
   let moved = false;
+  /** The reader or a jump put the text where it is, and the user did not scroll from there. Such a place is not saved. */
+  let looking = true;
+  /** The places since the user scrolled by hand after a jump: `readUpTo` says which of them are read. */
+  let visits: Visits = [];
+  let byHand = false;
+  /** The height of the view, as a fraction of the way. It is kept, because the elements are gone when the reader closes. */
+  let screen = 1;
+  /** How far the user read since the last save. */
+  let read = 0;
+  /** The place on the screen is not saved yet. */
+  let unsaved = false;
   /** The last time of a key, the wheel or a finger, and whether a button of the mouse is down, as on the scroll bar. */
   let lastInput = -Infinity;
   let pressed = false;
@@ -78,7 +101,7 @@
   /** The new highlights whose request has no answer yet, and those that they replace. */
   const making = new Set<string>();
   const touchedSince = (time: number) => new Set([...making, ...[...touched].filter(([, at]) => at >= time).map(([id]) => id)]);
-  let saveTimer: ReturnType<typeof setTimeout>;
+  let saveTimer: ReturnType<typeof setTimeout> | undefined;
   /** True while the reader waits for the full article of a feed item. */
   let loadingFull = $state(false);
   let fullTimer: ReturnType<typeof setTimeout>;
@@ -90,7 +113,7 @@
   const fontFamily = $derived(s.font === 'serif' ? 'var(--serif)' : s.font === 'mono' ? 'var(--mono)' : 'var(--sans)');
 
   /** The reader shows the text of the feed. The server can replace that text while the document is open. */
-  const feedText = $derived(doc?.category === 'rss' && doc.full_text !== 'done');
+  const feedText = $derived(!!doc && isSummary(doc));
 
   onMount(() => {
     const handle: OpenReader = {
@@ -104,6 +127,14 @@
         return canFind;
       },
       find: openFind,
+      get jumpLabel() {
+        return jumpLabel;
+      },
+      jump,
+      get canSetFurthest() {
+        return canSetFurthest;
+      },
+      setFurthest,
       synced,
       back,
       noteSent,
@@ -119,7 +150,7 @@
       finder?.free();
       clearTimeout(saveTimer);
       clearTimeout(fullTimer);
-      if (doc && !error) saveProgress();
+      if (doc && !error && (unsaved || (stayedAt() ?? 0) > furthest)) saveProgress();
     };
   });
 
@@ -128,12 +159,17 @@
     const start = Date.now();
     error = null;
     const answer = Promise.all([api.doc(id), api.highlights(id)]);
+    /** What is known of the document is about the text of the feed. */
+    let summary = !!doc && feedText;
     let settled = false;
     const done = () => (settled = true);
     answer.then(done, done);
     if (!doc && localCopy.ready) {
       const local = await localCopy.forReader(id).catch(() => null);
       if (closed) return;
+      // The server may not know yet how far the user read on this device.
+      if (local) reached = local.read;
+      summary = !!local?.row && isSummary(local.row);
       if (local?.kept && local.row?.status === 'ready' && local.row.category !== 'pdf' && !settled) {
         highlights = local.highlights;
         doc = local.kept;
@@ -146,6 +182,8 @@
       showHighlights(hl, start);
       const shown = doc;
       const sameText = !!shown && shown.status === d.status && shown.content_html === d.content_html;
+      const place = placeAfterAnswer({ moved, summary, same: sameText && progress === d.reading_progress }, d);
+      if (summary && !isSummary(d)) forgetPlaces();
       // An answer from before a change that the user made in the meantime does not take it back.
       const now = shown ? mergeDocument(shown, d) : d;
       if (shown && sameText) {
@@ -160,9 +198,12 @@
           }
         }
       } else doc = now;
-      answered = true;
       settleDrafts();
-      if (!moved && (!sameText || progress !== d.reading_progress)) {
+      if (place === 'screen') {
+        await tick();
+        if (closed) return;
+        measurePlace();
+      } else if (place === 'server') {
         progress = d.reading_progress;
         if (restored) {
           // The height is that of the new text only when it is on the page.
@@ -170,6 +211,10 @@
           if (closed) return;
           if (!moved) restorePlace();
         }
+      }
+      if (!compared) {
+        compared = true;
+        if (furthest - progress > FAR) offer = 'furthest';
       }
       if (d.category === 'pdf' && !pdfData) {
         const data = await api.fileData(d);
@@ -323,10 +368,11 @@
     if (closed || !doc) return;
     popover = null;
     focusIdx = -1;
+    forgetPlaces();
     doc = d;
     app.patchLocal(d);
     await tick();
-    takePlace();
+    if (!closed) measurePlace();
   }
 
   async function retry() {
@@ -336,11 +382,16 @@
   }
 
   const articleHtml = $derived(doc?.content_html);
+  let painted: string | null | undefined;
   // Renders the article and paints the highlights again when either changes. Not for new copies of images: `load` puts them in.
   $effect(() => {
     const html = articleHtml;
     const list = highlights;
     if (!articleEl || html === undefined) return;
+    if (html !== painted) {
+      anchor = null;
+      remade = null;
+    } else if (restored && scrollEl) remade ??= { top: scrollEl.scrollTop, height: scrollEl.scrollHeight };
     articleEl.replaceChildren(prepareArticle(html, untrack(() => doc?.images) ?? []));
     paint(articleEl, list);
     storedImages.show(articleEl, untrack(() => scrollEl) ?? null);
@@ -350,6 +401,9 @@
     blocks[focusIdx]?.classList.add('focused');
     // The marks of the find were on the old nodes.
     untrack(() => findOpen && finder?.refresh());
+    anchors = anchorsIn(articleEl);
+    if (remade) untrack(() => keepPlace(false));
+    painted = html;
     if (!restored) {
       restored = true;
       tick().then(restorePlace);
@@ -357,36 +411,274 @@
   });
 
   function restorePlace() {
-    if (!scrollEl || progress <= 0.01) return;
-    scrollEl.scrollTop = progress * (scrollEl.scrollHeight - scrollEl.clientHeight);
+    const waiting = gaps();
+    if (progress > 0.01) scrollToPlace(progress, waiting);
+    holdPlace(waiting);
   }
 
+  const isPdf = () => doc?.category === 'pdf';
+  /** How far the text can scroll now. */
+  const way = () => (scrollEl ? scrollEl.scrollHeight - scrollEl.clientHeight : 0);
+  /** The images that are not there yet. A PDF has the sizes of all its pages from the start. */
+  const gaps = () => (articleEl && scrollEl && !isPdf() ? gapsIn(articleEl, scrollEl) : []);
+
+  function scrollToPlace(p: number, waiting: Gap[]) {
+    putAt(topOf(p, way(), waiting));
+  }
+
+  /** The scroll position that the reader chose itself. Its scroll event says nothing about the user. */
+  let placed = NaN;
+  function putAt(top: number) {
+    if (!scrollEl) return;
+    if (Math.abs(scrollEl.scrollTop - top) > 1) scrollEl.scrollTop = top;
+    placed = scrollEl.scrollTop;
+  }
+
+  /** The last time that the text scrolled, but not because `putAt` moved it. */
+  let scrolledAt = -Infinity;
+
+  /** The width of the view that the place on the screen belongs to. */
+  let shownWidth = 0;
+  const typography = $derived([s.font, s.fontSize, s.lineHeight, s.width].join());
+  /** What the place in an article hangs on: the paragraph at the top of the view. */
+  let anchors: Anchors = { elements: [], parents: [] };
+  let anchor: Anchor | null = null;
+  let lastElement = 0;
+  /**
+   * The same article was made again, for a highlight, and its images need a moment. Without them the text can be too short for the
+   * place. This is where the view was, and it is right again when the text has its height back.
+   */
+  let remade: { top: number; height: number } | null = null;
+
+  const boxAt = (i: number) => boxOf(anchors.elements[i], scrollEl!);
+
+  function holdPlace(waiting: Gap[]) {
+    if (!scrollEl || isPdf()) return;
+    remade = null;
+    const top = scrollEl.scrollTop;
+    lastElement = elementAt(anchors.parents, (i) => boxAt(i) ?? { top: 0, bottom: 0 }, top, lastElement);
+    // At the very top it is the title that stays, and below the last element nobody knows.
+    const box = top < 1 ? null : boxAt(lastElement);
+    anchor = box && anchorAt(lastElement, box, top, waiting);
+  }
+
+  /**
+   * Puts the paragraph that was at the top of the view back there. A PDF does this itself.
+   * - `lines`: the lines of the article broke in a new way. A shorter text can leave the view at its end, and that would count as
+   *   read, so without a paragraph the fraction decides.
+   * - Else an image got its height. Not a pixel may move then, so when that is not sure, the browser alone does what it can.
+   */
+  function keepPlace(lines: boolean) {
+    if (!scrollEl?.clientWidth || !restored) return;
+    shownWidth = scrollEl.clientWidth;
+    const box = anchor && boxAt(anchor.index);
+    if (lines) {
+      remade = null;
+      const waiting = gaps();
+      const top = anchor && box && box.bottom > box.top ? topOfAnchor(anchor, box, true)! : topOf(progress, way(), waiting);
+      putAt(top);
+      // The fraction stays, so that the old width gives the old place.
+      if (anchor && box) anchor = { ...anchorAt(anchor.index, box, top, waiting), into: anchor.into };
+    } else if (remade) {
+      const whole = Math.abs(scrollEl.scrollHeight - remade.height) <= 1;
+      putAt(whole ? remade.top : anchor && box ? box.top + anchor.px : topOf(progress, way(), gaps()));
+      if (whole) remade = null;
+    } else {
+      const top = anchor && box && topOfAnchor(anchor, box, false);
+      if (top === null) holdPlace(gaps());
+      else putAt(top);
+    }
+  }
+
+  $effect(() => {
+    if (!articleEl || !scrollEl) return;
+    const view = scrollEl;
+    shownWidth = view.clientWidth;
+    let later: ReturnType<typeof setTimeout>;
+    const look = () => {
+      clearTimeout(later);
+      // While the text scrolls, by a jump or by the keys, this would stop it. Each step of the scroll takes the place anew.
+      const lines = view.clientWidth !== shownWidth;
+      if (lines || performance.now() - scrolledAt > 200) keepPlace(lines);
+      else later = setTimeout(look, 200);
+    };
+    const watch = new ResizeObserver(look);
+    watch.observe(view);
+    watch.observe(articleEl);
+    return () => {
+      clearTimeout(later);
+      watch.disconnect();
+    };
+  });
+  $effect(() => {
+    void typography;
+    untrack(() => articleEl && keepPlace(true));
+  });
+
+  // ------------------------------------------------------------ the furthest place
+
+  const canJump = $derived(doc?.category === 'pdf' ? !!pdfView?.isOpen() : !!articleEl && !!doc?.content_html);
+  const percent = (p: number) => `${Math.round(p * 100)}%`;
+  /** Where a jump goes now. The shortcut and the command palette also work without the button, and for a small distance. */
+  const jumpTarget = $derived(!canJump ? null : offer === 'back' ? 'back' : Math.abs(furthest - progress) > SAME_PLACE ? 'furthest' : null);
+  const jumpLabel = $derived(jumpTarget === 'back' ? `Back to where you were (${percent(cameFrom)})` : jumpTarget ? `Jump to furthest (${percent(furthest)})` : null);
+
+  /** Goes to the furthest place, or back from there. Each one offers the other, so that a jump by mistake costs nothing. */
+  function jump() {
+    if (!jumpTarget) return;
+    const back = jumpTarget === 'back';
+    const to = back ? cameFrom : furthest;
+    if (!back) cameFrom = progress;
+    // The arrow keys go on from the paragraphs on the screen.
+    blocks[focusIdx]?.classList.remove('focused');
+    focusIdx = -1;
+    lastMade = null;
+    if (narrow.current) setPanel(null);
+    jumping();
+    // The user knows this place, so it is saved at once. It is not read again only because the reader is there.
+    looking = false;
+    const waiting = gaps();
+    scrollToPlace(to, waiting);
+    holdPlace(waiting);
+    landed = to;
+    setProgress(to, waiting);
+    offer = !back ? 'back' : furthest - to > FAR ? 'furthest' : null;
+    // Without this, the space bar would press the button again, which goes back now.
+    tick().then(() => scrollEl?.focus({ preventScroll: true }));
+  }
+
+  const canSetFurthest = $derived(canJump && Math.abs(furthest - progress) > SAME_PLACE);
+
+  /** For a furthest place that is not true, such as after a look at the end. */
+  async function setFurthest() {
+    if (!canSetFurthest) return;
+    // The reader can close while this waits, and then `id` is another document or none.
+    const [of, place, summary] = [id, progress, feedText];
+    clearTimeout(saveTimer);
+    forgetVisits();
+    let waits = false;
+    try {
+      // A save that is on its way would come after this one.
+      await withTimeout(app.progressSave, 3000);
+      waits = unsaved;
+      unsaved = false;
+      const updated = await api.setFurthest(of, place, summary);
+      if (closed) return;
+      reached = read = 0;
+      offer = null;
+      looking = false;
+      takeFields(updated);
+      app.patchLocal(updated);
+      // The server leaves out a place in the text of the feed when it has the full article already.
+      if (Math.abs(furthestOf(updated) - place) > SAME_PLACE) app.toast('The full article is here now, so the furthest place was not set', 'error');
+      else app.toast(`Furthest place set to ${percent(place)}`);
+    } catch (e) {
+      // What was not saved yet, still is not. A reader that closed before the request has saved it itself.
+      if (!closed && (waits || unsaved)) saveProgress();
+      else if (waits) app.progressSave = api.saveProgress(of, place, read, summary).catch(() => {});
+      app.error(e);
+    }
+  }
+
+  /** The text is a different one now, and the places in the old one mean nothing in it. Nothing is saved until `measurePlace`. */
+  function forgetPlaces() {
+    clearTimeout(saveTimer);
+    unsaved = false;
+    looking = true;
+    forgetVisits();
+    progress = reached = read = 0;
+    offer = null;
+  }
+
+  function forgetVisits() {
+    visits = [];
+    byHand = false;
+  }
+
+  /** Takes the place on the screen as one that the user scrolled to, in a text that came just now. */
+  function measurePlace() {
+    looking = false;
+    byHand = true;
+    const waiting = gaps();
+    holdPlace(waiting);
+    takePlace(waiting);
+  }
+
+  /** Call this before code scrolls to a match or a highlight. The place before is saved, and the new one only when the user scrolls on. */
+  function jumping() {
+    if (unsaved) saveProgress();
+    clearTimeout(saveTimer);
+    forgetVisits();
+    moved = looking = true;
+    // The key or the click that asked for the jump is not a scroll.
+    lastInput = -Infinity;
+    scrolledAt = performance.now();
+  }
+
+  const SCROLL_KEYS = ['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '];
   const onInput = () => (lastInput = performance.now());
+  /** Only what can scroll the text: a click on a button beside it is no scroll. */
+  const onText = (e: Event) => !!scrollEl?.contains(e.target as Node) && onInput();
+  const onScrollKey = (e: KeyboardEvent) => SCROLL_KEYS.includes(e.key) && !isTyping(e) && onInput();
+
+  /** Looks if this scroll is one of the user. After the first, all are, until the next jump. */
+  function lookForHand() {
+    if (!pressed && performance.now() - lastInput > 1000) return;
+    moved = byHand = true;
+    looking = false;
+  }
 
   function onScroll() {
-    if (pressed || performance.now() - lastInput < 1000) moved = true;
-    if (moved) takePlace();
+    // The scroll of a new layout can come before the observer.
+    if (scrollEl?.clientWidth !== shownWidth) return keepPlace(true);
+    if (Math.abs(scrollEl.scrollTop - placed) < 1) return;
+    placed = NaN;
+    scrolledAt = performance.now();
+    lookForHand();
+    const waiting = gaps();
+    holdPlace(waiting);
+    if (moved) takePlace(waiting);
   }
 
-  /** The place in the text that is on the screen is how far the user read. */
-  function takePlace() {
-    if (!scrollEl || !restored) return;
-    const max = scrollEl.scrollHeight - scrollEl.clientHeight;
-    setProgress(max > 0 ? Math.min(1, scrollEl.scrollTop / max) : 1);
+  function takePlace(waiting: Gap[]) {
+    if (scrollEl && restored) setProgress(placeOf(scrollEl.scrollTop, way(), waiting), waiting);
   }
 
-  function setProgress(p: number) {
+  function setProgress(p: number, waiting: Gap[]) {
     progress = p;
+    if (byHand && scrollEl) {
+      // Who reads on without a pause never waits for a save, so what was read until now is noted at each step.
+      read = Math.max(read, stayedAt() ?? 0);
+      visits = visit(visits, p, performance.now());
+      screen = screenOf(scrollEl.clientHeight, way(), waiting);
+    }
+    // The user is there without the button, or went on from where it led.
+    if (offer === 'furthest' ? furthest - p <= FAR : Math.abs(p - landed) > FAR) offer = null;
     // Not while the user writes in it: focus alone can scroll the text on a phone, and what comes next would go nowhere.
     if (document.activeElement !== popNoteEl && (popNoteEl?.value ?? '') === (active ? (draftOf('highlight', active.id)?.text ?? active.note ?? '') : '')) popover = null;
     clearTimeout(saveTimer);
+    if (looking) return;
+    unsaved = true;
     saveTimer = setTimeout(saveProgress, 900);
   }
 
+  /** How far the user read by now, or null. */
+  function stayedAt(): number | null {
+    const stayed = readUpTo(visits, screen, performance.now());
+    return atTheEnd(visits, Math.max(stayed ?? 0, read, furthest), screen) ? 1 : stayed;
+  }
+
   function saveProgress() {
-    // The progress of the copy must not go over a newer one that the server has.
-    if (!answered && !moved && doc?.category !== 'pdf') return;
-    app.progressSave = api.saveProgress(id, progress, feedText).catch(() => {});
+    clearTimeout(saveTimer);
+    if (looking) return;
+    read = Math.max(read, stayedAt() ?? 0);
+    reached = Math.max(reached, read);
+    app.progressSave = api.saveProgress(id, progress, read, feedText).catch(() => {});
+    read = 0;
+    unsaved = false;
+    const last = visits.at(-1);
+    // The place counts as read when the user stays.
+    if (last && !closed) saveTimer = setTimeout(() => (stayedAt() ?? 0) > furthest && saveProgress(), Math.max(0, last.at + STAY - performance.now()) + 20);
   }
 
   /**
@@ -424,7 +716,7 @@
       if (narrow.current) setPanel(null);
       typeOpen = false;
       const tell = (state: FindState) => (found = state);
-      finder ??= pdfView?.find(tell) ?? new ArticleFinder(() => articleEl, () => scrollEl, tell);
+      finder ??= pdfView?.find(tell) ?? new ArticleFinder(() => articleEl, () => scrollEl, tell, jumping);
       flushSync(() => (findOpen = true));
     }
     findBar?.focus();
@@ -643,7 +935,7 @@
     byTouch = e.pointerType === 'touch';
     // On the text or its scroll bar.
     pressed = !!scrollEl?.contains(e.target as Node);
-    onInput();
+    onText(e);
     onButton = !!(e.target as HTMLElement).closest?.('.touch-highlight');
   }
 
@@ -804,10 +1096,12 @@
         else app.closeDoc();
         break;
       case 'reading.next':
+        onInput();
         if (pdfView) pdfView.scrollStep(1);
         else moveFocus(1);
         break;
       case 'reading.previous':
+        onInput();
         if (pdfView) pdfView.scrollStep(-1);
         else moveFocus(-1);
         break;
@@ -826,6 +1120,14 @@
         break;
       case 'reading.find':
         openFind();
+        break;
+      case 'reading.furthest':
+        if (jumpTarget) jump();
+        else if (canJump) app.toast('This is as far as you have read');
+        break;
+      case 'reading.setFurthest':
+        if (canSetFurthest) setFurthest();
+        else if (canJump) app.toast('This is as far as you have read');
         break;
       case 'reading.tags':
         setPanel('info');
@@ -972,6 +1274,7 @@
       marks = Array.from(scrollEl?.querySelectorAll<HTMLElement>(`mark[data-hid="${h.id}"]`) ?? []);
     } else {
       const mark = articleEl?.querySelector<HTMLElement>(`mark[data-hid="${h.id}"]`);
+      if (mark) jumping();
       mark?.scrollIntoView({ block: 'center', behavior: 'smooth' });
       if (mark) marks = [mark];
     }
@@ -984,7 +1287,7 @@
   }
 </script>
 
-<svelte:window onkeydown={onKey} onkeydowncapture={onInput} onwheelcapture={onInput} ontouchmovecapture={onInput} onpointerdowncapture={onPress} onpointerupcapture={() => (pressed = false)} onpointercancelcapture={() => (pressed = false)} onpointermovecapture={(e) => !e.buttons && (pressed = false)} />
+<svelte:window onkeydown={onKey} onkeydowncapture={onScrollKey} onwheelcapture={onText} ontouchmovecapture={onText} onpointerdowncapture={onPress} onpointerupcapture={() => (pressed = false)} onpointercancelcapture={() => (pressed = false)} onpointermovecapture={(e) => !e.buttons && (pressed = false)} />
 <svelte:document onselectionchange={onSelectionChange} />
 
 {#snippet highlightPopover()}
@@ -1114,6 +1417,17 @@
     </div>
     <div class="progress"><i style="width:{progress * 100}%"></i></div>
     {#if findOpen && finder}<FindBar bind:this={findBar} {finder} {found} onclose={closeFind} />{/if}
+    {#if offer && jumpLabel && !covered}
+      <div class="jump-place" role="status">
+        <div class="jump">
+          <button class="go" title={app.withKey(jumpLabel, 'reading.furthest')} onclick={jump}>
+            {#if jumpTarget === 'back'}<Undo2 size={14} />{:else}<ArrowDownToLine size={14} />{/if}
+            {jumpLabel}
+          </button>
+          <button class="hide" aria-label="Hide this button" onclick={() => (offer = null)}><X size={14} /></button>
+        </div>
+      </div>
+    {/if}
 
     {#if error}
       <div class="empty"><strong>{error.title}</strong><span>{error.text}</span></div>
@@ -1130,8 +1444,10 @@
             onprogress={(p) => {
               // The place on the screen counts from now on, also when the document loads again after a connection problem.
               moved = true;
-              setProgress(p);
+              lookForHand();
+              setProgress(p, []);
             }}
+            onjump={jumping}
             onmouseup={onMouseUp}
             overlay={highlightPopover}
           />
@@ -1156,7 +1472,7 @@
         {#if doc.url}<span class="addr">{doc.url}</span>{/if}
       </div>
     {:else if doc}
-      <div class="scroll" bind:this={scrollEl} onscroll={onScroll}>
+      <div class="scroll" tabindex="-1" bind:this={scrollEl} onscroll={onScroll}>
         <div class="page" style="max-width:{s.width}px; --rf:{fontFamily}; --rs:{s.fontSize}px; --rl:{s.lineHeight}">
           <header>
             <h1>{doc.title}</h1>
@@ -1379,6 +1695,45 @@
     box-shadow: var(--glow);
     transition: width 0.15s;
   }
+  /* Over the first lines of the text: the bottom has the messages, the button "Highlight" and the page number of a PDF. */
+  .jump-place {
+    position: relative;
+    z-index: 5;
+    height: 0;
+  }
+  .jump {
+    position: absolute;
+    top: 10px;
+    left: 50%;
+    display: flex;
+    max-width: calc(100% - 20px);
+    transform: translateX(-50%);
+    border: 1px solid var(--accent-line);
+    border-radius: 999px;
+    background: var(--panel-solid);
+    box-shadow: var(--shadow-toast);
+    white-space: nowrap;
+  }
+  .jump button {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    height: 32px;
+    border-radius: 999px;
+    font-weight: 550;
+  }
+  .jump .go {
+    padding: 0 4px 0 14px;
+    color: var(--accent);
+  }
+  .jump .hide {
+    width: 34px;
+    color: var(--muted);
+  }
+  .jump button:hover {
+    background: var(--accent-soft);
+  }
   .type-wrap {
     position: relative;
   }
@@ -1458,6 +1813,7 @@
     color: var(--text);
   }
   .scroll {
+    outline: none;
     position: relative;
     flex: 1;
     overflow-y: auto;
@@ -1911,6 +2267,12 @@
       min-width: 0;
       min-height: 0;
       margin: 11px;
+    }
+    .jump button {
+      height: 40px;
+    }
+    .jump .hide {
+      width: 40px;
     }
     .dot::after {
       content: '';

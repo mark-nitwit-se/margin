@@ -4,7 +4,7 @@ import { fileKey, getFile, isCurrent, PDF, type Content } from './files';
 import * as lists from './lists';
 import { deleteLocal, deleteOthers, localName, LocalStore, noteKey, type LocalContent } from './local';
 import { apply, atOnce, documentOf, enqueue, newId, problemOf, record, sameDocument, waiting, without, type Change, type Problem, type Queued, type QueueStore, type Scope } from './queue';
-import type { Changed } from './syncrules';
+import { afterSave, furthestHere, keepReading, showReading, type Changed } from './syncrules';
 import type { Doc, Highlight, ListParams, User } from './types';
 
 /**
@@ -207,7 +207,7 @@ class Copy {
     const rows = (async () => {
       const library = await old;
       const [fresh, progress] = await Promise.all([store.rows(changed.documents, ids), store.get('progress')]);
-      for (const d of fresh.documents) if (progress?.[d.id]) d.reading_progress = progress[d.id].progress;
+      for (const d of fresh.documents) showReading(d, progress?.[d.id]);
       // What came and is not there any more was deleted since.
       return lists.patchLibrary(library, fresh, { documents: [...changed.deleted.documents, ...changed.documents], highlights: [...changed.deleted.highlights, ...ids] });
     })();
@@ -461,7 +461,7 @@ class Copy {
     if (this.rows) return this.rows;
     const store = this.theStore;
     const rows = Promise.all([store.library(), store.get('progress')]).then(([library, progress]) => {
-      for (const d of library.documents) if (progress?.[d.id]) d.reading_progress = progress[d.id].progress;
+      for (const d of library.documents) showReading(d, progress?.[d.id]);
       return library;
     });
     rows.catch(() => this.rows === rows && (this.rows = null));
@@ -489,15 +489,16 @@ class Copy {
 
   highlights = async (docId: string): Promise<Highlight[]> => (await this.forReader(docId)).highlights;
 
-  /** The row of a document, its highlights, and its text if the copy has the current one. */
-  async forReader(id: string): Promise<{ row: Doc | null; kept: Doc | null; highlights: Highlight[] }> {
+  /** The row of a document, its highlights, and its text if the copy has the current one. `read` is how far the user read that the server does not know yet. */
+  async forReader(id: string): Promise<{ row: Doc | null; kept: Doc | null; highlights: Highlight[]; read: number }> {
     const { row: stored, content, highlights: marks, progress } = await this.theStore.forReader(id);
-    if (stored && progress) stored.reading_progress = progress.progress;
+    if (stored) showReading(stored, progress);
+    const read = stored ? furthestHere(stored, progress) : 0;
     const shown = apply({ documents: stored ? [stored] : [], highlights: marks, feeds: [], views: [] }, this.queue);
     const row = shown.documents[0] ?? null;
     const highlights = shown.highlights.filter((h) => h.doc_id === id);
     const kept = row && content && content.content_rev >= row.content_rev ? { ...row, content_html: content.content_html, images: content.images } : null;
-    return { row, kept, highlights: lists.inTextOrder(highlights) };
+    return { row, kept, highlights: lists.inTextOrder(highlights), read };
   }
 
   /** A document for the reader. Throws `NotHere` if it has a text that is not here. */
@@ -624,10 +625,24 @@ class Copy {
     return gone.length;
   }
 
-  /** The server has this progress now, so one from before is of no use. */
-  async progressSaved(id: string, progress: number) {
-    this.known.set(id, progress);
-    await this.dropProgress(id);
+  /** The server took the progress in this text, and gave `saved`. One from before is of no use, unless it was further than the server knows. */
+  async progressSaved(id: string, feed_text: boolean, saved: Doc) {
+    this.known.set(id, saved.reading_progress);
+    const { store } = this;
+    const old = (await store?.get('progress'))?.[id];
+    if (!store || !old) return;
+    if (!afterSave(old, feed_text, saved)) return this.dropProgress(id);
+    await store.change('progress', (all) => {
+      const left = all?.[id] && afterSave(all[id], feed_text, saved);
+      return left ? { ...all, [id]: left } : (all ?? {});
+    });
+    this.patch({ documents: [id], highlights: [], deleted: { documents: [], highlights: [] } });
+  }
+
+  /** The user set the furthest place to that of `saved`. One that waits is from before that, and would move it again. */
+  furthestSet(saved: Doc) {
+    this.known.set(saved.id, saved.reading_progress);
+    return this.dropProgress(saved.id);
   }
 
   /** Forgets a progress from the time without a connection. */
@@ -643,13 +658,13 @@ class Copy {
   }
 
   /** Keeps a reading progress until the server is there again. */
-  async keepProgress(id: string, progress: number, feed_text: boolean) {
+  async keepProgress(id: string, progress: number, furthest: number, feed_text: boolean) {
     const store = this.store;
     const row = this.ready && (await store?.document(id));
     if (!store || !row) return;
-    await store.change('progress', (all) => ({ ...all, [id]: { progress, feed_text, base: all?.[id]?.base ?? this.known.get(id) ?? row.reading_progress } }));
+    await store.change('progress', (all) => ({ ...all, [id]: keepReading(all?.[id], { progress, furthest, feed_text }, this.known.get(id) ?? row.reading_progress) }));
     const shown = this.rows && (await this.rows).documents.find((d) => d.id === id);
-    if (shown) shown.reading_progress = progress;
+    if (shown) showReading(shown, { progress, furthest, feed_text, base: 0 });
     this.shown = null;
   }
 }

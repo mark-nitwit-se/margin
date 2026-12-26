@@ -42,7 +42,10 @@ export interface Doc {
   category: 'article' | 'pdf' | 'rss' | string;
   location: Location;
   seen: boolean;
+  /** Where the reader is now. */
   reading_progress: number;
+  /** How far the user ever read. A row that this device stored before there was one does not have it: use `furthestOf`. */
+  furthest_progress?: number;
   note: string | null;
   feed_id: string | null;
   /** A date or a time in the words of the page or the feed. It can be any text. */

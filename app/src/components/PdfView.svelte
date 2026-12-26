@@ -15,6 +15,7 @@
     initialProgress,
     scrollEl = $bindable(),
     onprogress,
+    onjump,
     onmouseup,
     overlay,
   }: {
@@ -25,6 +26,8 @@
     initialProgress: number;
     scrollEl?: HTMLElement;
     onprogress: (p: number) => void;
+    /** Called before this scrolls to a match or a highlight. */
+    onjump: () => void;
     onmouseup: (e: MouseEvent) => void;
     overlay?: Snippet;
   } = $props();
@@ -353,6 +356,7 @@
   /** The text layer of a page. If the page is not rendered, this scrolls to it and waits. */
   async function textLayerOf(slot: Slot): Promise<HTMLElement | null> {
     if (scrollEl && (!slot.layer || slot.rendered !== scale)) {
+      onjump();
       scrollEl.scrollTop = slot.el.offsetTop - PAD;
       await new Promise<void>((resolve) => {
         slot.waiters.push(resolve);
@@ -374,6 +378,7 @@
         },
         top: () => slots.find((s) => s.el.offsetTop + s.el.offsetHeight > (scrollEl?.scrollTop ?? 0))?.num ?? 1,
         scroller: () => scrollEl,
+        jumping: onjump,
         layers: () => slots.flatMap((s): [number, HTMLElement][] => (s.layer ? [[s.num, s.layer]] : [])),
         layer: (page) => textLayerOf(slots[page - 1]),
       },
@@ -388,9 +393,13 @@
     if (!slot || !scrollEl) return null;
     const layer = await textLayerOf(slot);
     const mark = layer?.querySelector<HTMLElement>(`mark[data-hid="${h.id}"]`) ?? null;
+    if (mark) onjump();
     mark?.scrollIntoView({ block: 'center', behavior: 'smooth' });
     return mark;
   }
+
+  /** The pages have their places, so the view can go to one. */
+  export const isOpen = () => !loading && !error;
 
   /** Scrolls by a part of the view height, for the arrow keys. */
   export function scrollStep(dir: number) {
@@ -399,7 +408,7 @@
 </script>
 
 <div class="pdf-wrap">
-  <div class="pdf-scroll" bind:this={scrollEl} onscroll={onScroll}>
+  <div class="pdf-scroll" tabindex="-1" bind:this={scrollEl} onscroll={onScroll}>
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <div class="pdf-pages" bind:this={pagesEl} onmousedown={onMouseDown} onmouseup={onmouseup}></div>
     {@render overlay?.()}
@@ -421,6 +430,7 @@
     display: flex;
   }
   .pdf-scroll {
+    outline: none;
     position: relative;
     flex: 1;
     overflow: auto;

@@ -18,6 +18,7 @@
     ['domain', 'A part of the address. domain:substack.com'],
     ['words', 'The length of the text. words__lt:1200'],
     ['progress', 'Percentage read. progress__gt:0 AND progress__lt:98'],
+    ['furthest', 'Percentage that you read, also after you went back. furthest__gte:98'],
     ['highlights', 'The number of highlights. highlights__gt:0'],
     ['status', 'processing, ready or failed. status:failed, status__not:ready'],
     ['import', 'Documents that came from an import. import__exists:true, or import:3 for one import'],

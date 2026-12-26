@@ -1,3 +1,4 @@
+import { furthestOf } from './syncrules.ts';
 import type { Doc } from './types';
 
 /**
@@ -324,14 +325,16 @@ class Parser {
       }
       case 'words':
       case 'highlights':
-      case 'progress': {
+      case 'progress':
+      case 'furthest': {
         let want = parseNumber(value.replace(/%+$/, ''));
         if (want === null) throw new QueryError(`"${value}" is not a number`);
         // Progress is stored as 0 to 1. A query can give it as a percentage.
-        if (field === 'progress' && (want > 1 || value.endsWith('%'))) want /= 100;
+        if ((field === 'progress' || field === 'furthest') && (want > 1 || value.endsWith('%'))) want /= 100;
         if (!Object.hasOwn(COMPARE, op)) throw badOp();
         const [compare, n] = [COMPARE[op], want];
-        return (d) => compare(field === 'words' ? d.word_count : field === 'highlights' ? d.highlight_count : d.reading_progress, n);
+        const of = { words: (d: Doc) => d.word_count, highlights: (d: Doc) => d.highlight_count, progress: (d: Doc) => d.reading_progress, furthest: furthestOf }[field];
+        return (d) => compare(of(d), n);
       }
       case 'saved':
       case 'updated':

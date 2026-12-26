@@ -733,6 +733,17 @@ async fn every_column_is_decided() {
     assert_eq!(tables, ["doc_tags", "document_images", "documents", "feeds", "highlights", "user_settings", "views"]);
 }
 
+/// The furthest place gives a number by itself, and is not new content.
+#[tokio::test]
+async fn the_furthest_place_is_in_the_sync() {
+    let t = setup().await;
+    documents(&t.s, "a", "d", 1, "later", None).await;
+    t.after_sql("UPDATE documents SET furthest_progress = 0.7 WHERE id = 'd1'", changes(&["d1"], &[], &[])).await;
+    t.after_sql("UPDATE documents SET furthest_progress = 0.7 WHERE id = 'd1'", changes(&[], &[], &[])).await;
+    let page = t.call("GET", "/api/sync", json!(null)).await;
+    assert_eq!((&page["documents"][0]["reading_progress"], &page["documents"][0]["furthest_progress"]), (&json!(0.0), &json!(0.7)));
+}
+
 #[tokio::test]
 async fn requests_that_change_documents() {
     let t = setup().await;
@@ -743,6 +754,7 @@ async fn requests_that_change_documents() {
     t.after("GET", "/api/documents/d1", json!(null), d1()).await;
     for body in [
         json!({ "reading_progress": 0.4 }),
+        json!({ "furthest_progress": 0.6 }),
         json!({ "note": "n" }),
         json!({ "location": "later" }),
         json!({ "seen": false }),

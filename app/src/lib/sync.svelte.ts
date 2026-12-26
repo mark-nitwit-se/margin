@@ -10,7 +10,7 @@ import { Push } from './push';
 import { before, canGo, documentOf, nextSend, sendQueue, stuck, waiting, type Problem, type Queued, type Scope } from './queue';
 import { syncRound } from './round';
 import { INSTEAD, Schedule, type RoundEnd } from './schedule';
-import { isNews, pull, sendProgress, Superseded, type Changed, type Keep } from './syncrules';
+import { isNews, progressToSend, pull, Superseded, type Changed, type Keep } from './syncrules';
 import type { Highlight, User } from './types';
 
 /**
@@ -636,9 +636,10 @@ class Sync {
     for (const [id, p] of Object.entries((await store.get('progress')) ?? {})) {
       const row = await store.document(id);
       if (turn !== this.turn) return;
-      if (row && sendProgress(p, row.reading_progress)) {
+      const body = row && progressToSend(p, row);
+      if (body) {
         try {
-          await api.sendProgress(id, p.progress, p.feed_text);
+          await api.sendProgress(id, body, p.feed_text);
         } catch (e) {
           // The server refuses it, for example because the document is gone. Later it would do so again.
           if (isSessionError(e)) throw e;

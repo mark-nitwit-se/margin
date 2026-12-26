@@ -1,4 +1,5 @@
 import type { DocumentFile } from './files';
+import { isSummary, SAME_PLACE } from './place.ts';
 import type { Doc, Highlight, Settings, SyncAnswer, SyncPage } from './types';
 
 /**
@@ -180,21 +181,65 @@ export function planContent(documents: PlanRow[], kept: Kept[], keep: Keep): { f
 
 /** How far the user read a document without a connection. */
 export interface OfflineProgress {
-  progress: number;
+  /** The place of now. Null: the server has it, and only the furthest one waits. */
+  progress: number | null;
+  /** How far the user read in the same time. It can be less than `progress`. Missing if an app from before there was one stored this. */
+  furthest?: number;
   /** What the server had when it was last heard of. */
   base: number;
+  /** Both are about the text of the feed, and mean nothing in the full article. */
   feed_text: boolean;
 }
 
-/** Progress is a fraction of the text, and less than this is the same place. */
-const SAME_PLACE = 0.001;
+/** What the server and the copy know of the reading of a document. */
+type Reading = Pick<Doc, 'reading_progress' | 'furthest_progress'>;
+
+/** How far the user read. A row that was stored before there was a furthest place has only the place of then. */
+export const furthestOf = (d: Reading) => d.furthest_progress ?? d.reading_progress;
+
+const furthestWaiting = (p: OfflineProgress) => p.furthest ?? p.progress ?? 0;
 
 /**
  * If a progress from the time without a connection goes to the server, which has `server` now. Not if somebody read further
  * on another device in the meantime: that is newer than what was known here.
  */
 export function sendProgress(p: OfflineProgress, server: number): boolean {
-  return server <= p.base + SAME_PLACE && Math.abs(server - p.progress) > SAME_PLACE;
+  return p.progress !== null && server <= p.base + SAME_PLACE && Math.abs(server - p.progress) > SAME_PLACE;
+}
+
+/**
+ * What of a progress from the time without a connection goes to the server, or null for nothing. The furthest place goes also
+ * when the current one does not: the server keeps the higher one, so it takes nothing from another device. It goes with every
+ * current one, because without it the server takes the current one as read.
+ */
+export function progressToSend(p: OfflineProgress, server: Reading): Partial<Reading> | null {
+  const furthest_progress = furthestWaiting(p);
+  if (sendProgress(p, server.reading_progress)) return { reading_progress: p.progress!, furthest_progress };
+  return furthest_progress > furthestOf(server) ? { furthest_progress } : null;
+}
+
+/** The progress that waits after the user read on without a connection. `known` is what the server had, if no place waits yet. */
+export function keepReading(old: OfflineProgress | undefined, now: { progress: number; furthest: number; feed_text: boolean }, known: number): OfflineProgress {
+  const same = old?.feed_text === now.feed_text ? old : undefined;
+  return { ...now, furthest: Math.max(same ? furthestWaiting(same) : 0, now.furthest), base: same && same.progress !== null ? same.base : known };
+}
+
+/** What still waits after the server took a newer place: only a furthest place in the same text that the server does not know. */
+export function afterSave(old: OfflineProgress, feed_text: boolean, server: Reading): OfflineProgress | null {
+  return old.feed_text === feed_text && furthestWaiting(old) > furthestOf(server) ? { progress: null, furthest: furthestWaiting(old), base: server.reading_progress, feed_text } : null;
+}
+
+/** A progress that waits is about the text that the document has now. */
+const isAbout = (row: Doc, p: OfflineProgress) => !p.feed_text || isSummary(row);
+
+/** How far the user read here without the server knowing it, or 0. */
+export const furthestHere = (row: Doc, p: OfflineProgress | null | undefined) => (p && isAbout(row, p) ? furthestWaiting(p) : 0);
+
+/** Puts a progress that waits on the row of its document. */
+export function showReading(row: Doc, p: OfflineProgress | null | undefined) {
+  if (!p || !isAbout(row, p)) return;
+  row.furthest_progress = Math.max(furthestOf(row), furthestWaiting(p));
+  row.reading_progress = p.progress ?? row.reading_progress;
 }
 
 /**

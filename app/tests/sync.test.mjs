@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { errorText, isNoAnswer } from '../src/lib/answers.ts';
 import { patchLibrary } from '../src/lib/lists.ts';
-import { afterSync, applyPage, extendLease, isNews, mayWrite, mergeDocument, mergeHighlights, planContent, pull, sendProgress, Superseded, takeLease } from '../src/lib/syncrules.ts';
+import { afterSave, afterSync, applyPage, extendLease, furthestHere, furthestOf, keepReading, isNews, mayWrite, mergeDocument, mergeHighlights, planContent, progressToSend, pull, sendProgress, showReading, Superseded, takeLease } from '../src/lib/syncrules.ts';
 
 /** The store of `local.ts`, in memory. A `write` that throws changes nothing. */
 class Memory {
@@ -227,6 +227,71 @@ test('the progress from the time without a connection', () => {
   assert.equal(sendProgress(p, 0.4), false, 'read further on another device');
   assert.equal(sendProgress({ progress: 0.1, base: 0.3 }, 0.3), true, 'went back here');
   assert.equal(sendProgress({ progress: 0.3, base: 0.3 }, 0.3), false, 'nothing new');
+});
+
+test('the furthest place from the time without a connection', () => {
+  const at = (reading_progress, furthest_progress) => ({ reading_progress, furthest_progress });
+  const now = (progress, furthest, feed_text = false) => ({ progress, furthest, feed_text });
+  assert.equal(furthestOf(at(0.4)), 0.4, 'a row from before there was a furthest place');
+  assert.equal(furthestOf(at(0.4, 0.7)), 0.7);
+  assert.equal(furthestOf(at(0.9, 0.7)), 0.7, 'a look further on is not read');
+
+  // The user reads to 60 % and goes back to 20 %.
+  let p = keepReading(undefined, now(0.6, 0.6), 0.3);
+  p = keepReading(p, now(0.2, 0), 0.9);
+  assert.deepEqual(p, { progress: 0.2, furthest: 0.6, feed_text: false, base: 0.3 });
+  assert.deepEqual(progressToSend(p, at(0.3, 0.3)), { reading_progress: 0.2, furthest_progress: 0.6 });
+  assert.deepEqual(progressToSend(p, at(0.3)), { reading_progress: 0.2, furthest_progress: 0.6 });
+  assert.deepEqual(progressToSend(p, at(0.3, 0.8)), { reading_progress: 0.2, furthest_progress: 0.6 }, 'the server keeps the higher one');
+  assert.deepEqual(progressToSend(p, at(0.5, 0.5)), { furthest_progress: 0.6 }, 'another device moved on: its place stays');
+  assert.equal(progressToSend(p, at(0.5, 0.6)), null);
+  assert.equal(progressToSend(p, at(0.2, 0.6)), null, 'the server has both');
+  // A look at the end. The furthest place goes along, or the server would take the end as read.
+  assert.deepEqual(progressToSend(keepReading(undefined, now(1, 0), 0.3), at(0.3, 0.3)), { reading_progress: 1, furthest_progress: 0 });
+  // Stored by an app from before there was a furthest place.
+  assert.deepEqual(progressToSend({ progress: 0.6, base: 0.3, feed_text: false }, at(0.3, 0.3)), { reading_progress: 0.6, furthest_progress: 0.6 });
+  assert.equal(keepReading({ progress: 0.6, base: 0.3, feed_text: false }, now(0.1, 0), 0).furthest, 0.6);
+  // The full article came between: a place in the text of the feed means nothing in it.
+  assert.deepEqual(keepReading({ progress: 0.9, furthest: 1, base: 0.7, feed_text: true }, now(0.1, 0.1), 0), { progress: 0.1, furthest: 0.1, base: 0, feed_text: false });
+});
+
+test('a save that gets through before the sync does not lose the furthest place', () => {
+  const at = (reading_progress, furthest_progress) => ({ reading_progress, furthest_progress });
+  const p = { progress: 0.2, furthest: 0.6, base: 0.3, feed_text: false };
+  const left = afterSave(p, false, at(0.25, 0.3));
+  assert.deepEqual(left, { progress: null, furthest: 0.6, base: 0.25, feed_text: false });
+  assert.deepEqual(progressToSend(left, at(0.25, 0.3)), { furthest_progress: 0.6 });
+  // Another device goes back before the next round. The place that the server had already does not go over that.
+  assert.deepEqual(progressToSend(left, at(0.1, 0.3)), { furthest_progress: 0.6 });
+  assert.equal(progressToSend(left, at(0.1, 0.6)), null);
+  assert.equal(afterSave(p, false, at(0.25, 0.6)), null, 'the server has all of it');
+  // The connection goes again: the new place starts from what the server has now.
+  assert.deepEqual(keepReading(left, { progress: 0.4, furthest: 0.4, feed_text: false }, 0.25), { progress: 0.4, furthest: 0.6, base: 0.25, feed_text: false });
+  // It is about the text of the feed, and the save was in the full article.
+  assert.equal(afterSave({ progress: 1, furthest: 1, base: 0, feed_text: true }, false, at(0.1, 0.1)), null);
+});
+
+test('a progress that waits shows on the row', () => {
+  const row = { category: 'article', full_text: null, reading_progress: 0.3, furthest_progress: 0.5 };
+  const shown = (p, of = row) => {
+    const d = { ...of };
+    showReading(d, p);
+    return [d.reading_progress, d.furthest_progress];
+  };
+  assert.deepEqual(shown(null), [0.3, 0.5]);
+  assert.deepEqual(shown({ progress: 0.1, furthest: 0.4, base: 0.3, feed_text: false }), [0.1, 0.5]);
+  assert.deepEqual(shown({ progress: 0.2, furthest: 0.8, base: 0.3, feed_text: false }), [0.2, 0.8]);
+  assert.deepEqual(shown({ progress: 0.9, furthest: 0.1, base: 0.3, feed_text: false }), [0.9, 0.5]);
+  assert.deepEqual(shown({ progress: null, furthest: 0.8, base: 0.3, feed_text: false }), [0.3, 0.8]);
+  // Read to the end in the text of the feed.
+  const waits = { progress: 1, furthest: 1, base: 0, feed_text: true };
+  const item = { category: 'rss', reading_progress: 0, furthest_progress: 0 };
+  assert.deepEqual(shown(waits, { ...item, full_text: 'pending' }), [1, 1]);
+  assert.deepEqual(shown(waits, { ...item, full_text: 'done' }), [0, 0], 'the full article is there');
+  // Only what waits here counts beside the answer of the server, which can have a furthest place that the user set back.
+  assert.equal(furthestHere(row, null), 0);
+  assert.equal(furthestHere(row, { progress: 0.2, furthest: 0.4, base: 0.3, feed_text: false }), 0.4);
+  assert.equal(furthestHere({ ...item, full_text: 'done' }, waits), 0);
 });
 
 test('highlights of an answer do not undo what the user just did', () => {

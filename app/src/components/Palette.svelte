@@ -27,6 +27,8 @@
     { label: 'Upload a PDF', keys: app.keyOf('everywhere.upload'), run: onupload },
     ...(app.canEditMetadata(current) ? [{ label: 'Edit metadata', keys: app.keyOf(app.openDocId ? 'reading.metadata' : 'lists.metadata'), run: () => app.editMetadata(current) }] : []),
     ...(app.openDocId && app.reader?.canFind ? [{ label: 'Find in document', keys: app.keyOf('reading.find') || FIND_KEY, run: () => app.reader?.find() }] : []),
+    ...(app.openDocId && app.reader?.jumpLabel ? [{ label: app.reader.jumpLabel, keys: app.keyOf('reading.furthest'), run: () => app.reader?.jump() }] : []),
+    ...(app.openDocId && app.reader?.canSetFurthest ? [{ label: 'Set furthest place here', keys: app.keyOf('reading.setFurthest'), run: () => app.reader?.setFurthest() }] : []),
     ...(app.hasNeighbour(1) ? [{ label: 'Next document', keys: app.keyOf('reading.nextDocument'), run: () => app.openNeighbour(1) }] : []),
     ...(app.hasNeighbour(-1) ? [{ label: 'Previous document', keys: app.keyOf('reading.previousDocument'), run: () => app.openNeighbour(-1) }] : []),
     ...(app.canBulk ? [{ label: 'Bulk actions', keys: app.keyOf('lists.bulk'), run: () => app.openBulk() }] : []),

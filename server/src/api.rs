@@ -207,6 +207,8 @@ pub struct Doc {
     location: String,
     seen: bool,
     reading_progress: f64,
+    /// How far the user read. It is less than `reading_progress` when the user only looked something up further on.
+    furthest_progress: f64,
     note: Option<String>,
     feed_id: Option<String>,
     published_at: Option<String>,
@@ -244,8 +246,8 @@ pub struct DocImage {
 }
 
 pub const SELECT_DOC: &str = "SELECT d.id, d.url, d.title, d.author, d.site_name, d.excerpt, d.image_url, d.word_count,
-    d.category, d.location, d.seen, d.reading_progress, d.note, d.feed_id, d.published_at, d.published_time, d.edited_fields, d.saved_at,
-    d.updated_at, d.last_opened_at, d.deleted_at,
+    d.category, d.location, d.seen, d.reading_progress, d.furthest_progress, d.note, d.feed_id, d.published_at, d.published_time, d.edited_fields,
+    d.saved_at, d.updated_at, d.last_opened_at, d.deleted_at,
     ARRAY(SELECT name FROM doc_tags t WHERE t.doc_id = d.id ORDER BY name COLLATE \"C\") AS tags,
     (SELECT count(*) FROM highlights h WHERE h.doc_id = d.id) AS highlight_count,
     d.status, d.error, d.full_text, d.rev, d.content_rev
@@ -272,6 +274,7 @@ pub fn row_to_doc(r: &PgRow) -> sqlx::Result<Doc> {
         location: r.try_get("location")?,
         seen: r.try_get("seen")?,
         reading_progress: r.try_get("reading_progress")?,
+        furthest_progress: r.try_get("furthest_progress")?,
         note: r.try_get("note")?,
         feed_id: r.try_get("feed_id")?,
         // A feed item is saved at its publication date, and the API gives both in the same form.
@@ -845,6 +848,12 @@ async fn mark_opened(conn: &mut PgConnection, user: &UserId, id: &str, now: Date
 struct UpdateBody {
     location: Option<String>,
     reading_progress: Option<f64>,
+    /// How far the user read. The server keeps the highest value that it hears of, so this only moves the furthest place forward.
+    /// Without it, `reading_progress` counts as read. With it, also with a low one, `reading_progress` is only the place of now.
+    furthest_progress: Option<f64>,
+    /// Makes the place of now the furthest one, also when that is less than before. `reading_progress` of the same request goes first.
+    #[serde(default)]
+    furthest_here: bool,
     // The metadata. An empty text removes the value, except the title. A missing one leaves it as it is.
     title: Option<String>,
     author: Option<String>,
@@ -868,8 +877,8 @@ struct UpdateBody {
     remove_tags: Vec<String>,
     /// Moves the document to the top of its list.
     bump: Option<bool>,
-    /// The client shows the text of the feed. If the full page has replaced that text, `reading_progress` is about a
-    /// different text, and is left out.
+    /// The client shows the text of the feed. If the full page has replaced that text, `reading_progress` and
+    /// `furthest_progress` are about a different text, and are left out.
     #[serde(default)]
     feed_text: bool,
 }
@@ -980,6 +989,9 @@ async fn update_document(
             location = coalesce($2, location),
             seen = coalesce($3, seen OR $2 IS NOT NULL),
             reading_progress = CASE WHEN $10 AND full_text = 'done' THEN reading_progress ELSE coalesce($4, reading_progress) END,
+            furthest_progress = CASE WHEN $10 AND full_text = 'done' THEN furthest_progress
+                WHEN $12 THEN coalesce($4, reading_progress)
+                ELSE greatest(furthest_progress, coalesce($11, $4)) END,
             note = CASE WHEN $5 THEN $6 ELSE note END,
             saved_at = CASE WHEN $7 THEN $8 ELSE saved_at END,
             updated_at = $8
@@ -995,6 +1007,8 @@ async fn update_document(
     .bind(now)
     .bind(&user.id)
     .bind(body.feed_text)
+    .bind(body.furthest_progress.map(|p| p.clamp(0.0, 1.0)))
+    .bind(body.furthest_here)
     .execute(&mut *tx)
     .await?;
     store_edits(&mut tx, &user.id, &id, &edits).await?;
@@ -2229,9 +2243,10 @@ async fn store_links(tx: &mut PgConnection, import: &NewImport, done: &mut Store
         ids.push(id);
     }
     sqlx::query(
-        "INSERT INTO documents (id, url, title, site_name, image_url, note, location, saved_at, reading_progress, seen, url_key, category, status, updated_at, import_id, user_id)
-         SELECT n.*, 'article', 'processing', $1, $2, $13
-         FROM unnest($3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::text[], $9::text[], $10::timestamptz[], $11::float8[], $12::bool[], $14::text[]) AS n",
+        "INSERT INTO documents (id, url, title, site_name, image_url, note, location, saved_at, reading_progress, seen, url_key, category, status, updated_at, import_id, user_id, furthest_progress)
+         SELECT n.*, 'article', 'processing', $1, $2, $13, n.progress
+         FROM unnest($3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::text[], $9::text[], $10::timestamptz[], $11::float8[], $12::bool[], $14::text[])
+            AS n (id, url, title, site_name, image_url, note, location, saved_at, progress, seen, url_key)",
     )
     .bind(now)
     .bind(import_id)

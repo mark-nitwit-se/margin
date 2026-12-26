@@ -15,7 +15,7 @@ const library = {
     doc('b', { word_count: 900, last_opened_at: at(5), reading_progress: 0.5, title: 'Read-later apps', author: 'Zoë' }),
     // The same time in another form.
     doc('c', { saved_at: '2026-01-02T01:00:00+01:00', word_count: 900, last_opened_at: at(6), reading_progress: 0.99, note: 'about apps' }),
-    doc('d', { location: 'later', last_opened_at: at(4), reading_progress: 0.1, site_name: 'Later read' }),
+    doc('d', { location: 'later', last_opened_at: at(4), reading_progress: 0.1, furthest_progress: 0.9, site_name: 'Later read' }),
     doc('e', { location: 'feed', category: 'rss', feed_id: 'f1', seen: false }),
     doc('f', { location: 'later', category: 'rss', feed_id: 'f1', tags: ['x'] }),
     doc('g', { location: 'feed', category: 'rss', feed_id: 'f2', seen: false }),

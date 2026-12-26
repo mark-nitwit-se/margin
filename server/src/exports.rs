@@ -325,6 +325,7 @@ struct DocumentRow {
     tags: Vec<String>,
     seen: bool,
     reading_progress: f64,
+    furthest_progress: f64,
     word_count: i64,
     saved_at: DateTime<Utc>,
     published_at: Option<String>,
@@ -332,8 +333,9 @@ struct DocumentRow {
 }
 
 /// The columns of the CSV. The import knows the file by them (`is_margin` in import.rs), and reads those that it can use.
-pub const COLUMNS: [&str; 14] = [
-    "url", "title", "author", "site_name", "category", "location", "tags", "seen", "reading_progress", "word_count", "saved_at", "published_at", "note", "id",
+pub const COLUMNS: [&str; 15] = [
+    "url", "title", "author", "site_name", "category", "location", "tags", "seen", "reading_progress", "furthest_progress", "word_count", "saved_at", "published_at", "note",
+    "id",
 ];
 
 #[derive(sqlx::FromRow)]
@@ -373,7 +375,7 @@ impl Export {
         let mut piece = b"\xEF\xBB\xBF".to_vec();
         csv::Writer::from_writer(&mut piece).write_record(COLUMNS)?;
         let sql = format!(
-            "SELECT d.id, d.url, d.title, d.author, d.site_name, d.category, d.location, {TAGS}, d.seen, d.reading_progress, d.word_count, d.saved_at, d.published_at, d.note
+            "SELECT d.id, d.url, d.title, d.author, d.site_name, d.category, d.location, {TAGS}, d.seen, d.reading_progress, d.furthest_progress, d.word_count, d.saved_at, d.published_at, d.note
              FROM documents d WHERE d.id = ANY($1) AND d.user_id = $2 AND {IN_LIBRARY} ORDER BY array_position($1, d.id)"
         );
         for ids in self.ids.chunks(500) {
@@ -390,6 +392,7 @@ impl Export {
                     text_cell(&tags_cell(&d.tags)),
                     d.seen.to_string(),
                     d.reading_progress.to_string(),
+                    d.furthest_progress.to_string(),
                     d.word_count.to_string(),
                     db::ts(d.saved_at),
                     text_cell(d.published_at.as_deref().unwrap_or("")),

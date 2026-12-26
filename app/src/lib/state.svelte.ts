@@ -98,7 +98,7 @@ function inOrder(views: SavedView[], ids: string[]): SavedView[] {
 }
 
 /** Gives up on a request that does not end. The answer is ignored if it still comes. */
-function withTimeout<T>(request: Promise<T>, ms: number): Promise<T> {
+export function withTimeout<T>(request: Promise<T>, ms: number): Promise<T> {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new ApiError(0, 'The server did not answer.')), ms);
     request.then(resolve, reject).finally(() => clearTimeout(timer));
@@ -144,6 +144,13 @@ export interface OpenReader {
   /** There is text to search. */
   readonly canFind: boolean;
   find(): void;
+  /** What `jump` does now, or null if the reader is at the furthest place. */
+  readonly jumpLabel: string | null;
+  /** Goes to the furthest place that the user read, or back from there. */
+  jump(): void;
+  /** The furthest place is another one than the place on the screen. */
+  readonly canSetFurthest: boolean;
+  setFurthest(): void;
   /** Something of the library changed on another device, and the local copy has it now. */
   synced(changed: Changed): void;
   /** The connection is there again. */
