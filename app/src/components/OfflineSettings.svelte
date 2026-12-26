@@ -3,27 +3,54 @@
   import { copy } from '../lib/copy';
   import { count } from '../lib/drafts';
   import { app } from '../lib/state.svelte';
-  import { KEEP, sync } from '../lib/sync.svelte';
+  import type { Files } from '../lib/files';
+  import { FILES, KEEP, LIMITS, sync, type Numbers } from '../lib/sync.svelte';
   import type { Keep } from '../lib/syncrules';
   import { clock, documents, fileSize } from '../lib/util';
   import { worker } from '../lib/worker.svelte';
   import ConfirmDialog from './ConfirmDialog.svelte';
 
-  let numbers = $state<{ kept: number; bytes: number | null; persisted: boolean | null } | null>(null);
+  let numbers = $state.raw<Numbers | null>(null);
   let removing = $state(false);
   let discarding = $state(false);
   const waiting = $derived(sync.changes + copy.drafts.size);
 
-  // While the texts come in, the numbers grow.
+  // While the texts and the files come in, the numbers grow.
   $effect(() => {
-    void sync.at;
-    void sync.keep;
+    void [sync.at, sync.keep, sync.files, sync.limit, sync.filesFull];
     if (!sync.ready) return;
-    const look = () => sync.numbers().then((n) => (numbers = n), () => {});
-    look();
-    if (!sync.filling) return;
-    const timer = setInterval(look, 2000);
+    const look = (files: boolean) => sync.numbers(files).then((n) => (numbers = files ? n : { ...n, files: numbers?.files ?? null }), () => {});
+    // The rest does not wait for the numbers of the files.
+    look(false).then(() => look(true));
+    const { filling, copying } = sync;
+    if (!filling && !copying) return;
+    // The files have no new numbers while only texts come in.
+    const timer = setInterval(() => look(copying), 2000);
     return () => clearInterval(timer);
+  });
+
+  /** Why some files are not here, or nothing. */
+  const missing = $derived.by(() => {
+    const files = numbers?.files;
+    if (!files || files.have === files.total) return '';
+    const failed = Math.min(sync.filesFailed, files.total - files.have - files.left - files.large);
+    const late = files.total - files.have - files.left - files.large - failed;
+    return [
+      files.left && `${count(files.left, 'file')} ${files.left === 1 ? 'does' : 'do'} not fit in the limit. The files of the documents that you opened or saved last come first.`,
+      files.large && `${count(files.large, 'file')} ${files.large === 1 ? 'is' : 'are'} too large to keep.`,
+      failed && `${count(failed, 'file')} could not be fetched. Sync now tries again.`,
+      late && !sync.filesFull && (sync.copying ? 'More are coming.' : `${count(late, 'file')} ${late === 1 ? 'has' : 'have'} not come yet.`),
+    ]
+      .filter(Boolean)
+      .join(' ');
+  });
+
+  /** What this device keeps, in words. */
+  const kept = $derived.by(() => {
+    const texts = { lists: 'the text of all documents in Inbox, Later and Shortlist', library: 'the text of your whole library', nothing: '' }[sync.keep];
+    const limit = sync.limit ? ` up to ${LIMITS.find(([bytes]) => bytes === sync.limit)?.[1]}` : '';
+    const files = { all: `, with their PDFs and images${limit}`, images: `, with their images${limit}`, none: '' }[sync.files];
+    return `Margin keeps ${texts ? `${texts}, and ` : ''}the text of each document that you open here${files}.`;
   });
 
   const status = $derived(
@@ -39,7 +66,6 @@
   {:else}
     <p>
       Margin keeps a copy of your library on this device, so that you can read without a connection. The copy is not encrypted. It is deleted when you sign out.
-      Images and PDFs are not in it.
     </p>
     <label>
       <span>Keep for reading offline</span>
@@ -47,14 +73,33 @@
         {#each Object.entries(KEEP) as [id, label] (id)}<option value={id}>{label}</option>{/each}
       </select>
     </label>
-    <p>This is for this device only. Documents that you open here are always kept.</p>
+    <label>
+      <span>Files</span>
+      <select class="input" value={sync.files} onchange={(e) => sync.setFiles(e.currentTarget.value as Files)}>
+        {#each Object.entries(FILES) as [id, label] (id)}<option value={id}>{label}</option>{/each}
+      </select>
+    </label>
+    {#if sync.files !== 'none'}
+      <label>
+        <span>Space for files</span>
+        <select class="input" value={sync.limit} onchange={(e) => sync.setFiles(sync.files, Number(e.currentTarget.value))}>
+          {#each LIMITS as [bytes, label] (bytes)}<option value={bytes}>{label}</option>{/each}
+        </select>
+      </label>
+    {/if}
+    <p>{kept} This is for this device only.</p>
     <p role="status">
       {status}.
       {#if numbers}
-        The text of {documents(numbers.kept)} is on this device{sync.filling ? ', and more is coming' : ''}.
-        {#if numbers.bytes}Margin uses about {fileSize(numbers.bytes)} here.{/if}
+        The text of {documents(numbers.texts)} is on this device ({fileSize(numbers.textBytes)}){sync.filling ? ', and more is coming' : ''}.
       {/if}
     </p>
+    {#if numbers && !numbers.files && sync.files !== 'none'}
+      <p>Files on this device: …</p>
+    {:else if numbers?.files?.total}
+      <p role="status">{numbers.files.have.toLocaleString()} of {count(numbers.files.total, 'file')} {numbers.files.total === 1 ? 'is' : 'are'} on this device ({fileSize(numbers.files.bytes)}). {missing}</p>
+    {/if}
+    {#if numbers?.free}<p>This browser has about {fileSize(numbers.free)} free for Margin.</p>{/if}
     {#if waiting}
       <div class="row waiting">
         <p role="status">{count(waiting, 'change')} {waiting === 1 ? 'waits' : 'wait'} on this device{connection.offline ? ' until you are online again' : ''}.</p>
@@ -67,14 +112,18 @@
         <button class="btn" onclick={() => (app.problemsOpen = true)}>Show</button>
       </div>
     {/if}
+    {#if sync.filesFull && !sync.full}
+      <p class="problem" role="status">There is no space left for more files. Free some space and press Sync now, or choose a lower limit.</p>
+    {/if}
     {#if sync.full}
       <p class="problem" role="status">There is no space left for more. Choose less above, or free some space and press Sync now.</p>
-    {:else if numbers?.kept && numbers.persisted !== null}
+    {:else if numbers?.texts && numbers.persisted !== null}
       <p>{numbers.persisted ? 'The browser agreed to keep the copy.' : 'The browser can delete the copy when space gets short. Margin then gets it again.'}</p>
     {/if}
     {#if worker.insecure}<p>Without a connection, this page cannot start again after you close it. For that, the address of your server must start with https.</p>{/if}
     <div class="row">
       <button class="btn" disabled={sync.running || connection.offline} onclick={() => sync.now()}>Sync now</button>
+      {#if numbers?.files?.have}<button class="btn" onclick={() => sync.setFiles('none')}>Remove the files</button>{/if}
       <button class="btn" onclick={() => (removing = true)}>Remove the copy from this device</button>
     </div>
   {/if}

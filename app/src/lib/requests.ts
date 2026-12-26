@@ -41,6 +41,13 @@ export const SLOW = 4000;
 /** After this, a change that is sent again anyway does not wait for its answer any longer. */
 const HANGS = 120_000;
 
+/** A file of which nothing more comes for this long does not come at all. */
+const FILE_STOPS = 60_000;
+
+/** How long the background waits for the requests of the user, and how often it looks. */
+const QUIET_WITHIN = 5000;
+const LOOK_AGAIN = 100;
+
 /** What the requests need of the copy on this device. */
 export interface CopyState {
   readonly ready: boolean;
@@ -68,6 +75,8 @@ export class Requests {
   private fetcher: Promise<typeof fetch>;
   private reach: Reach;
   private copy: CopyState;
+  /** The requests that run now, without those of the sync and of files in the background. */
+  private active = 0;
   /** The uploads that run now. */
   private uploads = 0;
 
@@ -93,21 +102,41 @@ export class Requests {
     }
   }
 
-  /** Sends a request and takes the whole answer. Every failure on the way is the same: no answer. */
+  /** Sends a request and takes the whole answer. */
   private async fetch(path: string, init: RequestInit, sent: string): Promise<Received> {
-    let received: Received;
+    // The sync asks in the background.
+    const own = !path.startsWith('/api/sync');
+    if (own) this.active++;
     try {
-      const res = await (await this.fetcher)(this.base + path, init);
-      received = { res, bytes: await this.receive(res) };
+      const { res, body } = await this.exchange(path, init, sent, (res) => this.receive(res));
+      return { res, bytes: body };
+    } finally {
+      if (own) this.active--;
+    }
+  }
+
+  /** Ends when no request runs for which the user waits, or after some seconds: one can hang. */
+  async whenQuiet(): Promise<void> {
+    for (let waited = 0; this.active && waited < QUIET_WITHIN; waited += LOOK_AGAIN) await new Promise((go) => setTimeout(go, LOOK_AGAIN));
+  }
+
+  /** Sends a request, and gives what `take` makes of a good answer. Every failure on the way is the same: no answer. */
+  private async exchange<T>(path: string, init: RequestInit, sent: string, take: (res: Response) => Promise<T>): Promise<{ res: Response; body: T }> {
+    let res: Response;
+    let body: T;
+    let problem: Uint8Array | undefined;
+    try {
+      res = await (await this.fetcher)(this.base + path, init);
+      if (res.ok) body = await take(res);
+      else problem = await this.receive(res);
     } catch {
       // This side gave up the request, so it says nothing about the connection.
       if (init.signal?.aborted) throw noAnswer();
       throw this.lost(sent);
     }
     if (sent !== this.token) throw otherSession();
-    const { res, bytes } = received;
-    if (res.ok) return received;
-    const error = errorText(new TextDecoder().decode(bytes));
+    if (!problem) return { res, body: body! };
+    const error = errorText(new TextDecoder().decode(problem));
     // An error of a proxy that does not reach the server, or that wants a login of its own, says nothing about Margin.
     if (isNoAnswer(res.status, error)) throw this.lost(sent);
     if (error !== null) this.reach.worked();
@@ -272,13 +301,51 @@ export class Requests {
     }
   }
 
-  /** Asks for a file. `missing` is the error when the server does not have it, `offline` the one when the server is not there. */
-  async file(path: string, missing: string, offline: () => Error): Promise<Received> {
+  /**
+   * Fetches a file in the background, for the copy on this device. The browser puts it together away from the page, so a large one
+   * does not hold up what the user does. `type` is the start of the media type that it must have: the login page of a proxy is no
+   * file. It ends without an answer when the app goes away, when nothing comes any more, and with `signal`.
+   */
+  async blob(path: string, type: string, signal: AbortSignal): Promise<Blob> {
+    if (this.reach.away || signal.aborted) throw noAnswer();
+    const sent = this.token;
+    const stop = new AbortController();
+    const end = () => stop.abort();
+    let clock = setTimeout(end, FILE_STOPS);
+    const heard = () => {
+      this.reach.heard();
+      clearTimeout(clock);
+      clock = setTimeout(end, FILE_STOPS);
+    };
+    signal.addEventListener('abort', end);
+    const done = this.reach.whenLost(end);
+    // Not every client ends a request, or the body of one, with its signal.
+    const ended = new Promise<never>((_, reject) => stop.signal.addEventListener('abort', () => reject(noAnswer())));
+    try {
+      const request = this.exchange(path, { headers: this.headers(), signal: stop.signal, priority: 'low' }, sent, (res) => {
+        heard();
+        if (!res.body) return res.blob();
+        const parts = res.body.pipeThrough(new TransformStream({ transform: (part, to) => (heard(), to.enqueue(part)) }));
+        return new Response(parts, { headers: { 'Content-Type': res.headers.get('Content-Type') ?? '' } }).blob();
+      });
+      const { res, body } = await Promise.race([request, ended]);
+      if (!(res.headers.get('Content-Type') ?? '').startsWith(type)) throw this.lost(sent);
+      return body;
+    } finally {
+      clearTimeout(clock);
+      signal.removeEventListener('abort', end);
+      done();
+    }
+  }
+
+  /** Asks for a file. `missing` is the error when the server does not have it, `offline` the one when the server is not there. `signal` ends it. */
+  async file(path: string, missing: string, offline: () => Error, signal?: AbortSignal): Promise<Received> {
     if (this.reach.offline) throw offline();
     const sent = this.token;
     try {
-      return await this.fetch(path, { headers: this.headers() }, sent);
+      return await this.fetch(path, { headers: this.headers(), signal }, sent);
     } catch (e) {
+      if (signal?.aborted) throw e;
       if (isAnswer(e)) throw isSessionError(e) ? e : new ApiError((e as ApiError).status, missing);
       await this.reach.check();
       throw sent !== this.token ? otherSession() : this.reach.offline ? offline() : e;

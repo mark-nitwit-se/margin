@@ -209,11 +209,11 @@ curl -X POST https://your-server/api/documents \
 
 ## Read offline
 
-Margin keeps a copy of your library on each device where you sign in. Without a connection you see your lists, tags, views and highlights, and you can read the articles in Inbox, Later and Shortlist, and all that you opened on this device. In Settings, General, Offline you can keep the whole library, or remove the copy. The copy is not encrypted, and it is deleted when you sign out. If something has not reached the server yet, Margin asks first.
+Margin keeps a copy of your library on each device where you sign in. Without a connection you see your lists, tags, views and highlights, and you can read the articles and PDFs in Inbox, Later and Shortlist, and all that you opened on this device. In Settings, General, Offline you can keep the whole library, choose how much space PDFs and images may take (250 MB at the start), or remove the copy. If not all files fit, those of the documents that you opened or saved last are kept. A file over 200 MB is not kept. The copy is not encrypted, and it is deleted when you sign out. If something has not reached the server yet, Margin asks first.
 
 You can also change things without a connection: move documents, tag them, edit their metadata, write notes, highlight, mark feed items as seen, and use the Trash. The changes wait on the device, and Margin sends them when the server is there again. If the same tags changed on another device, both changes count. If a note changed there, Margin shows you both. A change that could not be saved, for example because the document was deleted, is listed with its text.
 
-What needs a connection: adding links, files and feeds, bulk actions, views, settings, deleting for good, PDFs, images, the Daily Digest, and search in the full text.
+What needs a connection: adding links, files and feeds, bulk actions, views, settings, deleting for good, files that are not on the device, the Daily Digest, and search in the full text.
 
 The web app can start without a connection only if the address of your server starts with `https` (or is `localhost`). Browsers demand this. On an iPhone, open your server in Safari and choose Share, Add to Home Screen. In Chrome, choose Install in the menu.
 

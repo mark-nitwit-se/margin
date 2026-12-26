@@ -1,5 +1,6 @@
 import { connection } from './connection.svelte';
 import { copy, NotHere } from './copy';
+import { PDF } from './files';
 import { NOT_YET, Order, type Flush } from './order';
 import { cleanTags, inScope, metadataProblem, scopeOfBulk, scopeOfList, tagChange, waiting, type Change, type NewHighlight, type QueueRequest, type Scope } from './queue';
 import { ApiError, isAnswer, OfflineError, Requests } from './requests';
@@ -110,6 +111,9 @@ export function madeOf(docId: string, id: string, { text, note, color, tags, sta
   const at = new Date().toISOString();
   return { id, doc_id: docId, text, note: note ?? null, color: color ?? 'yellow', tags: cleanTags(tags ?? []), start_offset, end_offset, page: page ?? null, created_at: at, updated_at: at };
 }
+
+/** Ends when the user waits for nothing of the server, or after some seconds. What comes in the background waits for this. */
+export const whenQuiet = () => requests.whenQuiet();
 
 export const api = {
   /** Offline, a copy means that somebody is signed in, which is all that the start of the app asks. */
@@ -245,14 +249,27 @@ export const api = {
     return (await after(scopeOfList(list), () => requests.whileOnline(req<BulkAnswer>('POST', '/api/documents/bulk', { select: { list }, action: { count: true } })), false)).count;
   },
   bulkMove: (from: string, to: string) => after({ kinds: ['move', 'seen', 'trash'] }, () => change<unknown>('POST', '/api/documents/bulk-move', { from, to })),
-  async fileData(id: string) {
-    const { bytes } = await requests.file(`/api/documents/${id}/file`, 'The file is not available.', () => new NotHere('This PDF is not on this device', 'Margin does not keep PDFs for reading offline. It opens when you are online again.'));
-    return bytes.buffer;
+  async fileData({ id, content_rev }: Pick<Doc, 'id' | 'content_rev'>): Promise<ArrayBuffer> {
+    const missing = () => new NotHere('This PDF is not on this device', 'It needs a connection.');
+    const server = async (signal: AbortSignal) => ({ bytes: (await requests.file(`/api/documents/${id}/file`, 'The file is not available.', missing, signal)).bytes.buffer, type: 'application/pdf' });
+    const file = await copy.file(id, PDF, connection.offline ? null : content_rev, connection.offline ? null : server);
+    if (file === 'missing') throw missing();
+    if (file === 'unread') throw new NotHere('This PDF did not open', 'Try again.');
+    return file.bytes;
   },
-  /** The stored copy of an image of an article. */
-  async image(docId: string, hash: string) {
-    const { res, bytes } = await requests.file(`/api/documents/${docId}/images/${hash}`, 'The image is not available.', () => new OfflineError());
-    return new Blob([bytes], { type: res.headers.get('Content-Type') ?? '' });
+  /** The stored copy of an image of an article. `fresh`: the browser could not show the one on this device, so it comes from the server. */
+  async image(docId: string, hash: string, fresh = false) {
+    const server = async (signal?: AbortSignal) => {
+      const { res, bytes } = await requests.file(`/api/documents/${docId}/images/${hash}`, 'The image is not available.', () => new OfflineError(), signal);
+      return { bytes: bytes.buffer, type: res.headers.get('Content-Type') ?? '' };
+    };
+    let file;
+    if (fresh) {
+      file = await server();
+      copy.keepFile(docId, hash, null, file, true);
+    } else file = await copy.file(docId, hash, null, connection.offline ? null : server);
+    if (typeof file === 'string') throw new OfflineError();
+    return new Blob([file.bytes], { type: file.type });
   },
   async highlights(docId: string) {
     const answer = await readLibrary<Highlight[]>(`/api/documents/${docId}/highlights`, () => copy.highlights(docId));
@@ -331,6 +348,9 @@ export const api = {
   copyMissingImages: () => change<{ queued: number }>('POST', '/api/images/missing'),
   /** What changed since a number, or everything. The next page needs only `next` of the one before. */
   sync: (from: { since?: number; next?: string }) => requests.whileOnline(req<SyncAnswer>('GET', '/api/sync' + qs(from))),
+  /** A file for the copy on this device: the PDF of a document (`PDF`), or the image with this hash. */
+  fetchFile: (doc: string, name: string, signal: AbortSignal) =>
+    name === PDF ? requests.blob(`/api/documents/${doc}/file`, 'application/pdf', signal) : requests.blob(`/api/documents/${doc}/images/${name}`, 'image/', signal),
   /** The content of up to 100 documents. Ask again for the `rest`. It does not count as opening them. */
   syncContent: (ids: string[]) => requests.whileOnline(req<SyncContent>('POST', '/api/sync/content', { ids })),
   /** `local`: the settings come from the copy, so they can be old. */

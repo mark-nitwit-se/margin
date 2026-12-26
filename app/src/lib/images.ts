@@ -68,7 +68,16 @@ export class StoredImages {
   private observer: IntersectionObserver | undefined;
   private closed = false;
 
-  constructor(private load: (hash: string) => Promise<Blob>) {}
+  /** The images that did not show, and came once more. */
+  private again = new Set<string>();
+  /** The copy that an element shows, by its address. Null: it has the address of the original site. */
+  private shown = new WeakMap<HTMLImageElement, string | null>();
+  private load: (hash: string, fresh: boolean) => Promise<Blob>;
+
+  /** `fresh`: not the copy that is on this device. */
+  constructor(load: (hash: string, fresh: boolean) => Promise<Blob>) {
+    this.load = load;
+  }
 
   /** Call this each time the article is put in the page. `scroller` is the element that scrolls. */
   show(root: HTMLElement, scroller: HTMLElement | null) {
@@ -88,9 +97,31 @@ export class StoredImages {
     for (const img of root.querySelectorAll<HTMLImageElement>('img[data-stored]')) {
       const address = this.ready.get(img.dataset.stored!);
       // A new `src` would load it again, also when it is the same.
-      if (address) img.src === address || (img.src = address);
+      if (address) this.shown.get(img) === address || this.put(img, address);
       else observer.observe(img);
     }
+  }
+
+  /**
+   * Call this when an image did not show. Its stored copy comes once more, from the server. Gives false if that is no use: it did
+   * already, or this is the address of the original site.
+   */
+  retry(img: HTMLImageElement): boolean {
+    const hash = img.dataset.stored;
+    // Never compare `src` with the original address: the browser gives it back in another form.
+    const address = this.shown.get(img);
+    if (!hash || !address || this.closed) return false;
+    this.shown.delete(img);
+    // The article can show the same image twice, and then the first of them asked already.
+    if (address === this.ready.get(hash)) {
+      if (this.again.has(hash)) return false;
+      this.again.add(hash);
+      this.ready.delete(hash);
+      this.pending.delete(hash);
+      URL.revokeObjectURL(address);
+    } else if (!this.again.has(hash)) return false;
+    this.fill(img);
+    return true;
   }
 
   /** Call this when the document closes. */
@@ -100,6 +131,12 @@ export class StoredImages {
     for (const address of this.ready.values()) URL.revokeObjectURL(address);
     this.ready.clear();
     this.waiting.splice(0).forEach((go) => go());
+  }
+
+  private put(img: HTMLImageElement, address: string) {
+    this.shown.set(img, address);
+    img.classList.remove('missing');
+    img.src = address;
   }
 
   private async fill(img: HTMLImageElement) {
@@ -112,9 +149,12 @@ export class StoredImages {
     } catch {
       // The original site may still have it. The next `show` tries the copy again.
       this.pending.delete(hash);
-      address = img.dataset.original ?? '';
+      if (this.closed) return;
+      this.shown.set(img, null);
+      img.src = img.dataset.original ?? '';
+      return;
     }
-    if (!this.closed) img.src = address;
+    if (!this.closed) this.put(img, address);
   }
 
   private async fetch(hash: string): Promise<string> {
@@ -122,7 +162,7 @@ export class StoredImages {
     this.running++;
     try {
       if (this.closed) throw new Error('closed');
-      const address = await addressOf(await this.load(hash));
+      const address = await addressOf(await this.load(hash, this.again.has(hash)));
       if (this.closed) {
         URL.revokeObjectURL(address);
         throw new Error('closed');

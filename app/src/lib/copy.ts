@@ -1,5 +1,6 @@
 import { SvelteMap } from 'svelte/reactivity';
 import { orphans, unsaved, type Draft } from './drafts';
+import { fileKey, getFile, isCurrent, PDF, type Content } from './files';
 import * as lists from './lists';
 import { deleteLocal, deleteOthers, localName, LocalStore, noteKey, type LocalContent } from './local';
 import { apply, atOnce, documentOf, enqueue, newId, problemOf, record, sameDocument, waiting, without, type Change, type Problem, type Queued, type QueueStore, type Scope } from './queue';
@@ -54,6 +55,15 @@ class Copy {
   onQueue = () => {};
   /** The user made a change that waits. */
   onKept = () => {};
+  /** Files went from the device, because there was no space for something that counts more. */
+  onSqueezed = () => {};
+  /** The document on the screen. */
+  reading: string | null = null;
+  /** The files that this device keeps need a new plan: at once, or with the next round of the sync. */
+  onFilesDue = (_soon: boolean) => {};
+  /** If the user wants a PDF of this size to stay on this device, and if there is space for it. */
+  wantsPdf = (_size: number) => false;
+  hasRoom = async (_size: number) => false;
   /** Ends when the copy is open or cannot be, but at the latest after a second. */
   soon: Promise<unknown> = Promise.resolve();
   /** The database of the user, also while it opens. */
@@ -142,6 +152,8 @@ class Copy {
         this.problem = 'Another tab removed the copy, or has a newer version of Margin. Reload this page.';
         this.onLost();
       };
+      store.onsqueezed = () => this.store === store && this.onSqueezed();
+      store.reading = () => this.reading;
       [this.store, this.ready, this.problem] = [store, cursor !== null, ''];
       [this.queue, this.problems] = [queue ?? [], problems ?? []];
       for (const [key, draft] of mine) this.storeDraft(key, draft);
@@ -492,13 +504,52 @@ class Copy {
   async doc(id: string): Promise<Doc> {
     const { row, kept } = await this.forReader(id);
     // The reader shows a state in place of the text, and a PDF comes from its file.
-    if (row && (row.status !== 'ready' || row.category === 'pdf')) return { ...row, content_html: '', images: [] };
+    if (row && (row.status !== 'ready' || row.category === 'pdf')) {
+      if (row.category === 'pdf') this.opened(row);
+      return { ...row, content_html: '', images: [] };
+    }
     if (kept) {
       // Opened without a connection counts too, so the text stays when the document goes to the archive.
       this.opened(kept);
       return kept;
     }
     throw new NotHere('This document is not on this device', 'Open it when you are online again. Settings, Offline says which documents this device keeps.');
+  }
+
+  /** The content of a file, from this device or from the server. See `getFile`. */
+  file(doc: string, name: string, content_rev: number | null, server: ((signal: AbortSignal) => Promise<Content>) | null) {
+    const { store } = this;
+    return getFile(
+      {
+        find: async () => (await store?.file(doc, name)) ?? null,
+        server,
+        // It comes again with the next round of the sync, and a PDF already with this look at it.
+        drop: () => store?.dropFiles([fileKey(doc, name)]).then(() => this.onFilesDue(false), () => {}),
+        arrived: (content, replace) => this.keepFile(doc, name, content_rev, content, replace),
+      },
+      content_rev,
+    );
+  }
+
+  /**
+   * Keeps a file that the reader has just fetched: a PDF, so that it does not have to come twice, or with `replace` one that the
+   * browser could not read or show.
+   */
+  keepFile(doc: string, name: string, content_rev: number | null, { bytes, type }: Content, replace: boolean) {
+    const { store } = this;
+    const size = bytes.byteLength;
+    if (!store || !this.ready || (!replace && (name !== PDF || !this.wantsPdf(size)))) return;
+    // At once, because the reader gives the bytes away.
+    const blob = new Blob([bytes], { type });
+    const keep = async () => {
+      const old = await store.file(doc, name);
+      if (replace) return old && store.putFiles([{ mark: { ...old.mark, size, rev: content_rev ?? old.mark.rev }, blob }]);
+      const rev = content_rev ?? -1;
+      if (old && isCurrent(old.mark, old.content_rev === rev ? old.file : undefined, rev)) return;
+      if (await this.hasRoom(size)) await store.putFiles([{ mark: { key: fileKey(doc, name), doc, name, size, hash: null, rev, time: Date.now() }, blob }]);
+    };
+    // A device without space for it is no problem here.
+    keep().catch(() => {});
   }
 
   // -------------------------------------------------------------- what goes in
@@ -511,9 +562,11 @@ class Copy {
 
   /** Keeps the text of a document that the user opened. */
   private opened(doc: Doc) {
-    if (!this.store || !this.ready || doc.status !== 'ready' || doc.category === 'pdf' || doc.deleted_at || doc.content_html === undefined) return;
+    if (!this.store || !this.ready || doc.deleted_at) return;
+    if (doc.category === 'pdf') return void this.store.markOpened(doc.id).catch(() => {});
+    if (doc.status !== 'ready' || doc.content_html === undefined) return;
     const content: LocalContent = { id: doc.id, content_rev: doc.content_rev, content_html: doc.content_html, images: doc.images ?? [] };
-    this.store.putContent([content], true).catch(() => {});
+    this.store.putContent([{ content }], true).then((files) => files && this.onFilesDue(true), () => {});
   }
 
   /**

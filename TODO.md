@@ -20,7 +20,7 @@ BookOrbit is the model for how the project is packaged and run, as well as for t
 - [ ] **Offline sync.** The server part and reading offline are done (see `docs/DECISIONS.md`). Left:
   - [ ] **Add a link offline.** The entry in the queue is easy (`queue.ts`), and a link is safe to send twice because one address is one document. It needs a row for a document that the server does not know yet: the overlay must make one with status `processing`, and what the user does with it offline (tags, moving) needs its id. So the client must choose the id of the document too, and `POST /api/documents` must say what happens when the address is there already under another id. Views, feeds and uploads need an id from the client as well.
   - [ ] **Keep unsent changes across a new sign-in.** For the owner to decide. When a session ends (after 90 days, or removed on another device), the copy is deleted with all changes that wait, and the sign-in screen says how many of each kind are lost. Margin could keep them for the same user until the next sign-in. The price: what a user wrote stays on a device where nobody is signed in.
-  - [ ] **PDFs and images offline.** The copy has only text. Both need a limit on the space that they take.
+  - [ ] **Upload a PDF offline.** Today it is refused. The file has to wait in the copy, and its space counts before that of other files and must never be freed for them. The upload needs an id of the document from the client, so that the server makes one document when it arrives twice, and a row in the lists before the server knows it (the same as "Add a link offline").
   - [ ] **Full text search offline,** with the results of the server. Today it looks in titles, authors, sites, summaries, notes and tags.
   - [ ] **The Daily Digest offline,** and the filters `import:` and `published:`. A sync does not have the columns `import_id` and `published_time`, nor the digest.
   - [ ] **Every read from the copy,** also online, so that lists and documents show without a wait. Needs the search first.
@@ -109,6 +109,8 @@ No agent can see the app window, so a person must check these.
 - [ ] `Ctrl+F` in the reader in Firefox (`⌘F` on a Mac): the matches are marked in an article and in a PDF, Enter and Escape work, and typing with pauses keeps every letter. Do it once in a Firefox before 140 too, which has no CSS Custom Highlight API and selects the match.
 - [ ] `Shift+T` after a highlight opens its tags, and the arrow keys and Enter take a suggestion.
 
+- [ ] Files offline in the app and in Safari (WebKit): Settings, Offline counts the PDFs and images, and with the server stopped a PDF opens with its highlights and an article shows its images, also after a restart. WebKit has had errors with files in IndexedDB. The files come through the HTTP plugin in the app.
+- [ ] A device that is really full: Margin says so in Settings, and a change made offline still waits and arrives. An agent only simulated the error of the browser.
 - [ ] Offline in the app: with the server stopped, Margin.app starts and shows the library, a kept article opens, "Offline" is in the sidebar, a change waits (move, tag, highlight, note), and all goes back to normal and the changes arrive when the server runs again. The app has no service worker and needs none.
 
 ### To check by hand in Chrome
@@ -156,7 +158,10 @@ The phone layout was only seen in a browser pane of 375 and 320 px that emulates
 - [ ] Images with a `data:` address are removed when a page is saved: the sanitizer does not let them through.
 - [ ] The text of a PDF is extracted once for each document, also when another document has the same file.
 - [ ] A quota per user, if one comes, has to decide how files that users share count. The admin list counts them in full for each user.
-- [ ] A PDF is read into memory as a whole when someone opens it, up to 500 MB. Uploads are not.
+- [ ] A PDF is read into memory as a whole when someone opens it, up to 500 MB, also from the copy on the device. Uploads are not. From the copy, pdf.js could read parts of it (`PDFDataRangeTransport`).
+- [ ] A device fetches its files also on a mobile connection, up to the limit in Settings. Browsers do not say reliably what kind of connection it is.
+- [ ] The files that the server does not have (404) are asked for once more after each start of the app.
+- [ ] When the server sends a whole library again (after a restored backup), the texts of opened documents outside of the lists go, as before, and now their files too.
 - [ ] A backup that runs while the server moves old PDFs to `blobs` (once, after the update) can have a document without its file. Make it after the log says that the move is done.
 - [ ] No memory limit on the PDF extraction child process. Only the time limit applies.
 - [ ] Feed polling and the Subscribe button do not use the job queue.
@@ -212,6 +217,11 @@ The phone layout was only seen in a browser pane of 375 and 320 px that emulates
 - [ ] A highlight that reached the server, whose answer was lost, and that another device then deleted, is made again when the queue is sent.
 - [ ] A note with a conflict waits for the user, but only its own field and the number in Settings, Offline say so. A user who does not open the document again does not see it.
 - [ ] Any open tab can send the queue, also a hidden one. Then the message "3 changes sent" shows in that tab, and the others only update. What could not be saved shows in all tabs.
+- [ ] The first version of the offline copy (commits 6748b86 and d03abb1) deletes the rows of a newer database that it meets, so that the library is gone offline until the next sync. Nothing triggers this now, because the version of the database is still 1. Do not increase `VERSION` in `local.ts` while devices can still have that version in the cache of their service worker. If such a device starts offline after the new page was there, but before its worker was installed, the old page deletes the PDFs and images (not the rows). They come again with the next connection.
+- [ ] The worker finds files of the app that are missing in its cache, but not one whose content is damaged there. A new version brings all of them again.
+- [ ] The limits for a slow device (`getFile` in `files.ts`) were tested with a clock in a test, not on a slow phone with a PDF of 150 MB.
+- [ ] An image on the device whose bytes are wrong, but of the right length, is found only when somebody opens the article online. Offline it shows as missing.
+- [ ] The background download pauses until the browser is idle, or for one second at most. In a window that is open but not painted (behind another one) that is one second for every 20 texts and every 4 small files, so a first download takes minutes.
 - [ ] A plain http address has no service worker, so the web UI cannot start there without a connection. Reading goes on while the page is open.
 - [ ] Texts of opened documents stay on the device without a limit.
 - [ ] A full disk was only simulated in a browser (an aborted transaction with `QuotaExceededError`), never with a disk that is really full.

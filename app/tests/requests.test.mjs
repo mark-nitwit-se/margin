@@ -253,3 +253,117 @@ test('offline, only a change that can wait goes on', async () => {
   s.copy.able = false;
   assert.deepEqual([s.reach.mayChange(true), s.told.refused], [false, 2]);
 });
+
+test('a file in the background', async () => {
+  const pdf = (type = 'application/pdf') => new Response(new Blob(['%PDF 1']), { headers: { 'Content-Type': type } });
+  const get = (s, stop = new AbortController()) => watch(s.requests.blob('/f', 'application/pdf', stop.signal));
+  const s = setUp({ '/f': () => pdf(), '/api/health': health });
+  const file = get(s);
+  await settle();
+  assert.deepEqual([file.value.type, await file.value.text()], ['application/pdf', '%PDF 1']);
+
+  // The login page of a proxy is no file, and an answer of Margin has its status.
+  s.answers['/f'] = () => pdf('text/html');
+  const page = get(s);
+  await settle();
+  assert.deepEqual([page.error.status, isSessionError(page.error)], [0, false]);
+  s.answers['/f'] = () => Response.json({ error: 'not found' }, { status: 404 });
+  const gone = get(s);
+  await settle();
+  assert.equal(gone.error.status, 404);
+
+  // It ends when nobody wants it any more, and when nothing comes for a minute.
+  s.answers['/f'] = hang;
+  const stop = new AbortController();
+  const stopped = get(s, stop);
+  await settle();
+  assert.equal(stopped.done, false);
+  stop.abort();
+  await settle();
+  assert.equal(stopped.error.status, 0);
+  const silent = get(s);
+  await pass(59_000);
+  assert.equal(silent.done, false);
+  await pass(2000);
+  assert.equal(silent.error.status, 0);
+
+  // A slow file that still comes in does not end.
+  s.answers['/f'] = () => {
+    let n = 0;
+    const body = new ReadableStream({ pull: async (to) => (await after(40_000, () => 0), n++ < 3 ? to.enqueue(new Uint8Array([n])) : to.close()) }, { highWaterMark: 0 });
+    return new Response(body, { headers: { 'Content-Type': 'application/pdf' } });
+  };
+  const slow = get(s);
+  await pass(170_000);
+  assert.equal(slow.value?.size, 3);
+
+  // After a sign-out it belongs to nobody.
+  s.answers['/f'] = slowly(1000, pdf);
+  const old = get(s);
+  await settle();
+  s.requests.token = 'b';
+  await pass(1000);
+  assert.ok(isSessionError(old.error));
+  assert.equal(s.reach.offline, false);
+});
+
+test('a file in the background when the connection goes', async () => {
+  const s = setUp({ '/f': hang, '/x': broken, '/api/health': broken });
+  const file = watch(s.requests.blob('/f', 'image/', new AbortController().signal));
+  await settle();
+  await s.requests.read('/x', async () => 'copy');
+  await settle();
+  assert.equal(file.error.status, 0);
+  const { length } = s.log;
+  await assert.rejects(s.requests.blob('/f', 'image/', new AbortController().signal), (e) => e.status === 0);
+  assert.ok(!s.log.slice(length).includes('GET /f'));
+});
+
+test('a client that does not listen to its signal holds up no file', async () => {
+  const never = () => new Promise(() => {});
+  // Once the answer never comes, and once its body does not end.
+  for (const answer of [never, () => new Response(new ReadableStream({ pull: never }), { headers: { 'Content-Type': 'image/png' } })]) {
+    const s = setUp({ '/f': answer, '/api/health': health });
+    const stop = new AbortController();
+    const stopped = watch(s.requests.blob('/f', 'image/', stop.signal));
+    await settle();
+    assert.equal(stopped.done, false);
+    stop.abort();
+    await settle();
+    assert.equal(stopped.error.status, 0);
+    const silent = watch(s.requests.blob('/f', 'image/', new AbortController().signal));
+    await pass(61_000);
+    assert.equal(silent.error.status, 0);
+    assert.equal(s.reach.offline, false);
+  }
+});
+
+test('the background waits for the requests of the user, but not for ever', async () => {
+  const s = setUp({ '/x': slowly(1000, () => Response.json(1)), '/api/sync/content': hang, '/hangs': hang, '/api/health': health });
+  watch(s.requests.plain('POST', '/api/sync/content', {}));
+  const sync = watch(s.requests.whenQuiet());
+  await settle();
+  assert.equal(sync.done, true, 'the sync does not wait for itself');
+  watch(s.requests.plain('GET', '/x'));
+  const quiet = watch(s.requests.whenQuiet());
+  for (let i = 0; i < 9; i++) await pass(100);
+  assert.equal(quiet.done, false);
+  for (let i = 0; i < 3; i++) await pass(100);
+  assert.equal(quiet.done, true);
+  watch(s.requests.plain('GET', '/hangs'));
+  const late = watch(s.requests.whenQuiet());
+  for (let i = 0; i < 49; i++) await pass(100);
+  assert.equal(late.done, false);
+  for (let i = 0; i < 2; i++) await pass(100);
+  assert.equal(late.done, true);
+});
+
+test('a file that nobody needs any more says nothing about the connection', async () => {
+  const s = setUp({ '/f': hang, '/api/health': health });
+  const stop = new AbortController();
+  const file = watch(s.requests.file('/f', 'missing', () => new Error('offline'), stop.signal));
+  await settle();
+  stop.abort();
+  await settle();
+  assert.deepEqual([file.error.status, s.log], [0, ['GET /f']]);
+});

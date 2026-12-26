@@ -273,6 +273,9 @@ struct DocContent {
 struct DocFile {
     /// In bytes, if it is known.
     size: Option<i64>,
+    /// Says if a copy that the client has is still this file: `content_rev` also changes without a new file. Null for an old file
+    /// that is not in the store yet. It opens nothing: a client asks for the file of a document, never for a hash.
+    hash: Option<String>,
 }
 
 /// The content of several documents, for a client that fills its local copy. It does not count as opening them. An id that
@@ -302,16 +305,19 @@ pub async fn content(State(state): State<AppState>, user: User, Json(body): Json
     let rest = ids.split_off(fits);
 
     let mut images: BTreeMap<String, Vec<api::DocImage>> = BTreeMap::new();
-    let rows = sqlx::query("SELECT doc_id, url, hash FROM document_images WHERE doc_id = ANY ($1) AND user_id = $2 ORDER BY doc_id, url")
-        .bind(&ids)
-        .bind(&user.id)
-        .fetch_all(&mut *tx)
-        .await?;
+    let rows = sqlx::query(
+        "SELECT i.doc_id, i.url, i.hash, b.size FROM document_images i JOIN blobs b ON b.hash = i.hash
+         WHERE i.doc_id = ANY ($1) AND i.user_id = $2 ORDER BY i.doc_id, i.url",
+    )
+    .bind(&ids)
+    .bind(&user.id)
+    .fetch_all(&mut *tx)
+    .await?;
     for r in rows {
-        images.entry(r.try_get("doc_id")?).or_default().push(api::DocImage { url: r.try_get("url")?, hash: r.try_get("hash")? });
+        images.entry(r.try_get("doc_id")?).or_default().push(api::DocImage { url: r.try_get("url")?, hash: r.try_get("hash")?, size: r.try_get("size")? });
     }
     let rows = sqlx::query(
-        "SELECT id, content_rev, content_html, full_text, file_size, category = 'pdf' AND (file_hash IS NOT NULL OR file_path IS NOT NULL) AS has_file
+        "SELECT id, content_rev, content_html, full_text, file_size, file_hash, category = 'pdf' AND (file_hash IS NOT NULL OR file_path IS NOT NULL) AS has_file
          FROM documents WHERE id = ANY ($1) AND user_id = $2 ORDER BY array_position($1, id)",
     )
     .bind(&ids)
@@ -327,7 +333,7 @@ pub async fn content(State(state): State<AppState>, user: User, Json(body): Json
             content_rev: r.try_get("content_rev")?,
             content_html: r.try_get("content_html")?,
             full_text: r.try_get("full_text")?,
-            file: if r.try_get("has_file")? { Some(DocFile { size: r.try_get("file_size")? }) } else { None },
+            file: if r.try_get("has_file")? { Some(DocFile { size: r.try_get("file_size")?, hash: r.try_get("file_hash")? }) } else { None },
         });
     }
     Ok(Json(Content { documents, rest }))

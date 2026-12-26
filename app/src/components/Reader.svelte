@@ -36,6 +36,8 @@
   let error = $state.raw<{ title: string; text: string } | null>(null);
   let pdfData = $state.raw<ArrayBuffer | null>(null);
   let pdfView = $state<ReturnType<typeof PdfView>>();
+  /** Increases to start the view of the PDF again. */
+  let pdfTry = $state(0);
   let zoom = $state(1);
   let progress = $state(0);
   type Panel = 'info' | 'notebook' | null;
@@ -81,7 +83,7 @@
   let loadingFull = $state(false);
   let fullTimer: ReturnType<typeof setTimeout>;
   let closed = false;
-  const storedImages = new StoredImages((hash) => api.image(id, hash));
+  const storedImages = new StoredImages((hash, fresh) => api.image(id, hash, fresh));
 
   const s = $derived(app.settings);
   const active = $derived(popover ? highlights.find((h) => h.id === popover!.hid) : undefined);
@@ -107,10 +109,12 @@
       noteSent,
     };
     app.reader = handle;
+    localCopy.reading = id;
     load();
     return () => {
       closed = true;
       if (app.reader === handle) app.reader = null;
+      if (localCopy.reading === id) localCopy.reading = null;
       storedImages.close();
       finder?.free();
       clearTimeout(saveTimer);
@@ -167,7 +171,11 @@
           if (!moved) restorePlace();
         }
       }
-      if (d.category === 'pdf' && !pdfData) pdfData = await api.fileData(id);
+      if (d.category === 'pdf' && !pdfData) {
+        const data = await api.fileData(d);
+        if (closed) return;
+        pdfData = data;
+      }
       const ask = d.full_text === null && !hl.length && /^https?:/i.test(d.url ?? '');
       if (d.category === 'rss' && !d.deleted_at && !loadingFull && !connection.offline && (ask || d.full_text === 'pending')) waitForFullText();
     } catch (e) {
@@ -186,11 +194,14 @@
 
   /** The connection is there again. The server hears that the document is open, and has what was missing. */
   async function back() {
+    if (pdfView?.waitsForViewer()) pdfTry++;
     await load();
     if (!articleEl) return;
     for (const img of articleEl.querySelectorAll<HTMLImageElement>('img.missing')) {
+      // `storedImages` shows the others.
+      if (img.dataset.stored) continue;
       img.classList.remove('missing');
-      if (!img.dataset.stored) img.src = img.src;
+      img.src = img.src;
     }
     storedImages.show(articleEl, scrollEl ?? null);
   }
@@ -668,7 +679,7 @@
 
   /** An image that does not load leaves no gap, only its description. */
   function onImageError(e: Event) {
-    if (e.target instanceof HTMLImageElement) e.target.classList.add('missing');
+    if (e.target instanceof HTMLImageElement && !storedImages.retry(e.target)) e.target.classList.add('missing');
   }
 
   function onArticleClick(e: MouseEvent) {
@@ -1108,21 +1119,23 @@
       <div class="empty"><strong>{error.title}</strong><span>{error.text}</span></div>
     {:else if doc?.category === 'pdf'}
       {#if pdfData}
-        <PdfView
-          bind:this={pdfView}
-          bind:scrollEl
-          data={pdfData}
-          {highlights}
-          {zoom}
-          initialProgress={doc.reading_progress}
-          onprogress={(p) => {
-            // The place on the screen counts from now on, also when the document loads again after a connection problem.
-            moved = true;
-            setProgress(p);
-          }}
-          onmouseup={onMouseUp}
-          overlay={highlightPopover}
-        />
+        {#key pdfTry}
+          <PdfView
+            bind:this={pdfView}
+            bind:scrollEl
+            data={pdfData}
+            {highlights}
+            {zoom}
+            initialProgress={doc.reading_progress}
+            onprogress={(p) => {
+              // The place on the screen counts from now on, also when the document loads again after a connection problem.
+              moved = true;
+              setProgress(p);
+            }}
+            onmouseup={onMouseUp}
+            overlay={highlightPopover}
+          />
+        {/key}
       {/if}
     {:else if doc?.status === 'processing'}
       <div class="empty state" inert={covered}>

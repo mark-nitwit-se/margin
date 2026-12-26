@@ -1,18 +1,20 @@
-import { api, ApiError, isSessionError, whenChanged, whenNeeded } from './api';
+import { api, ApiError, isSessionError, whenChanged, whenNeeded, whenQuiet } from './api';
 import { connection } from './connection.svelte';
 import { copy } from './copy';
 import { isConflict } from './drafts';
-import { isFull, type LocalContent, type LocalStore } from './local';
+import { hasRoom, MAX_FILE, PDF, planFiles, type FilePlan, type Files } from './files';
+import { Filler } from './fill';
+import { isFull, type LocalStore } from './local';
 import type { Flush } from './order';
 import { before, canGo, documentOf, nextSend, sendQueue, stuck, waiting, type Problem, type Queued, type Scope } from './queue';
 import { syncRound } from './round';
-import { isNews, planContent, pull, sendProgress, Superseded, type Changed, type Keep } from './syncrules';
+import { isNews, pull, sendProgress, Superseded, type Changed, type Keep } from './syncrules';
 import type { Highlight, User } from './types';
 
 /**
- * Keeps the local copy current: the rows with `GET /api/sync`, and then the texts that this device keeps for reading
- * offline. The rules are in `syncrules.ts`. What the user changed without a connection goes out in between: a sync, the changes,
- * and a sync that brings what they became. Only one tab does this at a time, and tells the others.
+ * Keeps the local copy current: the rows with `GET /api/sync`, then the texts that this device keeps for reading offline, and
+ * then their files (`fill.ts`). The rules are in `syncrules.ts` and `files.ts`. What the user changed without a connection goes out in
+ * between: a sync, the changes, and a sync that brings what they became. Only one tab does this at a time, and tells the others.
  */
 
 /** The choice of this device, beside its theme. */
@@ -20,31 +22,57 @@ const KEY = 'margin.offline';
 
 export const KEEP: Record<Keep, string> = { lists: 'Inbox, Later and Shortlist', library: 'The whole library', nothing: 'Nothing' };
 
+export const FILES: Record<Files, string> = { all: 'PDFs and images', images: 'Images only', none: 'No files' };
+
+const MB = 1024 ** 2;
+const GB = 1024 * MB;
+/** The choices for the space of the files, in bytes. The first counts until the user chooses. */
+export const LIMITS: [number, string][] = [[250 * MB, '250 MB'], [GB, '1 GB'], [5 * GB, '5 GB'], [0, 'No limit']];
+
 const EVERY = 30_000;
 /** After a change by this client. */
 const SOON = 1000;
 /** After a new change that has to wait, although the last tries failed. */
 const SOON_AGAIN = 3000;
 const LONGEST_WAIT = 300_000;
-/** How many texts come in one answer. */
-const BATCH = 20;
+/** Settings does not wait longer than this for the numbers of the files. */
+const PLAN_WITHIN = 5000;
 
-/** Lets the browser do its own work first. Not every browser can say when it has nothing to do. */
-const pause = () => new Promise<void>((go) => ('requestIdleCallback' in window ? requestIdleCallback(() => go(), { timeout: 1000 }) : setTimeout(go, 50)));
+/** Lets the browser and the requests of the user go first. Not every browser can say when it has nothing to do. */
+const pause = async () => {
+  await new Promise<void>((go) => ('requestIdleCallback' in window ? requestIdleCallback(() => go(), { timeout: 1000 }) : setTimeout(go, 50)));
+  await whenQuiet();
+};
 
 interface Choice {
   keep: Keep;
+  files: Files;
+  /** The space for files in bytes. 0: no limit. */
+  limit: number;
   /** The user removed the copy, so this device does not make one. */
   off: boolean;
 }
 
-function readChoice(): Choice {
+/** The choice as this device has it, which another tab can have changed. Null if there is none, or the browser does not say. */
+function readChoice(): Choice | null {
   try {
-    const { keep, off } = JSON.parse(localStorage.getItem(KEY) ?? '{}');
-    return { keep: Object.hasOwn(KEEP, keep) ? keep : 'lists', off: off === true };
+    const stored = localStorage.getItem(KEY);
+    if (stored === null) return null;
+    const { keep, files, limit, off } = JSON.parse(stored);
+    return { keep: Object.hasOwn(KEEP, keep) ? keep : 'lists', files: Object.hasOwn(FILES, files) ? files : 'all', limit: LIMITS.some(([bytes]) => bytes === limit) ? limit : LIMITS[0][0], off: off === true };
   } catch {
-    return { keep: 'lists', off: false };
+    return null;
   }
+}
+
+/** What Settings shows about the copy. */
+export interface Numbers {
+  texts: number;
+  textBytes: number;
+  files: FilePlan | null;
+  /** What the browser would still give, if it says so. */
+  free: number | null;
+  persisted: boolean | null;
 }
 
 class Sync {
@@ -52,6 +80,12 @@ class Sync {
   at = $state<number | null>(null);
   running = $state(false);
   filling = $state(false);
+  /** Files come to this device just now. */
+  copying = $state(false);
+  /** There is no space for more files. The rows, the texts and the changes that wait still find some. */
+  filesFull = $state(false);
+  /** How many files did not come, and are not tried again before the user asks for a sync. */
+  filesFailed = $state(0);
   /** There is a copy that can answer. */
   ready = $state(false);
   /** Why there is none. */
@@ -68,7 +102,7 @@ class Sync {
   problems = $state.raw<Problem[]>([]);
   /** The changes that do not get through although the server is there. */
   stuck = $state.raw<Queued[]>([]);
-  private choice = $state.raw(readChoice());
+  private choice = $state.raw<Choice>(readChoice() ?? { keep: 'lists', files: 'all', limit: LIMITS[0][0], off: false });
   /** Tells the app what other clients changed. `lists` is false if the app has it already. */
   onChanged: (changed: Changed, lists: boolean) => void = () => {};
   /** All that waited is gone, so the server answers again in place of the copy. `sent` and `refused` are of this tab. */
@@ -88,8 +122,11 @@ class Sync {
   private slept = false;
   /** Increases when the loop stops, so that a request that still hangs changes nothing here when it ends. */
   private turn = 0;
-  /** The documents whose texts the next plan looks at, or all. */
-  private toPlan: Set<string> | 'all' = new Set();
+  /** Brings the texts and the files. */
+  private filler: Filler;
+  private planning: Promise<FilePlan | null> | null = null;
+  /** The browser did not store the last choice, so it counts only here. */
+  private unsaved = false;
   /** The app loads its lists just now, so the next sync has nothing new for them. */
   private listsAreNew = false;
   /** The documents and highlights that this client changed since the last sync, or `true` if it changed more than these. */
@@ -102,6 +139,21 @@ class Sync {
   private rounds = 0;
 
   constructor() {
+    this.filler = new Filler(this, {
+      store: () => (copy.ready ? copy.store : null),
+      choice: () => this.current(),
+      away: () => connection.away,
+      isAway: () => connection.check(),
+      hidden: () => document.hidden,
+      reading: () => copy.reading,
+      content: api.syncContent,
+      file: api.fetchFile,
+      estimate: async () => navigator.storage?.estimate?.().catch(() => null),
+      isFull,
+      stored: () => void (copy.store && this.askToPersist(copy.store)),
+      pause,
+      now: Date.now,
+    });
     whenNeeded((scope, how) => this.flush(scope, how));
     whenChanged((path) => {
       const one = /^\/api\/(?:documents\/(?!bulk|upload)([^/?]+)(?:\/highlights)?|highlights\/([^/?]+))$/.exec(path);
@@ -127,6 +179,20 @@ class Sync {
       else if (this.failures && this.due > Date.now() + SOON_AGAIN) this.schedule(SOON_AGAIN);
     };
     copy.onProblem = () => this.show();
+    copy.onSqueezed = () => (this.filesFull = true);
+    copy.onFilesDue = (soon) => {
+      this.filler.filesDue = true;
+      if (soon) this.filler.run();
+    };
+    copy.wantsPdf = (size) => {
+      const { files, limit } = this.current();
+      return files === 'all' && !this.filesFull && size <= MAX_FILE && (!limit || size <= limit);
+    };
+    copy.hasRoom = async (size) => hasRoom(await navigator.storage?.estimate?.().catch(() => null), size);
+    window.addEventListener('storage', (e) => {
+      // If this tab has a copy is not for the other one to say: that one closes it.
+      if (e.key === KEY) this.choice = { ...this.current(), off: this.choice.off };
+    });
     copy.onLost = () => {
       this.show();
       // After a sign-out in another tab, the answer to this shows the sign-in screen here too.
@@ -142,20 +208,40 @@ class Sync {
     return this.choice.off;
   }
 
-  private choose(choice: Choice) {
-    this.choice = choice;
+  get files(): Files {
+    return this.choice.files;
+  }
+
+  get limit(): number {
+    return this.choice.limit;
+  }
+
+  /** The choice that counts now. Another tab can have made it. */
+  private current(): Choice {
+    return (!this.unsaved && readChoice()) || this.choice;
+  }
+
+  private choose(change: Partial<Choice>) {
+    const choice = (this.choice = { ...this.current(), ...change });
     try {
       localStorage.setItem(KEY, JSON.stringify(choice));
+      this.unsaved = false;
     } catch {
+      this.unsaved = true;
       // Then it counts until the next start.
     }
   }
 
   setKeep(keep: Keep) {
-    this.choose({ ...this.choice, keep });
-    this.full = false;
-    this.toPlan = 'all';
-    this.fill();
+    this.choose({ keep });
+    this.filler.textsChanged();
+  }
+
+  async setFiles(files: Files, limit = this.limit) {
+    this.choose({ files, limit });
+    // Also without a connection.
+    if (files === 'none') await copy.store?.clearFiles().catch(() => {});
+    this.filler.filesChanged();
   }
 
   /** Opens the copy of the user who was here last, while the app asks the server. Gives true if it can answer. Can take for ever. */
@@ -170,7 +256,7 @@ class Sync {
     this.user = user;
     this.server = server;
     this.listsAreNew = true;
-    this.toPlan = 'all';
+    this.filler.start();
     if (this.off) return this.show();
     const { turn } = this;
     await copy.open(server, user.id);
@@ -197,13 +283,13 @@ class Sync {
   stop() {
     clearTimeout(this.timer);
     this.turn++;
-    this.running = this.filling = this.slept = false;
-    this.toPlan = new Set();
+    this.running = this.slept = false;
+    this.filler.stop();
     this.user = null;
     this.channel?.close();
     this.channel = null;
     this.at = null;
-    this.ready = this.full = this.again = false;
+    this.ready = this.again = false;
     this.problem = this.failed = this.trouble = '';
     this.failures = 0;
     this.own.clear();
@@ -252,7 +338,7 @@ class Sync {
 
   /** Deletes the copy, and makes no new one until the user wants it. */
   async remove() {
-    this.choose({ ...this.choice, off: true });
+    this.choose({ off: true });
     const { user, server } = this;
     const drafts = [...copy.drafts];
     this.stop();
@@ -265,7 +351,7 @@ class Sync {
   }
 
   async turnOn() {
-    this.choose({ ...this.choice, off: false });
+    this.choose({ off: false });
     if (this.user) await this.start(this.server, this.user);
   }
 
@@ -281,8 +367,7 @@ class Sync {
   /** The user asks for a sync. */
   async now() {
     this.failures = 0;
-    this.full = false;
-    this.toPlan = 'all';
+    this.filler.ask();
     await copy.tryNow().catch(() => {});
     this.schedule(0);
   }
@@ -365,7 +450,7 @@ class Sync {
         this.again = false;
       }
     }
-    this.fill();
+    this.filler.run();
   }
 
   private async sync(store: LocalStore) {
@@ -428,8 +513,7 @@ class Sync {
     await copy.arrived(store, sent);
     if (turn !== this.turn) return;
     if (news) {
-      if (changed.everything) this.toPlan = 'all';
-      else if (this.toPlan !== 'all') for (const id of changed.documents) this.toPlan.add(id);
+      this.filler.changed(changed.everything ? 'all' : changed.documents, deleted.documents.length > 0);
       this.channel?.postMessage({ at, changed });
       this.tell(changed, own, wasReady && !listsAreNew);
     } else this.channel?.postMessage({ at });
@@ -521,6 +605,7 @@ class Sync {
     const wasReady = copy.ready;
     copy.ready = this.ready = true;
     if (!changed) return;
+    this.filler.changed(changed.everything ? 'all' : changed.documents, changed.deleted.documents.length > 0);
     copy.synced(changed);
     if (!connection.away) this.tell(changed, this.own, wasReady);
   }
@@ -550,43 +635,7 @@ class Sync {
     if (error) throw error;
   }
 
-  // -------------------------------------------------------------- texts for reading offline
-
-  private async fill() {
-    const store = copy.store;
-    if (!store || !copy.ready || !(this.toPlan === 'all' || this.toPlan.size) || this.filling || this.full || connection.away) return;
-    this.filling = true;
-    const { turn } = this;
-    try {
-      // If another tab does it, a later round looks again: that tab can be closed before the end.
-      await store.exclusive('content', async () => {
-        const plan = this.toPlan;
-        this.toPlan = new Set();
-        const { documents, kept } = await store.plan(plan === 'all' ? null : [...plan]);
-        const { fetch, remove } = planContent(documents, kept, readChoice().keep);
-        for (let i = 0; i < remove.length; i += 100) await store.dropContent(remove.slice(i, i + 100));
-        let ids = fetch;
-        const choice = this.choice;
-        // A newer choice starts again with its own plan.
-        while (ids.length && choice === this.choice) {
-          const batch = ids.slice(0, BATCH);
-          const { documents, rest } = await api.syncContent(batch);
-          const contents: LocalContent[] = documents.map((d) => ({ id: d.id, content_rev: d.content_rev, content_html: d.content_html, images: d.images }));
-          await store.putContent(contents, false);
-          this.askToPersist(store);
-          if (rest.length === batch.length) throw new Error('The server sent no text.');
-          ids = [...rest, ...ids.slice(BATCH)];
-          await pause();
-        }
-      });
-    } catch (e) {
-      if (turn !== this.turn) return;
-      this.toPlan = 'all';
-      if (isFull(e)) this.full = true;
-    } finally {
-      if (turn === this.turn) this.filling = false;
-    }
-  }
+  // -------------------------------------------------------------- texts and files for reading offline
 
   /** Asks the browser once not to delete the copy when space gets short. Some browsers decide it by themselves. */
   private async askToPersist(store: LocalStore) {
@@ -599,12 +648,29 @@ class Sync {
     }
   }
 
-  /** What Settings shows about the copy. */
-  async numbers(): Promise<{ kept: number; bytes: number | null; persisted: boolean | null }> {
-    const kept = (await copy.store?.kept()) ?? [];
+  /** The plan of the files. While they come in, the one that is being done, because a plan reads all rows. Never two at once. */
+  private filePlan(store: LocalStore): Promise<FilePlan | null> {
+    if (this.copying && this.filler.plan) return Promise.resolve(this.filler.plan);
+    const plan = async () => {
+      const { rows, marks } = await store.filePlan();
+      return planFiles(rows, marks, this.current(), copy.reading);
+    };
+    // The files can be in a database that does not answer.
+    return (this.planning ??= Promise.race([plan(), new Promise<null>((go) => setTimeout(() => go(null), PLAN_WITHIN))])
+      .catch(() => null)
+      .finally(() => (this.planning = null)));
+  }
+
+  /** `files`: false leaves out what takes long. Then the plan is null. */
+  async numbers(files = true): Promise<Numbers> {
+    const { store } = copy;
+    // A PDF has no text here.
+    const texts = ((await store?.kept()) ?? []).filter((k) => k.content_rev >= 0 && !k.files?.some((f) => f.name === PDF));
+    const plan = store && files ? await this.filePlan(store) : null;
     const estimate = await navigator.storage?.estimate?.().catch(() => null);
     const persisted = (await navigator.storage?.persisted?.().catch(() => null)) ?? null;
-    return { kept: kept.length, bytes: estimate?.usage ?? null, persisted };
+    const free = estimate?.quota === undefined || estimate.usage === undefined ? null : estimate.quota - estimate.usage;
+    return { texts: texts.length, textBytes: texts.reduce((n, k) => n + k.size, 0), files: plan, free, persisted };
   }
 }
 

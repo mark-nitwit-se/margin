@@ -1,3 +1,4 @@
+import type { DocumentFile } from './files';
 import type { Doc, Highlight, Settings, SyncAnswer, SyncPage } from './types';
 
 /**
@@ -8,7 +9,8 @@ import type { Doc, Highlight, Settings, SyncAnswer, SyncPage } from './types';
 
 /** Changes of the copy. All calls of one `write` count together or not at all. */
 export interface Tables {
-  /** Removes the documents, highlights, feeds and views. With `all`, also the content and the cursor. */
+  /** Removes the documents, highlights, feeds and views. With `all`, also the content and the cursor. The files have
+   * a database of their own: the plan after the sync deletes those that do not belong to a document any more. */
   clear(all: boolean): void;
   /** Removes a document with its content and every highlight of it, also when the document is not there. */
   deleteDocument(id: string): void;
@@ -145,23 +147,29 @@ export interface Kept {
   opened: boolean;
   /** The length of the text. */
   size: number;
+  /**
+   * What the document has on the server. `files.ts` says which of them are here. Missing if an app from before there were files
+   * stored the text: then it comes again.
+   */
+  files?: DocumentFile[];
 }
 
 /** What the plan needs of a document. */
 export type PlanRow = Pick<Doc, 'id' | 'deleted_at' | 'category' | 'location' | 'status' | 'content_rev' | 'saved_at'>;
 
-/** Which content is missing or old, the newest documents first, and which has to go. PDFs are not kept. */
+/** Which content is missing or old, the newest documents first, and which has to go. The content of a PDF has no
+ * text, but it says what file there is. That can be open before or without its text being read. */
 export function planContent(documents: PlanRow[], kept: Kept[], keep: Keep): { fetch: string[]; remove: string[] } {
   const have = new Map(kept.map((k) => [k.id, k]));
   const wanted = documents.filter((d) => {
-    if (d.deleted_at !== null || d.category === 'pdf') return false;
+    if (d.deleted_at !== null) return false;
     if (have.get(d.id)?.opened) return true;
     return d.location !== 'feed' && (keep === 'library' || (keep === 'lists' && d.location !== 'archive'));
   });
   const ids = new Set(wanted.map((d) => d.id));
   return {
     fetch: wanted
-      .filter((d) => d.status === 'ready' && (have.get(d.id)?.content_rev ?? -1) < d.content_rev)
+      .filter((d) => (d.status === 'ready' || (d.category === 'pdf' && d.status === 'failed')) && (!have.get(d.id)?.files || have.get(d.id)!.content_rev < d.content_rev))
       .sort((a, b) => Date.parse(b.saved_at) - Date.parse(a.saved_at))
       .map((d) => d.id),
     remove: kept.filter((k) => !ids.has(k.id)).map((k) => k.id),

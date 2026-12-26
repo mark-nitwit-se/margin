@@ -238,6 +238,8 @@ pub struct Doc {
 pub struct DocImage {
     pub url: String,
     pub hash: String,
+    /// In bytes. A client that keeps copies plans its space with it.
+    pub size: i64,
 }
 
 pub const SELECT_DOC: &str = "SELECT d.id, d.url, d.title, d.author, d.site_name, d.excerpt, d.image_url, d.word_count,
@@ -297,7 +299,9 @@ async fn load_doc(conn: &mut PgConnection, user: &UserId, id: &str, with_content
     if with_content {
         let content = sqlx::query_scalar("SELECT content_html FROM documents WHERE id = $1 AND user_id = $2").bind(id).bind(user);
         doc.content_html = Some(content.fetch_one(&mut *conn).await?);
-        let images = sqlx::query_as("SELECT url, hash FROM document_images WHERE doc_id = $1 AND user_id = $2 ORDER BY url").bind(id).bind(user);
+        let images = sqlx::query_as("SELECT i.url, i.hash, b.size FROM document_images i JOIN blobs b ON b.hash = i.hash WHERE i.doc_id = $1 AND i.user_id = $2 ORDER BY i.url")
+            .bind(id)
+            .bind(user);
         doc.images = Some(images.fetch_all(conn).await?);
     }
     Ok(doc)

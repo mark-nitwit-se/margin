@@ -33,8 +33,9 @@ function pdfjsAssets(): Plugin {
 }
 
 /**
- * Writes the service worker, `src/sw.js`, with the list of the files of the app and a version, which is the hash of these
- * files. The page gets the same version. pdf.js (1.7 MB) is not in the list: PDFs do not open offline.
+ * Writes the service worker, `src/sw.js` with `src/swparts.js` in it, with the list of the files of the app and a version, which is the hash of these
+ * files. The page gets the same version. Each file has its hash. pdf.js has a list of its own, and the names of its data
+ * do not change with their content. It is more than 200 files and 5 MB, so the worker fetches it later and piece by piece.
  */
 function serviceWorker(): Plugin {
   let root = '';
@@ -46,20 +47,25 @@ function serviceWorker(): Plugin {
       root = config.root;
       outDir = resolve(config.root, config.build.outDir);
     },
-    writeBundle() {
-      const worker = readFileSync(join(root, 'src/sw.js'), 'utf8');
+    writeBundle(_, bundle) {
+      const source = (name: string) => readFileSync(join(root, 'src', name), 'utf8');
+      const inWorker = source('swparts.js').replace('export function appWorker', 'function appWorker');
+      const worker = source('sw.js').replace('/* __PARTS__ */', () => inWorker);
       const files = readdirSync(outDir, { recursive: true, withFileTypes: true })
         .filter((f) => f.isFile())
         .map((f) => relative(outDir, join(f.parentPath, f.name)).replaceAll('\\', '/'))
-        .filter((f) => !f.startsWith('pdfjs/') && !f.startsWith('assets/pdf') && !f.startsWith('.') && !f.endsWith('.map') && f !== 'sw.js')
+        .filter((f) => !f.split('/').pop()!.startsWith('.') && !f.endsWith('.map') && f !== 'sw.js')
         .sort();
+      const parts = Object.values(bundle).filter((f) => (f.type === 'chunk' ? f.moduleIds.length && f.moduleIds.every((id) => id.includes('/pdfjs-dist/')) : f.fileName.includes('pdf.worker')));
+      if (parts.length !== 2) throw new Error('The two files of pdf.js are not where the service worker expects them.');
+      const isViewer = (f: string) => f.startsWith('pdfjs/') || parts.some((p) => p.fileName === f);
       const hash = createHash('sha256').update(worker);
       for (const f of files) hash.update(f).update(readFileSync(join(outDir, f)));
       const version = hash.digest('hex').slice(0, 16);
       const page = join(outDir, 'index.html');
       writeFileSync(page, readFileSync(page, 'utf8').replace('__BUILD__', version));
-      const paths = files.map((f) => (f === 'index.html' ? '/' : `/${f}`));
-      writeFileSync(join(outDir, 'sw.js'), worker.replace('__BUILD__', version).replace('__FILES__', JSON.stringify(paths)));
+      const list = (some: string[]) => JSON.stringify(some.map((f) => [f === 'index.html' ? '/' : `/${f}`, createHash('sha256').update(readFileSync(join(outDir, f))).digest('hex')]));
+      writeFileSync(join(outDir, 'sw.js'), worker.replace('__BUILD__', version).replace('__FILES__', list(files.filter((f) => !isViewer(f)))).replace('__VIEWER__', list(files.filter(isViewer))));
     },
   };
 }

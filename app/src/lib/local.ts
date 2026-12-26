@@ -1,4 +1,5 @@
 import type { Draft } from './drafts';
+import { fileKey, filesOf, toFree, withRoom, type DocumentFile, type FileMark, type FileRow } from './files';
 import type { Library } from './lists';
 import type { Problem, Queued } from './queue';
 import { extendLease, mayWrite, Superseded, takeLease, type Kept, type Lease, type OfflineProgress, type PlanRow, type Store, type Tables } from './syncrules';
@@ -16,9 +17,15 @@ import type { Doc, Highlight, Settings, StoredImage, User } from './types';
  * Increase this with a change of the stores, and say in `upgrade` how to get there. Without that, the copy starts again. What only
  * this device has stays in any case: see `OWN`.
  *
- * Tried in Chromium on 2026-12-26, with changes, the draft of a note, a problem and reading progress that waited: a build with
- * version 2 opened a database of version 1, and this build then opened the one of version 2. All four were there both times, the
- * rows were gone, and online each change arrived once. In between, the app cannot start without a connection.
+ * Better: do not increase it. The page comes from the server first, but offline it can be the one before, from the cache of the
+ * service worker. The first version of this file deletes the rows of a newer database that it meets. This one opens it as it is,
+ * so a newer version has to leave these stores in a form that this one can read, or give what it changes a new name. The files
+ * are in a database of their own (`FileStore`) for that reason too.
+ *
+ * Tried in Chromium on 2026-12-26. The upgrade, with changes, the draft of a note, a problem and reading progress that waited: a
+ * build with version 2 opened a database of version 1. All four were there, the rows were gone, and online each change arrived
+ * once. In between, the app cannot start without a connection. The way back: this file opened a database of version 2 that has
+ * one store more, all rows were there, and the sync went on.
  */
 const VERSION = 1;
 const PREFIX = 'margin:';
@@ -107,8 +114,15 @@ const finished = (tx: IDBTransaction) =>
     tx.onabort = () => reject(tx.error ?? new Error('The browser did not store the copy.'));
   });
 
+/** So long a browser may take to give back the space of a file. */
+const FREED = 300;
+/** The files can be in a database that does not answer. What counts more waits this long for them to go. */
+const FREE_WITHIN = 3000;
+
 /** The browser has no more space for the copy. */
 export const isFull = (e: unknown) => (e as { name?: string } | null)?.name === 'QuotaExceededError';
+
+const STORES = ['documents', 'feeds', 'views', 'content', 'kept', 'highlights', 'meta'];
 
 function upgrade(db: IDBDatabase, tx: IDBTransaction, from: number) {
   // The rows of an older version go, and the next sync brings them again. In `meta`, what only this device has stays.
@@ -127,6 +141,7 @@ async function rescue(name: string): Promise<Partial<Meta> | null> {
     const db = await new Promise<IDBDatabase>((resolve, reject) => {
       // Without a version, it opens as it is.
       const opening = indexedDB.open(name);
+      opening.onupgradeneeded = () => opening.transaction!.abort();
       opening.onerror = () => reject(opening.error);
       opening.onsuccess = () => resolve(opening.result);
     });
@@ -142,8 +157,38 @@ async function rescue(name: string): Promise<Partial<Meta> | null> {
   }
 }
 
+/** Opens the database of a newer version of the app as it is, if it has what this one needs. Nothing in it is deleted or changed for that. */
+function openNewer(name: string): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    // Without a version, it opens as it is.
+    const opening = indexedDB.open(name);
+    let gone = false;
+    opening.onupgradeneeded = () => {
+      // Another tab has deleted it by now. This must not leave an empty one.
+      gone = true;
+      opening.transaction!.abort();
+    };
+    opening.onerror = () => (gone ? resolve(openVersion(name)) : reject(opening.error));
+    opening.onsuccess = () => {
+      const db = opening.result;
+      if (STORES.every((store) => db.objectStoreNames.contains(store))) return resolve(db);
+      db.close();
+      reject(new NoStorage('A newer version of Margin made the copy on this device. Reload this page when you are online, to get that version.'));
+    };
+  });
+}
+
 /** Can take for ever: another tab with an older version can hold the database, or the browser says nothing. */
-function openDatabase(name: string): Promise<IDBDatabase> {
+async function openDatabase(name: string): Promise<IDBDatabase> {
+  try {
+    return await openVersion(name);
+  } catch (e) {
+    if ((e as Error).name !== 'VersionError') throw e;
+    return openNewer(name);
+  }
+}
+
+function openVersion(name: string): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     // In some private windows there is no `indexedDB`, and in others the call fails.
     const opening = indexedDB.open(name, VERSION);
@@ -153,13 +198,8 @@ function openDatabase(name: string): Promise<IDBDatabase> {
   });
 }
 
-export function deleteLocal(name: string): Promise<void> {
+function deleteDatabase(name: string): Promise<void> {
   return new Promise((resolve) => {
-    try {
-      localStorage.removeItem(waitsKey(name));
-    } catch {
-      // There is none.
-    }
     try {
       const deleting = indexedDB.deleteDatabase(name);
       // `blocked` only means that it waits for another tab to close it.
@@ -170,16 +210,125 @@ export function deleteLocal(name: string): Promise<void> {
   });
 }
 
+/** Deletes a copy, with its files. It waits only for the copy itself if `files` is false. */
+export async function deleteLocal(name: string, files = true): Promise<void> {
+  try {
+    localStorage.removeItem(waitsKey(name));
+  } catch {
+    // There is none.
+  }
+  const gone = [deleteDatabase(name), deleteDatabase(filesName(name))];
+  await (files ? Promise.all(gone) : gone[0]);
+}
+
 /**
  * Deletes the copies of other users and servers. One can be left if the browser was closed during a sign-out. `keep` is asked
  * after the list of the browser came: somebody can have signed in by then, also in another tab.
  */
 export async function deleteOthers(keep: (name: string) => boolean) {
   try {
-    for (const { name } of await indexedDB.databases()) if (name?.startsWith(PREFIX) && !keep(name)) deleteLocal(name);
+    const names = (await indexedDB.databases()).flatMap(({ name }) => (name?.startsWith(PREFIX) ? [name.endsWith(FILES) ? name.slice(0, -FILES.length) : name] : []));
+    for (const name of new Set(names)) if (!keep(name)) deleteLocal(name);
   } catch {
     // Not every browser has the list.
   }
+}
+
+/** The database of the files of a copy. An older version of the app deletes it at its start, because it does not know the name. */
+const filesName = (name: string) => `${name}${FILES}`;
+const FILES = ':files';
+
+/**
+ * The PDFs and images: `files` has their content, and `marks` what is known of them. They have a database of their own, so that
+ * a large one that is being written does not hold up a change of the user or a sync. The price: nothing deletes a file together
+ * with its document. A file without a document is one that the next plan deletes (`planFiles`), and a plan comes after each
+ * deletion and at each start.
+ *
+ * All of it can come again from the server, so a problem here is never one of the copy.
+ */
+class FileStore {
+  private name: string;
+  private opening: Promise<IDBDatabase> | null = null;
+  private closed = false;
+
+  constructor(name: string) {
+    this.name = name;
+  }
+
+  private open(): Promise<IDBDatabase> {
+    if (this.closed) return Promise.reject(new Error('The copy is closed.'));
+    if (this.opening) return this.opening;
+    const open = () =>
+      new Promise<IDBDatabase>((resolve, reject) => {
+        const opening = indexedDB.open(this.name, 1);
+        opening.onupgradeneeded = () => {
+          opening.result.createObjectStore('files');
+          opening.result.createObjectStore('marks', { keyPath: 'key' });
+        };
+        opening.onerror = () => reject(opening.error);
+        opening.onsuccess = () => resolve(opening.result);
+      });
+    const mine = open()
+      .catch(async (e) => {
+        // The browser says that it does not work also of a disk that is busy for a moment.
+        await new Promise((go) => setTimeout(go, 500));
+        if (this.closed || isFull(e)) throw e;
+        return open().catch(async (e) => {
+          if (this.closed) throw e;
+          // Damaged, or of a version that nobody knows.
+          await deleteDatabase(this.name);
+          if (this.closed) throw e;
+          return open();
+        });
+      })
+      .then((db) => {
+        // Another tab deletes it. The next call makes a new one.
+        const gone = () => {
+          db.close();
+          if (this.opening === mine) this.opening = null;
+        };
+        db.onversionchange = db.onclose = gone;
+        if (this.closed) gone();
+        return db;
+      });
+    this.opening = mine;
+    mine.catch(() => this.opening === mine && (this.opening = null));
+    return mine;
+  }
+
+  close() {
+    this.closed = true;
+    this.opening?.then((db) => db.close(), () => {});
+    this.opening = null;
+  }
+
+  async marks(): Promise<FileMark[]> {
+    return request((await this.open()).transaction('marks').objectStore('marks').getAll());
+  }
+
+  async get(key: string): Promise<{ blob: Blob; mark: FileMark } | null> {
+    const tx = (await this.open()).transaction(['files', 'marks']);
+    const [blob, mark] = await Promise.all([request(tx.objectStore('files').get(key)), request(tx.objectStore('marks').get(key))]);
+    return blob && mark ? { blob, mark } : null;
+  }
+
+  private async change(run: (files: IDBObjectStore, marks: IDBObjectStore) => void) {
+    const tx = (await this.open()).transaction(['files', 'marks'], 'readwrite');
+    run(tx.objectStore('files'), tx.objectStore('marks'));
+    await finished(tx);
+  }
+
+  put = (files: { mark: FileMark; blob: Blob }[]) =>
+    this.change((content, marks) =>
+      files.forEach(({ mark, blob }) => {
+        content.put(blob, mark.key);
+        marks.put(mark);
+      }),
+    );
+
+  drop = (keys: string[]) => this.change((...stores) => stores.forEach((store) => keys.forEach((key) => store.delete(key))));
+
+  clear = () => this.change((...stores) => stores.forEach((store) => store.clear()));
 }
 
 /** How many rows the plan reads at a time. */
@@ -188,9 +337,14 @@ const PLAN_PART = 1000;
 export class LocalStore implements Store {
   readonly name: string;
   private db: IDBDatabase;
+  private files: FileStore;
   /** Set when the database is gone: this tab closed it, or another one deletes it. */
   closed = false;
   onclosed = () => {};
+  /** Files went, because there was no space for something that counts more. */
+  onsqueezed = () => {};
+  /** The document on the screen. Its files are not the ones that go. */
+  reading: () => string | null = () => null;
   /** Ends what runs in `exclusive` when the store closes, so that a request that hangs does not keep the turn. */
   private end = () => {};
   private ended = new Promise<never>((_, reject) => (this.end = () => reject(new Error('The copy is closed.'))));
@@ -203,6 +357,7 @@ export class LocalStore implements Store {
   private constructor(name: string, db: IDBDatabase) {
     this.name = name;
     this.db = db;
+    this.files = new FileStore(filesName(name));
     this.ended.catch(() => {});
     const gone = () => {
       if (this.closed) return;
@@ -228,11 +383,11 @@ export class LocalStore implements Store {
           return openDatabase(name);
         });
       } catch (e) {
-        // A newer version of the app was here, or it is damaged.
-        if (!(e instanceof DOMException) || !['VersionError', 'AbortError', 'UnknownError'].includes(e.name)) throw e;
+        if (!(e instanceof DOMException) || !['AbortError', 'UnknownError'].includes(e.name)) throw e;
+        // It is damaged.
         own = await rescue(name);
         waited = waitingIn(name).length > 0;
-        await deleteLocal(name);
+        await deleteLocal(name, false);
         db = await openDatabase(name);
       }
       const store = new LocalStore(name, db);
@@ -241,6 +396,7 @@ export class LocalStore implements Store {
       for (const key of OWN) noteWaiting(name, key, !isEmpty(await store.get(key)));
       return { store, lost: !own && waited, inMemory };
     } catch (e) {
+      if (e instanceof NoStorage) throw e;
       throw new NoStorage('This browser does not let Margin store data. That is so in some private windows.');
     }
   }
@@ -264,6 +420,7 @@ export class LocalStore implements Store {
   close() {
     this.closed = true;
     this.db.close();
+    this.files.close();
     this.end();
   }
 
@@ -276,23 +433,47 @@ export class LocalStore implements Store {
     return (await request(this.db.transaction('meta').objectStore('meta').get(key))) ?? null;
   }
 
+  /** For everything but files, which make room for it. */
+  private withRoom<T>(write: () => Promise<T>): Promise<T> {
+    const drop = async () => {
+      const keys = toFree(await this.files.marks(), this.reading());
+      if (keys.length) await this.dropFiles(keys);
+      return keys.length > 0;
+    };
+    const free = async () => {
+      const late = new Promise<boolean>((go) => setTimeout(() => go(false), FREE_WITHIN));
+      const freed = await Promise.race([drop(), late]).catch(() => false);
+      if (freed) this.onsqueezed();
+      return freed;
+    };
+    return withRoom(write, isFull, free, () => new Promise((go) => setTimeout(go, FREED)));
+  }
+
   async set<K extends keyof Meta>(key: K, value: Meta[K]) {
-    const tx = this.db.transaction('meta', 'readwrite');
-    tx.objectStore('meta').put(value, key);
-    await finished(tx);
+    await this.withRoom(async () => {
+      const tx = this.db.transaction('meta', 'readwrite');
+      tx.objectStore('meta').put(value, key);
+      await finished(tx);
+    });
     noteWaiting(this.name, key, !isEmpty(value));
   }
 
   /** Changes a value in one step, so that two tabs do not overwrite each other. Gives the new value. */
   async change<K extends keyof Meta>(key: K, change: (value: Meta[K] | null) => Meta[K]): Promise<Meta[K]> {
-    const tx = this.db.transaction('meta', 'readwrite');
-    const meta = tx.objectStore('meta');
-    const reading = meta.get(key);
+    let stored: Meta[K] | null = null;
     let next: Meta[K];
-    const old = () => (key in this.memory ? (this.memory[key as Own] as Meta[K]) : (reading.result ?? null));
-    reading.onsuccess = () => meta.put((next = change(old())), key);
+    const old = () => (key in this.memory ? (this.memory[key as Own] as Meta[K]) : stored);
     try {
-      await finished(tx);
+      await this.withRoom(async () => {
+        const tx = this.db.transaction('meta', 'readwrite');
+        const meta = tx.objectStore('meta');
+        const reading = meta.get(key);
+        reading.onsuccess = () => {
+          stored = reading.result ?? null;
+          meta.put((next = change(old())), key);
+        };
+        await finished(tx);
+      });
       delete this.memory[key as Own];
     } catch (e) {
       // The memory has the only one, so it has to have the change too.
@@ -303,7 +484,11 @@ export class LocalStore implements Store {
     return next!;
   }
 
-  async write(change: (tables: Tables) => void, since: number | null) {
+  write(change: (tables: Tables) => void, since: number | null): Promise<void> {
+    return this.withRoom(() => this.writeOnce(change, since));
+  }
+
+  private async writeOnce(change: (tables: Tables) => void, since: number | null) {
     const tx = this.db.transaction(['documents', 'highlights', 'feeds', 'views', 'content', 'kept', 'meta'], 'readwrite');
     const done = finished(tx);
     const store = (name: string) => tx.objectStore(name);
@@ -417,21 +602,32 @@ export class LocalStore implements Store {
     return request(this.db.transaction('kept').objectStore('kept').getAll());
   }
 
-  /** Stores texts. A text that the user opened before stays one that is always kept. */
-  async putContent(contents: LocalContent[], opened: boolean) {
+  /**
+   * Stores texts, and which files their documents have. A text that the user opened before stays one that is always kept. Gives
+   * true if a document has other files than before, so that they need a new plan.
+   */
+  putContent(contents: { content: LocalContent; file?: { size: number | null; hash: string | null } | null }[], opened: boolean): Promise<boolean> {
+    return this.withRoom(() => this.putContentOnce(contents.map(({ content, file }) => ({ content, files: filesOf(content.images, file) })), opened));
+  }
+
+  private async putContentOnce(contents: { content: LocalContent; files: DocumentFile[] }[], opened: boolean) {
     const tx = this.db.transaction(['content', 'kept'], 'readwrite');
     const kept = tx.objectStore('kept');
-    for (const c of contents) {
+    let changed = false;
+    for (const { content: c, files } of contents) {
       const reading = kept.get(c.id);
       reading.onsuccess = () => {
         const old: Kept | undefined = reading.result;
         // An answer that was slow can be older than what is here.
         if (!old || old.content_rev <= c.content_rev) tx.objectStore('content').put(c);
-        const { content_rev, size } = old && old.content_rev > c.content_rev ? old : { content_rev: c.content_rev, size: c.content_html.length };
-        kept.put({ id: c.id, content_rev, size, opened: opened || !!old?.opened } satisfies Kept);
+        const now = old && old.content_rev > c.content_rev ? old : { content_rev: c.content_rev, size: c.content_html.length, files };
+        const names = (of?: DocumentFile[]) => of?.map((f) => `${f.name} ${f.hash}`).join();
+        changed ||= names(now.files) !== names(old?.files ?? []);
+        kept.put({ id: c.id, content_rev: now.content_rev, size: now.size, files: now.files, opened: opened || !!old?.opened } satisfies Kept);
       };
     }
     await finished(tx);
+    return changed;
   }
 
   async dropContent(ids: string[]) {
@@ -439,6 +635,54 @@ export class LocalStore implements Store {
     for (const id of ids) for (const name of ['content', 'kept']) tx.objectStore(name).delete(id);
     await finished(tx);
   }
+
+  /** The user opened a document without a text of its own, a PDF. The next plan finds out what file it has. */
+  async markOpened(id: string) {
+    const tx = this.db.transaction('kept', 'readwrite');
+    const kept = tx.objectStore('kept');
+    const reading: IDBRequest<Kept | undefined> = kept.get(id);
+    reading.onsuccess = () => reading.result?.opened || kept.put({ ...(reading.result ?? { id, content_rev: -1, size: 0, files: [] }), opened: true } satisfies Kept);
+    await finished(tx);
+  }
+
+  // -------------------------------------------------------------- files
+
+  /** What the plan of the files needs, of all documents that are kept. In parts, like `plan`. */
+  async filePlan(): Promise<{ rows: FileRow[]; marks: FileMark[] }> {
+    const [kept, marks] = await Promise.all([this.kept(), this.files.marks()]);
+    // One whose content was not looked at yet has files that nobody knows of.
+    const some = kept.filter((k) => !k.files || k.files.length || k.content_rev < 0);
+    const rows: FileRow[] = [];
+    for (let i = 0; i < some.length; i += PLAN_PART) {
+      const store = this.db.transaction('documents').objectStore('documents');
+      const part = some.slice(i, i + PLAN_PART);
+      const documents: (Doc | undefined)[] = await Promise.all(part.map((k) => request(store.get(k.id))));
+      part.forEach(({ id, content_rev, files = [] }, n) => {
+        const d = documents[n];
+        // A row is missing only while the rows come again.
+        const time = d && part[n].files && content_rev >= 0 ? Math.max(Date.parse(d.saved_at) || 0, Date.parse(d.last_opened_at ?? '') || 0) : null;
+        rows.push({ id, content_rev, files, time });
+      });
+      await new Promise((go) => setTimeout(go));
+    }
+    return { rows, marks };
+  }
+
+  /** A file with what is known of it, and what its document has on the server. */
+  async file(doc: string, name: string) {
+    const [found, kept] = await Promise.all([this.files.get(fileKey(doc, name)), request<Kept | undefined>(this.db.transaction('kept').objectStore('kept').get(doc))]);
+    return found && { ...found, file: kept?.files?.find((f) => f.name === name), content_rev: kept?.content_rev ?? null };
+  }
+
+  /** Stores files. One whose document is not kept any more is left out: that can change while the file is on its way. */
+  async putFiles(files: { mark: FileMark; blob: Blob }[]) {
+    const kept = this.db.transaction('kept').objectStore('kept');
+    const there = await Promise.all(files.map((f) => request(kept.getKey(f.mark.doc))));
+    await this.files.put(files.filter((_, i) => there[i] !== undefined));
+  }
+
+  dropFiles = (keys: string[]) => this.files.drop(keys);
+  clearFiles = () => this.files.clear();
 
   // -------------------------------------------------------------- one tab at a time
 

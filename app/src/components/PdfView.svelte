@@ -5,6 +5,8 @@
   import { PdfFinder, type Finder, type FindState } from '../lib/find';
   import { cleanText, pageModel, paintLayer, rangeAnchors, type PageAnchor } from '../lib/pdftext';
   import type { Highlight } from '../lib/types';
+  import { connection } from '../lib/connection.svelte';
+  import { worker } from '../lib/worker.svelte';
 
   let {
     data,
@@ -47,6 +49,7 @@
 
   /** The files of an older version of the app are gone after an update of the server. */
   const OLD_PAGE = 'A part of the app did not load. Reload the page to get the new version.';
+  const NO_VIEWER = 'The PDF viewer is not on this device yet. It needs a connection once.';
   const PAD = 18;
   const GAP = 14;
   /** Upper limit of canvas pixels, so zoomed pages stay below the WebKit canvas limit. */
@@ -54,6 +57,9 @@
 
   let pagesEl = $state<HTMLDivElement>();
   let error = $state('');
+
+  /** It could not start without a connection. The data is still whole, so a new view can show it. */
+  export const waitsForViewer = () => error === NO_VIEWER;
   let loading = $state(true);
   let pageNum = $state(1);
   let pageCount = $state(0);
@@ -85,8 +91,9 @@
 
     (async () => {
       try {
-        pdfjs = await import('pdfjs-dist').catch((): never => {
-          throw new Error(OLD_PAGE);
+        if (!(await worker.hasViewer())) throw new Error(NO_VIEWER);
+        pdfjs = await import('pdfjs-dist').catch(async (): Promise<never> => {
+          throw new Error((await connection.check()) ? NO_VIEWER : OLD_PAGE);
         });
         pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
         if (destroyed) return;
@@ -153,7 +160,7 @@
       } catch (e) {
         const message = (e as Error).message || 'The PDF did not open.';
         // Its worker is a file of its own.
-        if (!destroyed) error = /worker/i.test(message) ? OLD_PAGE : message;
+        if (!destroyed) error = message !== NO_VIEWER && /worker/i.test(message) ? OLD_PAGE : message;
         loading = false;
         setOpened(0);
       }
@@ -431,6 +438,7 @@
   .empty {
     position: absolute;
     inset: 0;
+    align-content: center;
   }
   .pageno {
     position: absolute;

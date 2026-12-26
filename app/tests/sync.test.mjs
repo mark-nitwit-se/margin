@@ -205,14 +205,17 @@ test('which texts a device keeps', () => {
   const d = (id, location, more) => ({ id, location, category: 'article', status: 'ready', deleted_at: null, content_rev: 3, saved_at: '2026-01-01T00:00:00Z', ...more });
   const documents = [
     d('old', 'inbox'), d('new', 'later', { saved_at: '2026-02-01T00:00:00+00:00' }), d('short', 'shortlist', { saved_at: '2025-01-01T00:00:00Z' }), d('archive', 'archive'), d('feed', 'feed'),
-    d('opened', 'feed'), d('pdf', 'inbox', { category: 'pdf' }), d('trash', 'inbox', { deleted_at: 'x' }), d('waits', 'inbox', { status: 'processing' }), d('stale', 'inbox', { saved_at: '2024-01-01T00:00:00Z' }),
+    d('opened', 'feed'), d('pdf', 'inbox', { category: 'pdf', saved_at: '2026-01-15T00:00:00Z' }), d('image', 'later', { category: 'pdf', status: 'failed', saved_at: '2026-01-14T00:00:00Z' }),
+    d('upload', 'inbox', { category: 'pdf', status: 'processing' }), d('failed', 'inbox', { status: 'failed' }), d('trash', 'inbox', { deleted_at: 'x' }), d('waits', 'inbox', { status: 'processing' }), d('stale', 'inbox', { saved_at: '2024-01-01T00:00:00Z' }),
   ];
   const kept = [
-    { id: 'opened', content_rev: 3, opened: true }, { id: 'trash', content_rev: 3, opened: true }, { id: 'stale', content_rev: 2, opened: false }, { id: 'gone', content_rev: 1, opened: true },
+    { id: 'opened', content_rev: 3, opened: true, files: [] }, { id: 'trash', content_rev: 3, opened: true }, { id: 'stale', content_rev: 2, opened: false }, { id: 'gone', content_rev: 1, opened: true },
     { id: 'archive', content_rev: 3, opened: false },
   ];
-  assert.deepEqual(planContent(documents, kept, 'lists'), { fetch: ['new', 'old', 'short', 'stale'], remove: ['trash', 'gone', 'archive'] });
-  assert.deepEqual(planContent(documents, [], 'library').fetch, ['new', 'old', 'archive', 'short', 'stale']);
+  assert.deepEqual(planContent(documents, kept, 'lists'), { fetch: ['new', 'pdf', 'image', 'old', 'short', 'stale'], remove: ['trash', 'gone', 'archive'] });
+  // An older version of the app stored the text, and nobody knows its files.
+  assert.deepEqual(planContent([d('old', 'inbox')], [{ id: 'old', content_rev: 3, opened: false }], 'lists'), { fetch: ['old'], remove: [] });
+  assert.deepEqual(planContent(documents, [], 'library').fetch, ['new', 'pdf', 'image', 'old', 'archive', 'short', 'stale']);
   assert.deepEqual(planContent(documents, kept, 'nothing'), { fetch: [], remove: ['trash', 'stale', 'gone', 'archive'] });
 });
 

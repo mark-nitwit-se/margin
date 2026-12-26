@@ -1135,7 +1135,8 @@ async fn upkeep_of_the_server_wakes_nobody() {
     t.s.db.run("UPDATE documents SET title = title, note = note, content_html = content_html, status = status").await;
     assert_eq!(t.upto().await, after_insert);
     let answer = t.call("POST", "/api/sync/content", json!({ "ids": ["pdf"] })).await;
-    assert_eq!(answer["documents"][0]["file"], json!({ "size": 8 }));
+    let hash: String = sqlx::query_scalar("SELECT file_hash FROM documents WHERE id = 'pdf'").fetch_one(&t.s.db.pool).await.unwrap();
+    assert_eq!(answer["documents"][0]["file"], json!({ "size": 8, "hash": hash }));
     // A full article that was lost with its job is a change, because the reader shows that it waits.
     t.s.db.run("UPDATE documents SET full_text = 'pending' WHERE id = 'd1'").await;
     let before = t.upto().await;
@@ -1408,6 +1409,43 @@ async fn the_content_of_many_documents() {
 
     let many: Vec<String> = (0..101).map(|i| i.to_string()).collect();
     assert_eq!(t.s.json(Some(&t.token), "POST", "/api/sync/content", json!({ "ids": many })).await.0, 400);
+}
+
+/// What a client needs to plan which files it keeps, without a request for each document.
+#[tokio::test]
+async fn the_files_of_many_documents() {
+    let t = setup().await;
+    documents(&t.s, "a", "d", 2, "inbox", None).await;
+    t.s.db.user("b").await;
+    documents(&t.s, "b", "x", 1, "inbox", None).await;
+    let small = blobs::put(&t.s.state, b"small".to_vec(), "image/png").await.unwrap();
+    let large = blobs::put(&t.s.state, b"a larger one".to_vec(), "image/png").await.unwrap();
+    let pdf = blobs::put(&t.s.state, b"%PDF 1".to_vec(), blobs::PDF).await.unwrap();
+    for (doc, user, url, hash) in [("d1", "a", "https://i.example.com/1", &small), ("d1", "a", "https://i.example.com/2", &large), ("x1", "b", "https://i.example.com/3", &large)] {
+        sqlx::query("INSERT INTO document_images (doc_id, user_id, url, hash) VALUES ($1, $2, $3, $4)").bind(doc).bind(user).bind(url).bind(hash).execute(&t.s.db.pool).await.unwrap();
+    }
+    sqlx::query("UPDATE documents SET category = 'pdf', file_hash = $1, file_size = 6 WHERE id IN ('d2', 'x1')").bind(&pdf).execute(&t.s.db.pool).await.unwrap();
+
+    let answer = t.call("POST", "/api/sync/content", json!({ "ids": ["d1", "d2", "x1"] })).await;
+    let images = json!([{ "url": "https://i.example.com/1", "hash": small, "size": 5 }, { "url": "https://i.example.com/2", "hash": large, "size": 12 }]);
+    assert_eq!(answer["documents"].as_array().unwrap().len(), 2);
+    assert_eq!((&answer["documents"][0]["images"], &answer["documents"][0]["file"]), (&images, &json!(null)));
+    assert_eq!((&answer["documents"][1]["images"], &answer["documents"][1]["file"]), (&json!([]), &json!({ "size": 6, "hash": pdf })));
+    assert_eq!(t.call("GET", "/api/documents/d1", json!(null)).await["images"], images);
+
+    // The hash opens nothing: neither where the document has no such file, nor in the document of somebody else.
+    let t = &t;
+    let status = |path: String| async move { t.s.send(Some(&t.token), "GET", &path, crate::testdb::Send::Nothing).await.0 };
+    assert_eq!(status(format!("/api/documents/d1/images/{small}")).await, 200);
+    assert_eq!(status("/api/documents/d2/file".into()).await, 200);
+    for path in [format!("/api/documents/d1/images/{pdf}"), format!("/api/documents/d2/images/{small}"), format!("/api/documents/x1/images/{large}"), "/api/documents/x1/file".into(), "/api/documents/d1/file".into()] {
+        assert_eq!(status(path.clone()).await, 404, "{path}");
+    }
+
+    // A copy of an image that goes is new content.
+    let before = t.upto().await;
+    t.s.db.run("DELETE FROM document_images WHERE doc_id = 'd1' AND url LIKE '%1'").await;
+    assert_eq!(t.since(before).await, changes(&["d1"], &["d1"], &[]));
 }
 
 // ---------------------------------------------------------------- a client

@@ -82,6 +82,8 @@ export interface StoredImage {
   /** The address in the `src` of the stored HTML. */
   url: string;
   hash: string;
+  /** In bytes. */
+  size: number;
 }
 
 export interface Highlight {
@@ -350,8 +352,8 @@ export interface SyncContent {
     content_html: string;
     images: StoredImage[];
     full_text: FullText | null;
-    /** Of a PDF. The file itself comes from `api.file`. The size is in bytes, if the server knows it. */
-    file: { size: number | null } | null;
+    /** Of a PDF. The file itself comes from `api.fetchFile`. The size is in bytes, if the server knows it, and the hash says if it is still the same file. */
+    file: { size: number | null; hash: string | null } | null;
   }[];
   /** The ids that did not fit in this answer. */
   rest: string[];
