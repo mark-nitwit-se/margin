@@ -48,6 +48,7 @@ A self-hosted read-later app in the style of Readwise Reader: save links, PDFs a
 | `app/src/lib/state.svelte.ts` | The one app state object (`app`): navigation, lists, actions, undo |
 | `app/src/lib/api.ts` | The only place that calls the server |
 | `app/src/lib/highlight.ts` | Highlight offsets and painting |
+| `app/src/lib/drag.svelte.ts` | Moves a row of a list with the mouse (the pinned views in the sidebar) |
 | `app/src/lib/images.ts` | Puts the stored copies of images in an article |
 | `app/src/components/` | Screens and widgets. `Reader.svelte` is the reading view. |
 | `app/src-tauri/` | Tauri 2 shell. Thin: plugins only, no app logic. |

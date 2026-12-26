@@ -60,7 +60,6 @@ BookOrbit is the model for how the project is packaged and run, as well as for t
 
 ### Organising and finding
 
-- [ ] **Order of pinned views.** Drag views into order in the sidebar.
 - [ ] **Home configuration.** Choose and order the sections. Today Quick reads and Long reads are fixed cards, separate from the views of the same name.
 - [ ] **Daily Digest.** A short selection from the Feed and from Later at the top of Home.
 - [ ] **Edit metadata** for more fields than title and author (`Shift+M`).
@@ -98,6 +97,7 @@ No agent can see the app window, so a person must check these.
 - [ ] `confirm()` dialogs work in the app (Empty Trash, delete view, unsubscribe). If not, replace them with an in-app dialog.
 - [ ] External links open in the system browser.
 - [ ] The window drag region and the traffic light buttons look right.
+- [ ] A pinned view can be dragged to a new place in the sidebar, Escape cancels the drag, and a click still opens the view.
 
 ### To check by hand in Chrome
 
@@ -157,6 +157,7 @@ No agent has loaded the extension in a real Chrome. Its popup was tested in a no
 - [ ] A PDF selection that crosses a page which is not rendered skips that page.
 - [ ] Zoom level of a PDF is not saved per document.
 - [ ] Home reloads on each drop in the processing count during a large import.
+- [ ] At the start of the app, Home can load before the list of views has arrived. The cards of the views are then missing until Home loads again. Found in the code, not seen.
 - [ ] Imported feeds have no live progress in the import history.
 - [ ] Keyboard paragraph focus (arrow keys, then `H`) does not work in PDFs.
 - [ ] The reading view has no "next document" and "previous document" keys.

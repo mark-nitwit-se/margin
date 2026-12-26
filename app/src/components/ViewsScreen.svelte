@@ -1,6 +1,7 @@
 <script lang="ts">
   import { app } from '../lib/state.svelte';
-  import { Pin, Trash2 } from '@lucide/svelte';
+  import type { SavedView } from '../lib/types';
+  import { ArrowDown, ArrowUp, Pin, Trash2 } from '@lucide/svelte';
 
   let name = $state('');
   let query = $state('');
@@ -32,13 +33,34 @@
     e.preventDefault();
     if (name.trim() && query.trim()) await app.createView(name.trim(), query.trim());
   }
+
+  function moveView(e: MouseEvent, view: SavedView, other: SavedView, after: boolean) {
+    app.moveView(view.id, other.id, after);
+    if (e.detail > 0) return;
+    // The key press was on the button, and the next one must be too. `App.svelte` takes the focus from a button after a
+    // click, and the first and the last view have only one of the two buttons.
+    const button = e.currentTarget as HTMLElement;
+    const row = button.closest('.row');
+    setTimeout(() => (button.isConnected ? button : row?.querySelector<HTMLElement>('.move'))?.focus());
+  }
 </script>
+
+<!-- `other` is the view on that side. The first and the last view have none, and an empty place keeps the buttons in line. -->
+{#snippet move(label: string, Icon: typeof ArrowUp, view: SavedView, other: SavedView | undefined, after: boolean)}
+  {#if other}
+    <button class="icon-btn move" title={`${label}: ${view.name}`} aria-label={`${label}: ${view.name}`} onclick={(e) => moveView(e, view, other, after)}>
+      <Icon size={15} />
+    </button>
+  {:else}
+    <span class="no-btn"></span>
+  {/if}
+{/snippet}
 
 <div class="view card">
   <header>
     <div class="eyebrow">Library</div>
     <h1>Filtered views</h1>
-    <p>A filtered view is a saved query over your Library and Feed. Pin a view to the sidebar or to Home.</p>
+    <p>A filtered view is a saved query over your Library and Feed. Pin a view to the sidebar or to Home. The order here is the order everywhere.</p>
   </header>
   <div class="body">
     <form onsubmit={create}>
@@ -48,13 +70,15 @@
     </form>
 
     <div class="list">
-      {#each app.views as view (view.id)}
+      {#each app.views as view, i (view.id)}
         <div class="row">
           <span class="emoji">{view.icon || '🔎'}</span>
           <button class="info" onclick={() => app.navigate({ kind: 'view', id: view.id })}>
             <b>{view.name}</b>
             <code>{view.query}</code>
           </button>
+          {@render move('Move up', ArrowUp, view, app.views[i - 1], false)}
+          {@render move('Move down', ArrowDown, view, app.views[i + 1], true)}
           <button class="icon-btn" class:active={view.pinned} title="Show in the sidebar" onclick={() => app.updateView(view.id, { pinned: !view.pinned })}>
             <Pin size={15} />
           </button>
@@ -152,6 +176,9 @@
     width: 24px;
     text-align: center;
     font-size: 15px;
+  }
+  .no-btn {
+    width: 30px;
   }
   .info {
     flex: 1;

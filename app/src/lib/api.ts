@@ -174,6 +174,7 @@ export const api = {
   tags: () => req<Tag[]>('GET', '/api/tags'),
   views: () => req<SavedView[]>('GET', '/api/views'),
   createView: (v: Partial<SavedView>) => req<{ id: string; views: SavedView[] }>('POST', '/api/views', v),
+  orderViews: (ids: string[]) => req<SavedView[]>('POST', '/api/views/order', { ids }),
   updateView: (id: string, patch: Partial<SavedView>) => req<SavedView[]>('PATCH', `/api/views/${id}`, patch),
   removeView: (id: string) => req<SavedView[]>('DELETE', `/api/views/${id}`),
   feeds: () => req<Feed[]>('GET', '/api/feeds'),

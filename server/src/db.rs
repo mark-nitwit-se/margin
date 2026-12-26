@@ -114,8 +114,8 @@ pub enum Lock {
     /// Changing or deleting many documents in one statement. Two of these at once can lock the same rows in a
     /// different order and then wait for each other. A change of one document does not need this.
     ManyDocuments = 7_004,
-    /// Adding a view: the new view takes the last position.
-    AddView = 7_002,
+    /// Adding a view, which takes the last position, and changing the order of the views.
+    ViewOrder = 7_002,
 }
 
 pub async fn lock(tx: &mut PgConnection, lock: Lock, user: &UserId) -> sqlx::Result<()> {

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { RowDrag } from '../lib/drag.svelte';
   import { app, LOCATION_LABEL } from '../lib/state.svelte';
   import type { Feed, FeedFolder, Location, View } from '../lib/types';
   import {
@@ -13,6 +14,13 @@
     if (app.openDocId) return false;
     return JSON.stringify(app.view) === JSON.stringify(v);
   }
+
+  const pinned = $derived(app.views.filter((v) => v.pinned));
+  const drag = new RowDrag((id, { id: other, after }) => app.moveView(id, other, after));
+  $effect(() => () => drag.stop());
+
+  /** The class of the line that shows where the dragged view lands. */
+  const line = (id: string) => drag.landing?.id === id && (drag.landing.after ? 'line-after' : 'line-before');
 
   const isFeed = (feed: Feed) => is({ kind: 'feed', feedId: feed.id, unseenOnly: false });
 </script>
@@ -87,13 +95,22 @@
       Views
       <button class="mini" title="All views" onclick={() => app.navigate({ kind: 'views' })}><Plus size={13} /></button>
     </div>
-    {#each app.views.filter((v) => v.pinned) as view (view.id)}
-      <button class="item" class:active={is({ kind: 'view', id: view.id })} onclick={() => app.navigate({ kind: 'view', id: view.id })}>
-        <span class="emoji">{view.icon || '🔎'}</span>
-        <span class="label">{view.name}</span>
-        {#if view.count}<span class="count">{view.count}</span>{/if}
-      </button>
-    {/each}
+    {#if pinned.length}
+      <div class={['pinned', drag.id && 'dragging']}>
+        {#each pinned as view (view.id)}
+          <button
+            class={['item', is({ kind: 'view', id: view.id }) && 'active', drag.id === view.id && 'dragged', line(view.id)]}
+            data-id={view.id}
+            onpointerdown={(e) => drag.start(e, view.id)}
+            onclick={() => app.navigate({ kind: 'view', id: view.id })}
+          >
+            <span class="emoji">{view.icon || '🔎'}</span>
+            <span class="label">{view.name}</span>
+            {#if view.count}<span class="count">{view.count}</span>{/if}
+          </button>
+        {/each}
+      </div>
+    {/if}
 
     <div class="eyebrow">
       Feed
@@ -230,6 +247,39 @@
   }
   .item.active :global(svg) {
     color: var(--accent);
+  }
+  .pinned {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    flex: none;
+  }
+  .dragging,
+  .dragging .item {
+    cursor: grabbing;
+  }
+  .dragged {
+    opacity: 0.45;
+  }
+  .line-before,
+  .line-after {
+    position: relative;
+  }
+  .line-before::before,
+  .line-after::before {
+    content: '';
+    position: absolute;
+    left: 4px;
+    right: 4px;
+    height: 2px;
+    border-radius: 1px;
+    background: var(--accent);
+  }
+  .line-before::before {
+    top: -1.5px;
+  }
+  .line-after::before {
+    bottom: -1.5px;
   }
   .emoji {
     width: 15px;

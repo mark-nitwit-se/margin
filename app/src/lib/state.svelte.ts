@@ -50,6 +50,20 @@ function reuseUnchanged(old: Doc[], fresh: Doc[]): Doc[] {
   });
 }
 
+/** The views with those in `ids` first, in that order. The server puts views in order in the same way. */
+function inOrder(views: SavedView[], ids: string[]): SavedView[] {
+  const place = (v: SavedView) => (ids.includes(v.id) ? ids.indexOf(v.id) : ids.length);
+  return [...views].sort((a, b) => place(a) - place(b));
+}
+
+/** Gives up on a request that does not end. The answer is ignored if it still comes. */
+function withTimeout<T>(request: Promise<T>, ms: number): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new ApiError(0, 'The server did not answer.')), ms);
+    request.then(resolve, reject).finally(() => clearTimeout(timer));
+  });
+}
+
 interface Toast {
   id: number;
   text: string;
@@ -98,7 +112,12 @@ class AppState {
     return [...byName.values()].sort((a, b) => a.name.localeCompare(b.name));
   });
   readonly feedsWithoutFolder = $derived(this.feeds.filter((f) => !f.folder));
-  views = $state<SavedView[]>([]);
+  /** The views as the server gave them last. */
+  private savedViews = $state<SavedView[]>([]);
+  /** An order that the user made and the server has not confirmed yet. */
+  private newOrder = $state.raw<string[] | null>(null);
+  /** All views of the user, in their order. */
+  readonly views = $derived(this.newOrder ? inOrder(this.savedViews, this.newOrder) : this.savedViews);
   /** The selected tab of a view that is split by location or by seen state. Empty means all. */
   splitTab = $state('');
   /** A problem with the query of the current list, shown in the list itself. */
@@ -121,6 +140,11 @@ class AppState {
   private toastId = 0;
   private settingsTimer: ReturnType<typeof setTimeout> | undefined;
   private loadSeq = 0;
+  /** Ends when the last change of a view has its answer. */
+  private viewChanges: Promise<unknown> = Promise.resolve();
+  private viewsSeq = 0;
+  /** Increases when the app forgets the user, so that a change of a view that still waits is not sent for the next one. */
+  private epoch = 0;
   /** Polls the counts while the server processes documents. */
   private pollTimer: ReturnType<typeof setTimeout> | undefined;
   private processing = 0;
@@ -300,6 +324,8 @@ class AppState {
     this.pollTimer = undefined;
     this.processing = this.feedsPending = 0;
     this.loadSeq++;
+    this.viewsSeq++;
+    this.epoch++;
     this.undoStack = [];
     this.user = null;
     this.view = { kind: 'home' };
@@ -311,7 +337,9 @@ class AppState {
     this.counts = {};
     this.tags = [];
     this.feeds = [];
-    this.views = [];
+    this.savedViews = [];
+    this.newOrder = null;
+    this.viewChanges = Promise.resolve();
     this.imports = [];
     this.importFiles = [];
     this.settings = { ...DEFAULT_SETTINGS };
@@ -323,7 +351,7 @@ class AppState {
 
   async refreshMeta() {
     try {
-      [this.counts, this.tags, this.feeds, this.views] = await Promise.all([api.counts(), api.tags(), api.feeds(), api.views()]);
+      [this.counts, this.tags, this.feeds] = await Promise.all([api.counts(), api.tags(), api.feeds(), this.loadViews()]);
       this.noteProcessing(this.counts);
       // The folder of the list can be gone, for example after a rename on another device. An open document stays open.
       const v = this.view;
@@ -378,7 +406,7 @@ class AppState {
       const counts = await api.counts();
       this.counts = counts;
       if (this.noteProcessing(counts)) {
-        [this.tags, this.views] = await Promise.all([api.tags(), api.views()]);
+        [this.tags] = await Promise.all([api.tags(), this.loadViews()]);
       } else if (this.docs.some((d) => d.status === 'processing')) {
         // The count can stay the same when one job ends as another document arrives.
         this.loadDocs(true);
@@ -612,10 +640,63 @@ class AppState {
 
   // ------------------------------------------------------------ filtered views
 
+  private async loadViews() {
+    const seq = this.viewsSeq;
+    const views = await api.views();
+    // The answer to a change that ended in the meantime is newer.
+    if (seq === this.viewsSeq) this.savedViews = views;
+  }
+
+  /** Sends one change at a time, so that the last one wins on the server and here. Null means that there is nothing to send. */
+  private changeViews(send: () => Promise<SavedView[]> | null): Promise<void> {
+    const epoch = this.epoch;
+    // The callers stop at this error, and nobody sees it.
+    const checkUser = () => {
+      if (epoch !== this.epoch) throw new ApiError(401, 'You signed out.');
+    };
+    const change = this.viewChanges.then(async () => {
+      checkUser();
+      const request = send();
+      if (!request) return;
+      const views = await withTimeout(request, 30_000);
+      checkUser();
+      this.viewsSeq++;
+      this.savedViews = views;
+    });
+    this.viewChanges = change.catch(() => {});
+    return change;
+  }
+
+  /** Moves a view to the place before or after another one. */
+  async moveView(id: string, other: string, after: boolean) {
+    const old = this.views.map((v) => v.id);
+    const ids = old.filter((x) => x !== id);
+    const at = ids.indexOf(other);
+    // One of the two can be gone, for example deleted on another device.
+    if (at < 0 || ids.length === old.length) return;
+    ids.splice(after ? at + 1 : at, 0, id);
+    if (ids.every((x, i) => x === old[i])) return;
+    this.newOrder = ids;
+    try {
+      // A newer order has all of this one in it.
+      await this.changeViews(() => (this.newOrder === ids ? api.orderViews(ids) : null));
+      if (this.newOrder === ids) this.newOrder = null;
+    } catch (e) {
+      if (this.newOrder !== ids) return;
+      this.newOrder = null;
+      this.error(e);
+      this.loadViews().catch(() => {});
+    }
+  }
+
   async createView(name: string, query: string) {
     try {
-      const { id, views } = await api.createView({ name, query });
-      this.views = views;
+      let id = '';
+      await this.changeViews(async () => {
+        const made = await api.createView({ name, query });
+        id = made.id;
+        return made.views;
+      });
       this.navigate({ kind: 'view', id });
       return true;
     } catch (e) {
@@ -626,7 +707,7 @@ class AppState {
 
   async updateView(id: string, patch: Partial<SavedView>) {
     try {
-      this.views = await api.updateView(id, patch);
+      await this.changeViews(() => api.updateView(id, patch));
       if (patch.split) this.splitTab = '';
       if (patch.query !== undefined || patch.sort || patch.split) this.loadDocs();
       return true;
@@ -637,8 +718,12 @@ class AppState {
   }
 
   async removeView(id: string) {
-    this.views = await api.removeView(id);
-    if (this.view.kind === 'view' && this.view.id === id) this.navigate({ kind: 'views' });
+    try {
+      await this.changeViews(() => api.removeView(id));
+      if (this.view.kind === 'view' && this.view.id === id) this.navigate({ kind: 'views' });
+    } catch (e) {
+      this.error(e);
+    }
   }
 
   // ------------------------------------------------------------ feed folders

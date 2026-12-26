@@ -145,6 +145,7 @@ pub fn routes(state: &AppState) -> (Router<AppState>, Vec<Route>) {
         .add(User, GET, "/api/tags", list_tags)
         .add(User, GET, "/api/views", list_views)
         .add(User, POST, "/api/views", create_view)
+        .add(User, POST, "/api/views/order", order_views)
         .add(User, PATCH, "/api/views/{id}", update_view)
         .add(User, DELETE, "/api/views/{id}", delete_view)
         .add(User, GET, "/api/feeds", list_feeds)
@@ -1213,7 +1214,7 @@ async fn create_view(State(state): State<AppState>, user: User, Json(body): Json
     filter::check(query).map_err(AppError::bad_request)?;
     let id = uuid::Uuid::new_v4().to_string();
     let mut tx = state.db.begin().await?;
-    db::lock(&mut tx, db::Lock::AddView, &user.id).await?;
+    db::lock(&mut tx, db::Lock::ViewOrder, &user.id).await?;
     sqlx::query(
         "INSERT INTO views (id, name, query, position, created_at, user_id)
          SELECT $1, $2, $3, coalesce(max(position), 0) + 1, $4, $5 FROM views WHERE user_id = $5",
@@ -1237,6 +1238,41 @@ async fn update_view(
     Json(body): Json<ViewBody>,
 ) -> ApiResult<Json<Vec<Value>>> {
     apply_view(&mut *state.db.acquire().await?, &user.id, &id, body).await?;
+    Ok(Json(views_json(&state, &user.id).await?))
+}
+
+#[derive(Deserialize)]
+struct OrderBody {
+    ids: Vec<String>,
+}
+
+/// Puts the listed views first, in the order of the list. The others keep their order and come after them: a client
+/// does not have to know a view that was just made on another device. An id that is not a view of this user is skipped:
+/// the view can be deleted a moment ago.
+async fn order_views(State(state): State<AppState>, user: User, Json(body): Json<OrderBody>) -> ApiResult<Json<Vec<Value>>> {
+    let mut seen = std::collections::HashSet::new();
+    if !body.ids.iter().all(|id| seen.insert(id)) {
+        return Err(AppError::bad_request("A view is in the list twice."));
+    }
+    let mut tx = state.db.begin().await?;
+    db::lock(&mut tx, db::Lock::ViewOrder, &user.id).await?;
+    let mut others: Vec<String> = sqlx::query_scalar("SELECT id FROM views WHERE user_id = $1 ORDER BY position, created_at, id FOR NO KEY UPDATE")
+        .bind(&user.id)
+        .fetch_all(&mut *tx)
+        .await?;
+    let mut order = vec![];
+    for id in &body.ids {
+        if let Some(i) = others.iter().position(|o| o == id) {
+            order.push(others.remove(i));
+        }
+    }
+    order.append(&mut others);
+    sqlx::query("UPDATE views v SET position = o.position FROM unnest($1::text[]) WITH ORDINALITY o (id, position) WHERE v.id = o.id AND v.user_id = $2")
+        .bind(&order)
+        .bind(&user.id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
     Ok(Json(views_json(&state, &user.id).await?))
 }
 
@@ -2214,6 +2250,49 @@ mod tests {
         api.ok("PUT", "/api/settings", settings.clone()).await;
         assert_eq!(api.ok("GET", "/api/settings", json!(null)).await, settings);
         assert_eq!(api.call("PUT", "/api/settings", json!({ "a": "\0" })).await.0, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn the_order_of_views() {
+        let api = Api::new().await;
+        // Two views in the same place, and a gap, as an import of an old library can leave them.
+        api.db.run("DELETE FROM views").await;
+        api.db
+            .run(
+                "INSERT INTO views (id, name, query, position, created_at, user_id)
+                 SELECT v.id, v.id, '', v.position, '2026-01-01', owner() FROM (VALUES ('a', 1), ('b', 1), ('c', 5), ('d', 9)) v (id, position)",
+            )
+            .await;
+        api.db.user("other").await;
+        api.db.run("INSERT INTO views (id, name, query, position, created_at, user_id) VALUES ('x', 'x', '', 7, now(), 'other')").await;
+        let names = |views: &Value| views.as_array().unwrap().iter().map(|v| v["name"].as_str().unwrap()).collect::<String>();
+        let order = |ids: Value| api.call("POST", "/api/views/order", json!({ "ids": ids }));
+
+        let (status, views) = order(json!(["d", "b", "a", "c"])).await;
+        assert_eq!((status, names(&views).as_str()), (StatusCode::OK, "dbac"));
+        assert_eq!(api.ok("GET", "/api/views", json!(null)).await, views);
+        assert_eq!(api.db.count("SELECT count(*) FROM views WHERE user_id = owner() AND position = strpos('dbac', id)").await, 4);
+        // Views that are not listed keep their order and come after the others.
+        assert_eq!(names(&order(json!(["c", "b"])).await.1), "cbda");
+        // An empty list changes nothing.
+        let (status, views) = order(json!([])).await;
+        assert_eq!((status, names(&views).as_str()), (StatusCode::OK, "cbda"));
+
+        // A repeated id changes nothing, also when it is not a view.
+        for ids in [json!(["a", "b", "a"]), json!(["a", "nothing", "nothing"])] {
+            assert_eq!(order(ids).await, (StatusCode::BAD_REQUEST, json!({ "error": "A view is in the list twice." })));
+        }
+        assert_eq!(api.ok("GET", "/api/views", json!(null)).await, views);
+        // The view of another user and one that is gone are skipped, and the rest of the list counts.
+        assert_eq!(order(json!(["x", "nothing"])).await, (StatusCode::OK, views));
+        assert_eq!(api.db.count("SELECT count(*) FROM views WHERE user_id = owner() AND position = strpos('cbda', id)").await, 4);
+        assert_eq!(names(&order(json!(["nothing", "a", "x", "c"])).await.1), "acbd");
+        assert_eq!(names(&order(json!(["c", "b", "d", "a"])).await.1), "cbda");
+        assert_eq!(api.db.count("SELECT count(*) FROM views WHERE id = 'x' AND position = 7 AND user_id = 'other'").await, 1);
+
+        // A new view goes to the end, and a view that is not pinned keeps its place.
+        assert_eq!(names(&api.ok("POST", "/api/views", json!({ "name": "e", "query": "tag:x" })).await["views"]), "cbdae");
+        assert_eq!(names(&api.ok("PATCH", "/api/views/b", json!({ "pinned": false })).await), "cbdae");
     }
 
     #[tokio::test]

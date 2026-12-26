@@ -243,6 +243,8 @@ fn case(route: &Route, target: &Person) -> Case {
             post(json!({ "name": "V", "query": "tag:shared OR NOT tag:shared", "show_count": true, "id": t.view, "user_id": t.id.as_str() })),
             false,
         ),
+        // The id is skipped. That the order of the user who asks stays too is in `the_order_of_views`.
+        ("POST", "/api/views/order") => Whole(post(json!({ "ids": [t.view], "user_id": t.id.as_str() })), false),
         ("PATCH", "/api/views/{id}") => Id(of(&[&t.view]), Send::Json(json!({ "name": "V", "query": "tag:x", "pinned": false }))),
         ("DELETE", "/api/views/{id}") => Id(of(&[&t.view]), Send::Nothing),
         ("GET", "/api/feeds") => Whole(plain(), true),

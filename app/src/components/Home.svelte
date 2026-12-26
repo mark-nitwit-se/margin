@@ -1,7 +1,7 @@
 <script lang="ts">
   import { api } from '../lib/api';
   import { app, LOCATION_LABEL } from '../lib/state.svelte';
-  import type { Doc, Highlight, SavedView } from '../lib/types';
+  import type { Doc, Highlight } from '../lib/types';
   import { greeting, readingTime, relativeDate, timeLeft } from '../lib/util';
   import { BookOpen, ChevronLeft, ChevronRight, Clock, Coffee, Highlighter, Library, Play, Quote, Radio, RefreshCw, Sparkles } from '@lucide/svelte';
   import Cover from './Cover.svelte';
@@ -15,7 +15,8 @@
   let ci = $state(0);
   let hi = $state(0);
   let loaded = $state(false);
-  let viewCards = $state<{ view: SavedView; docs: Doc[] }[]>([]);
+  /** The documents of each view that is on Home. */
+  let viewDocs = $state<Record<string, Doc[]>>({});
 
   $effect(() => {
     app.revision;
@@ -32,10 +33,12 @@
         api.docs({ location: 'library', sort: 'long', limit: 5 }),
         api.allHighlights(),
       ]);
-      viewCards = await Promise.all(
-        app.views
-          .filter((view) => view.on_home)
-          .map(async (view) => ({ view, docs: await api.docs({ filter: view.query, sort: view.sort, limit: 4 }).catch(() => []) })),
+      viewDocs = Object.fromEntries(
+        await Promise.all(
+          app.views
+            .filter((view) => view.on_home)
+            .map(async (view) => [view.id, await api.docs({ filter: view.query, sort: view.sort, limit: 4 }).catch(() => [])] as const),
+        ),
       );
       ci = 0;
       hi = highlights.length ? Math.floor(Date.now() / 86400000) % highlights.length : 0;
@@ -179,13 +182,13 @@
         {@render mini(long.slice(0, 4), 'No long documents.')}
       </section>
 
-      {#each viewCards as card (card.view.id)}
+      {#each app.views.filter((v) => v.on_home && viewDocs[v.id]) as view (view.id)}
         <section class="card">
           <div class="head">
-            <span>{card.view.icon || '🔎'}</span> <b>{card.view.name}</b><span class="spacer"></span>
-            <button class="link" onclick={() => app.navigate({ kind: 'view', id: card.view.id })}>See all</button>
+            <span>{view.icon || '🔎'}</span> <b>{view.name}</b><span class="spacer"></span>
+            <button class="link" onclick={() => app.navigate({ kind: 'view', id: view.id })}>See all</button>
           </div>
-          {@render mini(card.docs, 'No documents match this view.')}
+          {@render mini(viewDocs[view.id], 'No documents match this view.')}
         </section>
       {/each}
 
