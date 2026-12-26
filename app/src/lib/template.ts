@@ -3,7 +3,7 @@ import type { Doc, Highlight } from './types';
 
 /**
  * The template of the user for the Markdown of a Notebook. The server does the same for the export of all highlights:
- * `server/src/template.rs`, and `from_template` in `exports.rs` for the values. `server/src/template_cases.json` has the cases for the tests
+ * `notebook/src/template.rs`, and `from_template` in `lib.rs` beside it for the values. `notebook/src/template_cases.json` has the cases for the tests
  * of both. Change both together. The language is explained in `template.rs`.
  */
 

@@ -20,16 +20,20 @@ ENV CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS} CARGO_PROFILE_RELEASE_STRIP=symbols
 # The dependencies are a layer of their own, so that a change in the code does not build them again.
 # The desktop app is part of the Cargo workspace, and Cargo.lock covers it. Cargo only needs its manifest and an
 # empty source file to accept the workspace: `-p margin-server` never builds it, so Tauri's libraries are not needed.
+# The same goes for the command line tool in cli.
 COPY Cargo.toml Cargo.lock ./
 COPY server/Cargo.toml server/
+COPY notebook/Cargo.toml notebook/
+COPY cli/Cargo.toml cli/
 COPY app/src-tauri/Cargo.toml app/src-tauri/
-RUN mkdir -p server/src app/src-tauri/src \
-    && echo 'fn main() {}' > server/src/main.rs \
-    && touch app/src-tauri/src/lib.rs \
+RUN mkdir -p server/src notebook/src cli/src app/src-tauri/src \
+    && echo 'fn main() {}' | tee server/src/main.rs > cli/src/main.rs \
+    && touch notebook/src/lib.rs app/src-tauri/src/lib.rs \
     && cargo build --release --locked -p margin-server
+COPY notebook notebook
 COPY server server
-# Cargo looks at the time of the file, and the copied one can be older than the empty one.
-RUN touch server/src/main.rs && cargo build --release --locked -p margin-server
+# Cargo looks at the time of the files, and the copied ones can be older than the empty ones.
+RUN touch notebook/src/lib.rs server/src/main.rs && cargo build --release --locked -p margin-server
 
 # ---- the image that runs
 FROM debian:trixie-slim

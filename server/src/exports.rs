@@ -11,7 +11,6 @@
 
 use crate::auth::{self, User, UserId};
 use crate::error::{ApiResult, AppError};
-use crate::template::{self, Template};
 use crate::{api::HL_ORDER, blobs, db, AppState};
 use anyhow::anyhow;
 use axum::body::Body;
@@ -22,10 +21,10 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::{DateTime, Datelike, Duration, Timelike, Utc};
 use futures_util::stream;
+use margin_notebook::{markdown_file, Document, Highlight, Names, OwnFormat};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::AssertSqlSafe;
-use std::collections::HashSet;
 use std::future::Future;
 use std::io::{self, Write};
 use std::sync::{Arc, Mutex};
@@ -33,7 +32,6 @@ use std::task::{ready, Poll};
 use tokio::io::AsyncReadExt;
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
-use unicode_normalization::UnicodeNormalization;
 use zip::write::{SimpleFileOptions, StreamWriter};
 use zip::{CompressionMethod, ZipWriter};
 
@@ -348,7 +346,7 @@ struct FeedRow {
     folder: Option<String>,
 }
 
-#[derive(Default, sqlx::FromRow)]
+#[derive(sqlx::FromRow)]
 struct NotebookRow {
     id: String,
     url: Option<String>,
@@ -362,7 +360,7 @@ struct NotebookRow {
     updated_at: DateTime<Utc>,
 }
 
-#[derive(Default, sqlx::FromRow)]
+#[derive(sqlx::FromRow)]
 struct HighlightRow {
     doc_id: String,
     text: String,
@@ -374,6 +372,18 @@ struct HighlightRow {
     /// The address of a highlighted image.
     image: Option<String>,
     created_at: DateTime<Utc>,
+}
+
+impl From<NotebookRow> for Document {
+    fn from(d: NotebookRow) -> Document {
+        Document { title: d.title, url: d.url, author: d.author, site_name: d.site_name, note: d.note, tags: d.tags, published_at: d.published_at, saved_at: d.saved_at }
+    }
+}
+
+impl From<HighlightRow> for Highlight {
+    fn from(h: HighlightRow) -> Highlight {
+        Highlight { text: h.text, note: h.note, page: h.page, tags: h.tags, color: h.color, image: h.image, created_at: h.created_at }
+    }
 }
 
 const TAGS: &str = "ARRAY(SELECT name FROM doc_tags t WHERE t.doc_id = d.id ORDER BY name COLLATE \"C\") AS tags";
@@ -455,7 +465,7 @@ impl Export {
         let settings: Option<serde_json::Value> =
             sqlx::query_scalar("SELECT value FROM user_settings WHERE user_id = $1 AND key = 'client'").bind(&self.user).fetch_optional(&self.state.db).await?;
         // Settings shows what is wrong with a template. An export never fails because of it.
-        let template = settings.as_ref().and_then(|s| s["notebookTemplate"].as_str()).and_then(own_format);
+        let own_format = settings.as_ref().and_then(|s| s["notebookTemplate"].as_str()).and_then(OwnFormat::read);
         let sql = format!(
             "SELECT d.id, d.url, d.title, d.author, d.site_name, d.note, {TAGS}, d.published_at, d.saved_at, d.updated_at
              FROM documents d WHERE d.id = ANY($1) AND d.user_id = $2 AND {WITH_NOTES} ORDER BY array_position($1, d.id)"
@@ -471,15 +481,9 @@ impl Export {
             );
             let mut highlights: Vec<HighlightRow> = sqlx::query_as(AssertSqlSafe(sql)).bind(ids).bind(&self.user).fetch_all(&self.state.db).await?;
             for d in docs {
-                let own: Vec<HighlightRow> = highlights.extract_if(.., |h| h.doc_id == d.id).collect();
+                let own: Vec<Highlight> = highlights.extract_if(.., |h| h.doc_id == d.id).map(Highlight::from).collect();
                 zip.start(&names.next(&d.title, &d.id), CompressionMethod::Deflated, d.updated_at)?;
-                let own_format = template.as_ref().and_then(|(properties, t)| Some((*properties, from_template(t, &d, &own, template::MAX_OUTPUT)?)));
-                let text = match own_format {
-                    // The template has its own properties at the top.
-                    Some((true, text)) => text,
-                    Some((false, text)) => front_matter(&d) + "\n" + &text,
-                    None => front_matter(&d) + "\n" + &notebook_markdown(&d.title, d.url.as_deref(), d.note.as_deref(), &own),
-                };
+                let text = markdown_file(own_format.as_ref(), &d.into(), &own);
                 zip.write(text.as_bytes()).await?;
             }
         }
@@ -585,330 +589,4 @@ fn xml(text: &str) -> String {
         }
     }
     out
-}
-
-// ---------------------------------------------------------------- Markdown
-
-/// The Notebook of a document as Markdown. The web app has the same rule for one document: `notebookMarkdown` in
-/// `app/src/lib/highlight.ts`. Change both together.
-fn notebook_markdown(title: &str, url: Option<&str>, note: Option<&str>, highlights: &[HighlightRow]) -> String {
-    let some = |text: Option<&str>| text.filter(|t| !t.is_empty()).map(str::to_string);
-    let mut out = format!("# {title}\n\n");
-    if let Some(url) = some(url) {
-        out += &format!("Source: {url}\n\n");
-    }
-    if let Some(note) = some(note) {
-        out += &format!("{note}\n\n");
-    }
-    for h in highlights {
-        out += &format!("{}\n\n", markdown_quote(h));
-        if let Some(note) = some(h.note.as_deref()) {
-            out += &format!("{note}\n\n");
-        }
-        let tags = markdown_tags(&h.tags);
-        if !tags.is_empty() {
-            out += &format!("{tags}\n\n");
-        }
-    }
-    out
-}
-
-/// The page of a highlight, such as `p. 3`. Empty if it has none.
-fn page_label(h: &HighlightRow) -> String {
-    h.page.filter(|p| *p != 0).map(|p| format!("p. {p}")).unwrap_or_default()
-}
-
-/// The words of a highlight, or its image, as a quote with the page.
-fn markdown_quote(h: &HighlightRow) -> String {
-    let mut text = h.image.as_deref().map_or_else(|| h.text.clone(), |address| markdown_image(&h.text, address));
-    let page = page_label(h);
-    if !page.is_empty() {
-        text += &format!(" ({page})");
-    }
-    // The mark goes before every line, or the quote ends at the first line break.
-    let lines = text.replace("\r\n", "\n").replace('\r', "\n");
-    lines.split('\n').map(|line| if line.is_empty() { ">".to_string() } else { format!("> {line}") }).collect::<Vec<_>>().join("\n")
-}
-
-/// Tags in one line, such as `#rust #long-read`.
-fn markdown_tags(tags: &[String]) -> String {
-    let mut seen = HashSet::new();
-    tags.iter().filter_map(|t| markdown_tag(t)).filter(|t| seen.insert(t.clone())).collect::<Vec<_>>().join(" ")
-}
-
-/// The template of a user, and if it has its own properties at the top. Nothing if there is none, or one with a mistake.
-fn own_format(source: &str) -> Option<(bool, Template)> {
-    let source = template::unix_lines(source);
-    if template::is_blank(&source) {
-        return None;
-    }
-    let properties = source.lines().next().is_some_and(|line| line.trim_end() == "---");
-    Some((properties, Template::parse(&source).ok()?))
-}
-
-/// The Notebook in the format of the user, or nothing if it is longer than `limit`. `notebookFromTemplate` in
-/// `app/src/lib/template.ts` gives the same values.
-fn from_template(template: &Template, d: &NotebookRow, highlights: &[HighlightRow], limit: usize) -> Option<String> {
-    let text = |value: &Option<String>| value.clone().unwrap_or_default();
-    let day = |time: DateTime<Utc>| time.format("%Y-%m-%d").to_string();
-    // A page or a feed can give anything as its date. Only the day of a date that looks like one.
-    let published = text(&d.published_at);
-    let is_day = |s: &str| s.bytes().enumerate().all(|(i, b)| if i == 4 || i == 7 { b == b'-' } else { b.is_ascii_digit() });
-    let published = published.get(..10).filter(|s| is_day(s)).unwrap_or(&published).to_string();
-    let document = [
-        d.title.clone(),
-        text(&d.author),
-        text(&d.url),
-        text(&d.site_name),
-        day(d.saved_at),
-        published,
-        markdown_tags(&d.tags),
-        text(&d.note),
-        highlights.len().to_string(),
-    ];
-    let marks: Vec<template::HighlightValues> =
-        highlights.iter().map(|h| [h.text.clone(), markdown_quote(h), text(&h.note), markdown_tags(&h.tags), h.color.clone(), page_label(h), day(h.created_at)]).collect();
-    template.render(&document, &marks, limit)
-}
-
-/// An image in Markdown, with the address of the original site. Its description is on one line, and nothing in it or in the address ends the
-/// image too early. U+FEFF is white space here, because it is in JavaScript. `markdownImage` in `app/src/lib/highlight.ts` has the same rule, and `markdown_images.json` the cases for the tests of
-/// both.
-pub(crate) fn markdown_image(text: &str, address: &str) -> String {
-    let mut caption = String::new();
-    for c in text.split(|c: char| c.is_whitespace() || c == '\u{feff}').filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ").chars() {
-        if matches!(c, '\\' | '[' | ']') {
-            caption.push('\\');
-        }
-        caption.push(c);
-    }
-    let mut out = format!("![{caption}](");
-    for c in address.chars() {
-        match c {
-            ' ' => out += "%20",
-            '(' => out += "%28",
-            ')' => out += "%29",
-            '<' => out += "%3C",
-            '>' => out += "%3E",
-            '\\' => out += "%5C",
-            _ => out.push(c),
-        }
-    }
-    out + ")"
-}
-
-/// A tag as one word with a `#`, which Obsidian reads: spaces and signs that end a tag there become a `-`, one for several
-/// of them. None if only signs are left: `#` alone would be a heading. `markdownTag` in `app/src/lib/highlight.ts` has the
-/// same rule, and `markdown_tags.json` the cases for the tests of both.
-pub(crate) fn markdown_tag(tag: &str) -> Option<String> {
-    let ends = |c: char| {
-        c.is_whitespace()
-            || (c.is_ascii_punctuation() && !matches!(c, '-' | '_' | '/'))
-            || matches!(c, '\u{feff}' | '\u{2010}'..='\u{2027}' | '\u{2030}'..='\u{205e}')
-    };
-    let word = tag.split(ends).filter(|part| !part.is_empty()).collect::<Vec<_>>().join("-");
-    word.contains(|c| !matches!(c, '-' | '_' | '/')).then(|| format!("#{word}"))
-}
-
-/// The properties at the top of a Markdown file, in YAML. Obsidian shows them.
-fn front_matter(d: &NotebookRow) -> String {
-    let mut out = format!("---\ntitle: {}\n", yaml(&d.title));
-    for (name, value) in [("url", &d.url), ("author", &d.author)] {
-        if let Some(value) = value.as_deref().filter(|v| !v.is_empty()) {
-            out += &format!("{name}: {}\n", yaml(value));
-        }
-    }
-    out += &format!("saved: {}\n", d.saved_at.format("%Y-%m-%d"));
-    if !d.tags.is_empty() {
-        out += &format!("tags: [{}]\n", d.tags.iter().map(|t| yaml(t)).collect::<Vec<_>>().join(", "));
-    }
-    out + "---\n"
-}
-
-/// Text in double quotes for YAML. That is JSON, with the characters escaped too that YAML does not allow or reads as the
-/// end of a line.
-fn yaml(text: &str) -> String {
-    let mut out = String::new();
-    for c in json!(text).to_string().chars() {
-        match c {
-            '\u{7f}'..='\u{9f}' | '\u{2028}' | '\u{2029}' | '\u{feff}' | '\u{fffe}' | '\u{ffff}' => out += &format!("\\u{:04x}", c as u32),
-            _ => out.push(c),
-        }
-    }
-    out
-}
-
-// ---------------------------------------------------------------- file names
-
-/// The longest name of a file, without its ending. File systems count bytes (255 on most), and a character can have 4.
-const MAX_NAME: usize = 100;
-const MAX_NAME_BYTES: usize = 200;
-
-/// A title as the name of a file, without the ending. It works on Windows, macOS and Linux.
-fn file_name(title: &str) -> String {
-    let clean = |c: char| match c {
-        '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => ' ',
-        // Marks for the direction of the text can make a name look like another one.
-        '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}' => ' ',
-        c if c.is_control() => ' ',
-        c => c,
-    };
-    let text: String = title.nfc().map(clean).collect();
-    let mut name = String::new();
-    for c in text.split_whitespace().collect::<Vec<_>>().join(" ").trim_start_matches(['.', ' ']).chars().take(MAX_NAME) {
-        if name.len() + c.len_utf8() > MAX_NAME_BYTES {
-            break;
-        }
-        name.push(c);
-    }
-    // The end can be the first half of a joined emoji.
-    let name = name.trim_end_matches(['.', ' ', '\u{200d}']);
-    if name.is_empty() {
-        return "Untitled".into();
-    }
-    // Windows has devices with these names, also with something after a dot.
-    let stem = name.split('.').next().unwrap_or("").trim_end().to_lowercase();
-    let port = |p: &str| stem.strip_prefix(p).is_some_and(|n| n.chars().count() == 1 && n.chars().all(|c| matches!(c, '0'..='9' | '¹' | '²' | '³')));
-    if matches!(stem.as_str(), "con" | "prn" | "aux" | "nul" | "conin$" | "conout$") || port("com") || port("lpt") {
-        return format!("_{name}");
-    }
-    name.to_string()
-}
-
-/// Equal for two names that are one file on macOS or Windows, where capitals do not count. First to capitals, because some
-/// small letters have the same capital, such as `σ` and `ς`.
-fn same_file(name: &str) -> String {
-    name.to_uppercase().to_lowercase()
-}
-
-/// Gives each file of a ZIP a name of its own.
-struct Names {
-    ending: &'static str,
-    /// See `same_file`.
-    taken: HashSet<String>,
-}
-
-impl Names {
-    fn new(ending: &'static str) -> Names {
-        Names { ending, taken: HashSet::new() }
-    }
-
-    /// The name for a document. The second one with a title gets a part of its id, which stays the same in the next export.
-    fn next(&mut self, title: &str, id: &str) -> String {
-        let name = file_name(title);
-        let short: String = id.chars().filter(char::is_ascii_alphanumeric).take(8).collect();
-        let candidates = [name.clone(), format!("{name} ({short})")].into_iter().chain((2..).map(|n| format!("{name} ({short} {n})")));
-        for candidate in candidates {
-            if self.taken.insert(same_file(&candidate)) {
-                return format!("{candidate}.{}", self.ending);
-            }
-        }
-        unreachable!("the numbers do not end")
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::Value;
-
-    fn text(v: &Value) -> Option<String> {
-        v.as_str().map(str::to_string)
-    }
-
-    fn time(v: &Value) -> DateTime<Utc> {
-        v.as_str().unwrap_or("2026-01-05T23:30:00.000Z").parse().unwrap()
-    }
-
-    fn list(v: &Value) -> Vec<String> {
-        v.as_array().into_iter().flatten().filter_map(text).collect()
-    }
-
-    fn document(v: &Value) -> NotebookRow {
-        NotebookRow {
-            title: text(&v["title"]).unwrap_or_else(|| "T".into()),
-            url: text(&v["url"]),
-            author: text(&v["author"]),
-            site_name: text(&v["site_name"]),
-            note: text(&v["note"]),
-            tags: list(&v["tags"]),
-            published_at: text(&v["published_at"]),
-            saved_at: time(&v["saved_at"]),
-            ..NotebookRow::default()
-        }
-    }
-
-    fn highlight(v: &Value) -> HighlightRow {
-        HighlightRow {
-            text: text(&v["text"]).unwrap(),
-            note: text(&v["note"]),
-            page: v["page"].as_i64().or(v["text_page"].as_i64()),
-            tags: list(&v["tags"]),
-            color: text(&v["color"]).unwrap_or_else(|| "yellow".into()),
-            image: text(&v["image"]),
-            created_at: time(&v["created_at"]),
-            ..HighlightRow::default()
-        }
-    }
-
-    #[test]
-    fn templates() {
-        let cases: Vec<Value> = serde_json::from_str(include_str!("template_cases.json")).unwrap();
-        assert!(cases.len() >= 25);
-        for case in cases {
-            let name = &case["name"];
-            let source = case["template"].as_str().unwrap();
-            let expected_problem = &case["problem"];
-            let blank = case["blank"] == true;
-            assert_eq!(template::is_blank(source), blank, "{name}");
-            assert_eq!(own_format(source).is_some(), !blank && expected_problem.is_null(), "{name}");
-            let template = match Template::parse(source) {
-                Ok(template) => template,
-                Err(p) => {
-                    assert_eq!(&json!([p.line, p.position, p.message]), expected_problem, "{name}");
-                    continue;
-                }
-            };
-            assert!(expected_problem.is_null(), "{name}: no problem was found");
-            let d = document(&case["document"]);
-            let highlights: Vec<HighlightRow> = case["highlights"].as_array().into_iter().flatten().map(highlight).collect();
-            let limit = case["limit"].as_u64().map_or(template::MAX_OUTPUT, |n| n as usize);
-            assert_eq!(from_template(&template, &d, &highlights, limit), text(&case["output"]), "{name}");
-            if case["built_in"] == true {
-                assert_eq!(notebook_markdown(&d.title, d.url.as_deref(), d.note.as_deref(), &highlights), case["output"], "{name}");
-            }
-        }
-    }
-
-    #[test]
-    fn the_line_ends_do_not_matter() {
-        for (source, properties) in [("---\ra: 1\r---\r", true), ("---\r\na: 1", true), ("--- \n", true), ("a\r---\r", false), ("----\n", false)] {
-            assert_eq!(own_format(source).unwrap().0, properties, "{source:?}");
-        }
-        // Each line end is one character of the length.
-        assert!(own_format(&"a\r\n".repeat(template::MAX_LENGTH / 2)).is_some());
-        assert!(own_format(&"a\r\n".repeat(template::MAX_LENGTH / 2 + 1)).is_none());
-    }
-
-    #[test]
-    fn a_template_has_a_limit() {
-        assert!(Template::parse(&"a".repeat(template::MAX_LENGTH)).is_ok());
-        // Two units each in JavaScript.
-        assert!(Template::parse(&"\u{1f600}".repeat(template::MAX_LENGTH / 2)).is_ok());
-        assert_eq!(Template::parse(&("\u{1f600}".repeat(template::MAX_LENGTH / 2) + "a")).err().unwrap().message, "The template is longer than 8000 characters.");
-    }
-
-    /// The most sections that fit, and a document with many highlights: the time must not explode.
-    #[test]
-    fn a_heavy_template_ends_soon() {
-        let started = std::time::Instant::now();
-        let loops = Template::parse(&"{{#highlights}}{{/highlights}}".repeat(266)).unwrap();
-        let marks: Vec<HighlightRow> = (0..10_000).map(|i| HighlightRow { text: format!("words {i}"), ..Default::default() }).collect();
-        assert_eq!(from_template(&loops, &NotebookRow::default(), &marks, template::MAX_OUTPUT).as_deref(), Some(""));
-        let all = Template::parse(&format!("{{{{#highlights}}}}{}{{{{/highlights}}}}", "{{quote}}".repeat(880))).unwrap();
-        assert_eq!(from_template(&all, &NotebookRow::default(), &marks, template::MAX_OUTPUT), None);
-        let deep = Template::parse(&format!("{}x{}", "{{^url}}".repeat(490), "{{/url}}".repeat(490))).unwrap();
-        assert_eq!(from_template(&deep, &NotebookRow::default(), &[], template::MAX_OUTPUT).as_deref(), Some("x"));
-        assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
-    }
 }

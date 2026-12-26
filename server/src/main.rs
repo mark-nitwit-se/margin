@@ -23,7 +23,6 @@ mod pdf;
 mod reflow;
 mod review;
 mod sync;
-mod template;
 mod web;
 #[cfg(test)]
 mod address_tests;

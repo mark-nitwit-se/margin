@@ -12,6 +12,8 @@ Margin is a self-hosted read-later app. Save articles, PDFs and RSS feeds to a s
 | `app/` | The UI (Svelte + TypeScript). |
 | `app/src-tauri/` | The Tauri 2 shell that packages the UI as a desktop app. |
 | `extension/` | The Chrome extension that saves the page you are looking at. |
+| `cli/` | The command line tool `margin`. |
+| `notebook/` | The Markdown of highlights, for the server and the command line tool. |
 
 ## Run it on your own server
 
@@ -127,6 +129,7 @@ The Import screen of Margin reads the CSV and the OPML. It reads each page from 
 docker compose -f docker-compose.dev.yml up -d --wait    # PostgreSQL only, on port 54329
 cargo run -p margin-server                               # uses that database when nothing else is set
 cargo test -p margin-server                              # needs that database too
+cargo test -p margin-notebook -p margin-cli              # the command line tool, no database
 ```
 
 Settings are environment variables:
@@ -232,6 +235,14 @@ curl -X POST https://your-server/api/v1/documents \
 
 A script or an app of your own can save links with an API token, and read your library if you make the token with "Read and add". [docs/API.md](docs/API.md) has all routes with examples, and says what stays the same between versions.
 
+The command line tool `margin` does this for you: it saves links, lists and shows documents, and writes your highlights to a folder as Markdown. See [docs/CLI.md](docs/CLI.md).
+
+```bash
+cargo install --locked --path cli
+margin login
+pbpaste | margin save - --to later
+```
+
 ## Read offline
 
 Margin keeps a copy of your library on each device where you sign in. Without a connection you see your lists, tags, views and highlights, and you can read the articles and PDFs in Inbox, Later and Shortlist, and all that you opened on this device. In Settings, General, Offline you can keep the whole library, choose how much space PDFs and images may take (250 MB at the start), or remove the copy. If not all files fit, those of the documents that you opened or saved last are kept. A file over 200 MB is not kept. The copy is not encrypted, and it is deleted when you sign out. If something has not reached the server yet, Margin asks first.
@@ -247,6 +258,7 @@ The web app can start without a connection only if the address of your server st
 - Many users on one server: invitations, administrators and members, password reset links, open registration, a list of signed-in devices
 - A Chrome extension that saves the page as the browser shows it
 - API tokens, to save links from an iPhone Shortcut or a script, or to read the library ([docs/API.md](docs/API.md))
+- A command line tool to save, list and export ([docs/CLI.md](docs/CLI.md))
 - Save links (clean article text), upload PDFs, subscribe to RSS and Atom feeds
 - Library locations with three configurations: Triage, Shortlist, Classic
 - Feed with seen and unseen states, and folders for feeds

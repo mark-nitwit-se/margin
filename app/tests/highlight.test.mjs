@@ -5,7 +5,7 @@ import { rangeBack, textOf, Words } from '../src/lib/words.ts';
 import { byPosition, flatText, imageIndex, imageText, markdownImage, markdownTag, notebookMarkdown, pageOfOffset, partsOf, textMarksIn } from '../src/lib/highlight.ts';
 
 test('tags in Markdown, as on the server', () => {
-  const cases = JSON.parse(readFileSync(new URL('../../server/src/markdown_tags.json', import.meta.url), 'utf8'));
+  const cases = JSON.parse(readFileSync(new URL('../../notebook/src/markdown_tags.json', import.meta.url), 'utf8'));
   for (const [tag, expected] of cases) assert.equal(markdownTag(tag), expected, JSON.stringify(tag));
 });
 
@@ -23,7 +23,7 @@ test('highlights of the pages and of the text of a PDF, in the order of the serv
 });
 
 test('images in Markdown, as on the server', () => {
-  const cases = JSON.parse(readFileSync(new URL('../../server/src/markdown_images.json', import.meta.url), 'utf8'));
+  const cases = JSON.parse(readFileSync(new URL('../../notebook/src/markdown_images.json', import.meta.url), 'utf8'));
   for (const [text, address, expected] of cases) assert.equal(markdownImage(text, address), expected, JSON.stringify(text));
   const h = { text: 'A cat', image: 'https://a.test/cat(1).png', note: 'Nice', page: null, tags: ['pets'] };
   assert.ok(notebookMarkdown('T', null, null, [h]).endsWith('> ![A cat](https://a.test/cat%281%29.png)\n\nNice\n\n#pets\n\n'));

@@ -371,23 +371,6 @@ async fn feeds_as_opml() {
     assert_eq!((p.invalid, p.duplicates), (0, 0));
 }
 
-/// The text after the front matter is the same as `notebookMarkdown` in `app/src/lib/highlight.ts` makes. Change both.
-#[test]
-fn tags_in_markdown() {
-    let cases: Vec<(String, Option<String>)> = serde_json::from_str(include_str!("markdown_tags.json")).unwrap();
-    for (tag, expected) in cases {
-        assert_eq!(crate::exports::markdown_tag(&tag), expected, "{tag:?}");
-    }
-}
-
-#[test]
-fn images_in_markdown() {
-    let cases: Vec<(String, String, String)> = serde_json::from_str(include_str!("markdown_images.json")).unwrap();
-    for (text, address, expected) in cases {
-        assert_eq!(crate::exports::markdown_image(&text, &address), expected);
-    }
-}
-
 #[tokio::test]
 async fn highlights_as_markdown() {
     let t = Setup::new().await;

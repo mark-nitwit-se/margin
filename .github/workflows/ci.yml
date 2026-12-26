@@ -74,4 +74,4 @@ jobs:
           # Pull requests read the cache of master and do not add their own.
           save-if: ${{ github.ref == 'refs/heads/master' }}
       - name: Test the server
-        run: cargo test -p margin-server --locked
+        run: cargo test -p margin-server -p margin-notebook -p margin-cli --locked

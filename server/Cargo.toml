@@ -10,6 +10,7 @@ name = "margin-server"
 path = "src/main.rs"
 
 [dependencies]
+margin-notebook = { path = "../notebook" }
 axum = { version = "0.8", features = ["multipart"] }
 tokio = { version = "1", features = ["full"] }
 tower-http = { version = "0.6", features = ["cors", "trace", "fs"] }

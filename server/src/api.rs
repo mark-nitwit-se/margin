@@ -7,7 +7,7 @@
 use crate::auth::{self, Caller, Scope, User, UserId};
 use crate::error::{ApiResult, AppError};
 use crate::filter::{push, Arg};
-use crate::{accounts, address, blobs, bulk, content, db, digest, events, exports, feeds, filter, full_text, import, jobs, parser, review, sync, template, AppState};
+use crate::{accounts, address, blobs, bulk, content, db, digest, events, exports, feeds, filter, full_text, import, jobs, parser, review, sync, AppState};
 use axum::body::Body;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, State};
@@ -18,6 +18,7 @@ use axum::response::Response;
 use axum::routing::{on, MethodFilter};
 use axum::{Json, Router};
 use chrono::{DateTime, NaiveDate, Utc};
+use margin_notebook::template;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::postgres::{PgQueryResult, PgRow};

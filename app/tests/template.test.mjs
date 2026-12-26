@@ -4,8 +4,8 @@ import { test } from 'node:test';
 import { notebookMarkdown } from '../src/lib/highlight.ts';
 import { BUILT_IN_TEMPLATE, isBlank, MAX_TEMPLATE, notebook, notebookFromTemplate, templateProblem } from '../src/lib/template.ts';
 
-// The server has the same cases (`exports.rs`).
-const cases = JSON.parse(readFileSync(new URL('../../server/src/template_cases.json', import.meta.url), 'utf8'));
+// The server has the same cases (`notebook/src/lib.rs`).
+const cases = JSON.parse(readFileSync(new URL('../../notebook/src/template_cases.json', import.meta.url), 'utf8'));
 const TIME = '2026-01-05T23:30:00.000Z';
 const document = (d = {}) => ({ title: 'T', author: null, url: null, site_name: null, note: null, tags: [], published_at: null, saved_at: TIME, ...d });
 const highlight = (h) => ({ note: null, tags: [], color: 'yellow', created_at: TIME, ...h });

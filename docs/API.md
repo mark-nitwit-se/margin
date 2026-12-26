@@ -1,6 +1,6 @@
 # The Margin API
 
-With an API token, a script or an app can save links to your library, and read it if you allow that. This document describes everything that a token opens.
+With an API token, a script or an app can save links to your library, and read it if you allow that. This document describes everything that a token opens. The [command line tool](CLI.md) uses it.
 
 ## Make a token
 

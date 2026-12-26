@@ -1,0 +1,19 @@
+[package]
+name = "margin-cli"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-or-later"
+description = "The command line tool of Margin: save links, read the library, export highlights"
+
+[[bin]]
+name = "margin"
+path = "src/main.rs"
+
+[dependencies]
+margin-notebook = { path = "../notebook" }
+# With the certificates of the system: many people who run their own server have a certificate authority of their own.
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls-native-roots", "gzip"] }
+serde_json = "1"
+chrono = { version = "0.4", default-features = false, features = ["alloc"] }
+# Reads the token without showing it, on every system.
+rpassword = "7"

@@ -171,8 +171,8 @@ export const pageOfOffset = ({ pages }: Pick<Flat, 'pages'>, offset: number): nu
 
 /**
  * A tag as one word with a `#`, which Obsidian reads: spaces and signs that end a tag there become a `-`, one for several of
- * them. Null if only signs are left: `#` alone would be a heading. `markdown_tag` in `server/src/exports.rs` has the same rule,
- * and `server/src/markdown_tags.json` the cases for the tests of both.
+ * them. Null if only signs are left: `#` alone would be a heading. `markdown_tag` in `notebook/src/lib.rs` has the same rule,
+ * and `notebook/src/markdown_tags.json` the cases for the tests of both.
  */
 export function markdownTag(tag: string): string | null {
   const word = tag.split(/[\s\u0085!-,.:-@[-^`{-~\u2010-\u2027\u2030-\u205e]+/).filter(Boolean).join('-');
@@ -181,7 +181,7 @@ export function markdownTag(tag: string): string | null {
 
 /**
  * An image in Markdown, with the address of the original site. Its description is on one line, and nothing in it or in the address ends
- * the image too early. `markdown_image` in `server/src/exports.rs` has the same rule, and `server/src/markdown_images.json` the cases for
+ * the image too early. `markdown_image` in `notebook/src/lib.rs` has the same rule, and `notebook/src/markdown_images.json` the cases for
  * the tests of both.
  */
 export function markdownImage(text: string, address: string): string {
@@ -205,7 +205,7 @@ export const markdownTags = (tags: string[]): string => [...new Set(tags.map(mar
 
 /**
  * The Notebook of a document as Markdown, in the built-in format. `template.ts` has the one for the user's own. The server has the same rule for the export of all highlights:
- * `notebook_markdown` in `server/src/exports.rs`. Change both together.
+ * `notebook_markdown` in `notebook/src/lib.rs`. Change both together.
  */
 export function notebookMarkdown(title: string, url: string | null, note: string | null, highlights: Pick<Highlight, 'text' | 'note' | 'tags' | 'image' | 'page' | 'text_page'>[]): string {
   let out = `# ${title}\n\n`;

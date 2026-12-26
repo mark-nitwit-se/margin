@@ -1,0 +1,12 @@
+[package]
+name = "margin-notebook"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-or-later"
+description = "The highlights of a document as a Markdown file, for the server and the command line tool"
+
+# Keep this small: the command line tool gets everything that is here.
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["alloc"] }
+serde_json = "1"
+unicode-normalization = "0.1.26"

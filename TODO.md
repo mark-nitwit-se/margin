@@ -60,9 +60,12 @@ BookOrbit is the model for how the project is packaged and run, as well as for t
 
 ### Sharing and integrations
 
-- [ ] **Command line tool** for save, list and export.
-- [ ] **Exports with an API token.** Closed to tokens today, because a ticket is a second key. A script can read the documents and highlights one by one. `GET /api/v1/highlights` gives the newest 500 and has no pages.
-- [ ] **Sync of highlights to note tools.** Settings has a ZIP with one Markdown file for each document, which Obsidian can read. Left: keep a folder up to date by itself, and export only what is new.
+- [ ] **Ready programs of the command line tool** (`margin`, `docs/CLI.md`) for macOS, Linux and Windows, and a Homebrew formula. Today it needs `cargo install --locked --path cli`. Completions for shells too.
+- [ ] **An address for each document in the web app.** It has none today: every document is at the address of the app. With one, the tool can get `margin open <id>`, and links to a document can go in notes.
+- [ ] **The command line tool on Windows and Linux.** It is only tried on macOS. Its tests must run in CI on Linux at least: hidden typing of the token, the place of the settings, the names of files.
+- [ ] **`margin show` with a short id reads the whole list,** because the API knows only whole ids. A parameter for the start of an id would do.
+- [ ] **Exports with an API token.** Closed to tokens today, because a ticket is a second key. `margin export` reads the documents and highlights one by one, and does not see documents with only a note. It cannot read the template in the settings, so it has `--template <file>`. `GET /api/v1/highlights` gives the newest 500 and has no pages.
+- [ ] **Sync of highlights to note tools.** Settings has a ZIP with one Markdown file for each document, which Obsidian can read. `margin export` brings a folder up to date when somebody runs it, and asks for the highlights of every document each time. Left: do it by itself, and ask only for what is new.
 - [ ] **Send to Kindle.**
 - [ ] **Public link** to an annotated article, and a shared bundle of a view.
 
