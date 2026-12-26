@@ -42,6 +42,7 @@ A self-hosted read-later app in the style of Readwise Reader: save links, PDFs a
 | `server/src/auth.rs` | Who asks: sessions, tokens, password hashes, limits on attempts, and the gates in front of the routes |
 | `server/src/accounts.rs` | Handlers for setup, sign-in, invitations, reset links, the own account, and the admin section |
 | `server/src/net.rs` | The only HTTP client for addresses from users. It refuses private network addresses. |
+| `server/src/api_token_tests.rs` | What an API token can do, and that every other route refuses it |
 | `server/src/metadata_tests.rs` | Edits of metadata, and that no job overwrites them |
 | `server/src/isolation_tests.rs` | Tries every route as another user |
 | `server/src/filter.rs` | Query language of filtered views, compiled to SQL |
@@ -88,8 +89,9 @@ On this machine a hook blocks type checks, tests and builds unless the Bash time
 
 - **Many users, one server.** A user signs in with an email address and a password and gets a session token, which the client sends as `Authorization: Bearer`. There are no cookies. The database has only the hashes of tokens. `MARGIN_SETUP_TOKEN` is only for the first account. Until then the server has one unclaimed owner (a user without an email address), and the setup claims it with its library.
 - **Every query takes the user.** A query on something that belongs to a user has `user_id` in it, also when an earlier query checked the id. Something of another user is "not found" (404), exactly like an id that does not exist. Administrators have no exception: they manage accounts, never libraries.
-- **Routes** are added in `api::routes` with `Access::Public`, `User` or `Admin`. The gate comes from there. A new route also needs a case in `isolation_tests.rs`, and the tests fail until it has one.
+- **Routes** are added in `api::routes` with `Access::Public`, `User`, `UserOrToken` or `Admin`. The gate comes from there. Every route is closed to API tokens, except those with `UserOrToken`: their handler takes a `Caller` in place of a `User`, must show a token nothing of the library and change nothing that exists, and the route goes in the list `OPEN` in `api_token_tests.rs`. A new route also needs a case in `isolation_tests.rs`, and the tests fail until it has one.
 - **Fetching an address from a user** goes through `state.http` (`net::Fetcher`), never through a client of its own. It checks each redirect and the address that it connects to.
+- **API tokens** (`api_tokens`, made in Settings) are not sessions. They open two routes: `POST /api/documents` and `GET /api/token`. A save with a token answers the same for a new address and an existing one, and leaves an existing document as it is (`Again::Leave`). Tokens have no end, and a new password does not revoke them. Turning the user off deletes them.
 - **Never log** a password, a token or a link with a token in it.
 - **Database.** `state.db` is a connection pool, and requests run at the same time. Put changes that belong together in one transaction. When you read a row and then change it, lock it first (`FOR NO KEY UPDATE`, see `lock_doc`). A statement that changes many documents takes `db::lock(.., ManyDocuments)`, and adding links takes `AddLinks`. Lock a document before its job.
 - **SQL** uses `sqlx::query` with `$1` parameters, never the `query!` macros: a build must not need a database.

@@ -17,6 +17,8 @@ mod net;
 mod parser;
 mod pdf;
 #[cfg(test)]
+mod api_token_tests;
+#[cfg(test)]
 mod content_tests;
 #[cfg(test)]
 mod full_text_tests;

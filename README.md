@@ -65,7 +65,7 @@ To put a backup back:
 ./scripts/restore.sh backups/margin-20260131T031500Z
 ```
 
-This replaces the library of all users with the one in the backup, and asks first. Margin stops for a moment. If something goes wrong before the new library is complete, the current one stays. It needs free space for a second copy of the library while it works. Passwords are those from the time of the backup. On a new machine, get the code, put your `.env` in place, run `docker compose up -d`, then restore. Use the same version of Margin or a newer one.
+This replaces the library of all users with the one in the backup, and asks first. Margin stops for a moment. If something goes wrong before the new library is complete, the current one stays. It needs free space for a second copy of the library while it works. Passwords and API tokens are those from the time of the backup, so a token that you revoked after it works again. On a new machine, get the code, put your `.env` in place, run `docker compose up -d`, then restore. Use the same version of Margin or a newer one.
 
 The scripts are for the database in `docker-compose.yml`. With your own PostgreSQL, use its own tools.
 
@@ -78,7 +78,7 @@ docker compose exec app margin-server list-users                       # if you 
 docker compose exec app margin-server reset-password you@example.com
 ```
 
-It prints a new password and signs out all your devices. Sign in with it, then choose your own password in Settings. If the account is turned off, add `--enable`. Without Docker: `cargo run -p margin-server reset-password you@example.com`.
+It prints a new password and signs out all your devices. API tokens keep working. Sign in with it, then choose your own password in Settings. If the account is turned off, add `--enable`. Without Docker: `cargo run -p margin-server reset-password you@example.com`.
 
 ### Update from a version without accounts
 
@@ -143,10 +143,51 @@ To work on the UI in a browser, run `pnpm dev` and open http://localhost:5173.
 
 The extension in `extension/` saves the page in the current tab as the browser shows it, also when the page is behind a login. Load the folder in Chrome (`chrome://extensions`, Developer mode, Load unpacked), click the icon and sign in to your server. After that, a click or `Alt+Shift+S` saves the page. See `extension/README.md`.
 
+## Save from an iPhone
+
+A Shortcut in the share sheet sends the address of a page to your server. The phone must reach the server: use its public address with HTTPS, or your home network or a VPN.
+
+First make a key for it. In Margin, go to Settings, Account, API tokens and choose "New token". Copy the token, because Margin shows it only once. You can revoke it in the same place.
+
+The token is in the Shortcut as plain text, so it can do very little. With it, someone can:
+
+- add a link to your library, with a location and tags, at most 120 in 15 minutes
+- in that way, make your server read a page at a public address
+- see the name that you gave the token
+
+Nothing else. A token cannot read, change or delete what is in your library, and it does not say if a link was there already.
+
+Then build the Shortcut on the phone. The names can differ a little between versions of iOS.
+
+1. Open the Shortcuts app and make a new shortcut. Name it "Save to Margin".
+2. Open its details (the "i" button) and turn on "Show in Share Sheet". The shortcut now starts with "Receive ... input from Share Sheet". Choose URLs only.
+3. Add the action "Get Contents of URL". As the URL, type `https://your-server/api/documents`.
+4. Open the options of that action (the arrow) and set:
+   - Method: `POST`
+   - Headers: `Authorization` with the value `Bearer <token>` (the word Bearer, a space, then your token), and `Content-Type` with the value `application/json`
+   - Request Body: `JSON`, with one text field. Its key is `url` and its value is the variable "Shortcut Input".
+5. Optional: add the action "Show Notification" with the variable "Contents of URL", to see the answer of the server.
+
+To save a page, tap Share in Safari or another app and choose "Save to Margin". The answer is `{"saved":true}`, also when the page was in your library before. In that case nothing changes: the page keeps its place, and a page that Margin could not read is not tried again. For that, save it in the app or choose Retry there. "This API token does not work" means that the token is wrong or revoked.
+
+If a proxy with its own sign-in page is in front of the server, such as Cloudflare Access, the Shortcut cannot pass it without a rule for that.
+
+The same from a script:
+
+```bash
+curl -X POST https://your-server/api/documents \
+  -H 'Authorization: Bearer <token>' \
+  -H 'Content-Type: application/json' \
+  -d '{"url": "https://example.com/article"}'
+```
+
+`location` (`inbox`, `later`, `shortlist` or `archive`) and `tags` (a list of names) are optional fields. To test a token without saving anything, send `GET /api/token` with the same `Authorization` header: the answer has the name of the token.
+
 ## What works
 
 - Many users on one server: invitations, administrators and members, password reset links, open registration, a list of signed-in devices
 - A Chrome extension that saves the page as the browser shows it
+- API tokens, to save links from an iPhone Shortcut or a script
 - Save links (clean article text), upload PDFs, subscribe to RSS and Atom feeds
 - Library locations with three configurations: Triage, Shortlist, Classic
 - Feed with seen and unseen states, and folders for feeds

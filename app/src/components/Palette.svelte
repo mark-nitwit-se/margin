@@ -35,6 +35,7 @@
     { label: 'Copy images of older articles', run: () => app.navigate({ kind: 'settings', section: 'images' }) },
     { label: 'Open Settings', run: () => app.navigate({ kind: 'settings' }) },
     { label: `Your account (${app.user?.name})`, run: () => app.navigate({ kind: 'settings', tab: 'account' }) },
+    { label: 'API tokens', run: () => app.navigate({ kind: 'settings', tab: 'account', section: 'tokens' }) },
     ...(app.isAdmin ? [{ label: 'Manage people', run: () => app.navigate({ kind: 'settings', tab: 'people' }) }] : []),
     { label: 'Sign out', run: () => app.signOut() },
     { label: 'Undo', keys: app.keyOf('everywhere.undo'), run: () => app.undo() },

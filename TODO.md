@@ -29,6 +29,7 @@ BookOrbit is the model for how the project is packaged and run, as well as for t
 
 - [ ] **Browser extension for Firefox and Safari.** Today it is Chrome only.
 - [ ] **Browser extension in the Chrome Web Store.** Today people load the folder by hand.
+- [ ] **HTML and PDF uploads with an API token,** for the extension (it holds a session token today) or a script. First: a limit on the size and number of files, and a save must never touch an existing document (today the HTML goes into one that failed). The extension also moves documents, which is closed to tokens.
 - [ ] **Browser extension (save a selection).** Save the selected text as a highlight of the saved page.
 - [ ] **Browser extension (highlight on the live page).** A bar on the page with tags, a note and the location, and highlights that map back onto the saved copy.
 - [ ] **Email.** Two personal addresses, one that files into the Library and one into the Feed, for newsletters and forwarding. Newsletters keep the original layout as a second view.
@@ -38,7 +39,6 @@ BookOrbit is the model for how the project is packaged and run, as well as for t
 - [ ] **Markdown and HTML upload.** Today only PDFs can be uploaded.
 - [ ] **Full article for each new feed item.** A setting on a feed to fetch the full article of each new item, and to put new items in the Inbox. A later Instapaper feed needs it.
 - [ ] **Mobile share target.** Comes with the mobile apps.
-- [ ] **API tokens and an iPhone Shortcut.** A long-lived token that a user makes and revokes in Settings, and a documented Shortcut that saves from the share sheet. The phone must reach the server (Tailscale, the home network, or a public address).
 
 ### Reading
 
@@ -62,6 +62,7 @@ BookOrbit is the model for how the project is packaged and run, as well as for t
 
 - [ ] **Exports.** Documents as CSV, feeds as OPML, uploaded files as a ZIP, all highlights as Markdown.
 - [ ] **Documented public API.** The API exists; it has no reference and no stability promise.
+- [ ] **API tokens that can read.** A read scope that the user chooses, for scripts and exports. Today a token can only add links.
 - [ ] **Command line tool** for save, list and export.
 - [ ] **Export of highlights to note tools.** Obsidian first, because it is plain Markdown files.
 - [ ] **Send to Kindle.**
@@ -116,6 +117,7 @@ The phone layout was only seen in a browser pane of 375 and 320 px that emulates
 - [ ] The on-screen keyboard with a dialog open (Add a link, the palette, Edit metadata): the field and the buttons stay in reach. Safari must not zoom in on a field.
 - [ ] The notch and the home indicator: the top bar, the menu, the reader bar and the toasts stay clear of them, also when the bars of Safari come and go.
 - [ ] The menu: open it, scroll it, and close it with a tap beside it. The screen behind it must not scroll.
+- [ ] The Shortcut from "Save from an iPhone" in the README: build it step by step on a real iPhone, share a page from Safari and from another app, and look at the notification. Copy the token in Settings on the phone.
 - [ ] Scroll a list, the pinned views and a wide table with a finger, and zoom in with two fingers.
 
 ### Server

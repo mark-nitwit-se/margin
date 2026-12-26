@@ -4,7 +4,7 @@
 //! `user_id = ...` in it, or starts from a row that was found that way. The id of something that belongs to another user
 //! is the same as an id that does not exist: the answer is 404.
 
-use crate::auth::{self, User, UserId};
+use crate::auth::{self, Caller, User, UserId};
 use crate::error::{ApiResult, AppError};
 use crate::filter::{push, Arg};
 use crate::{accounts, blobs, content, db, digest, feeds, filter, full_text, import, jobs, parser, AppState};
@@ -29,8 +29,11 @@ use std::collections::{HashMap, HashSet};
 pub enum Access {
     /// Anyone, without a session. The handler must check a token or a password itself, or say nothing private.
     Public,
-    /// A user who is signed in.
+    /// A user who is signed in. An API token does not open these routes.
     User,
+    /// A user who is signed in, or an API token of a user. The handler takes a `Caller`. An API token can only add
+    /// links: its answers must show nothing of the library, and it must not change what is there.
+    UserOrToken,
     Admin,
 }
 
@@ -71,6 +74,7 @@ impl Routes<'_> {
         let route = match access {
             Access::Public => route,
             Access::User => route.route_layer(from_fn_with_state(self.state.clone(), auth::require_user)),
+            Access::UserOrToken => route.route_layer(from_fn_with_state(self.state.clone(), auth::require_user_or_token)),
             Access::Admin => route.route_layer(from_fn_with_state(self.state.clone(), auth::require_admin)),
         };
         self.router = self.router.route(path, route);
@@ -89,7 +93,7 @@ const MAX_HTML_BODY: usize = 12 * 1024 * 1024;
 
 /// The API, and the list of its routes. Add a route here only, with `add`.
 pub fn routes(state: &AppState) -> (Router<AppState>, Vec<Route>) {
-    use Access::{Admin, Public, User};
+    use Access::{Admin, Public, User, UserOrToken};
     const GET: Method = Method::GET;
     const POST: Method = Method::POST;
     const PUT: Method = Method::PUT;
@@ -114,6 +118,10 @@ pub fn routes(state: &AppState) -> (Router<AppState>, Vec<Route>) {
         .add(User, GET, "/api/me/sessions", accounts::list_sessions)
         .add(User, POST, "/api/me/sessions/end-others", accounts::end_other_sessions)
         .add(User, DELETE, "/api/me/sessions/{id}", accounts::end_session)
+        .add(User, GET, "/api/account/tokens", accounts::list_tokens)
+        .add(User, POST, "/api/account/tokens", accounts::create_token)
+        .add(User, DELETE, "/api/account/tokens/{id}", accounts::revoke_token)
+        .add(UserOrToken, GET, "/api/token", accounts::read_token)
         .add(Admin, GET, "/api/admin/users", accounts::list_users)
         .add(Admin, PATCH, "/api/admin/users/{id}", accounts::update_user)
         .add(Admin, DELETE, "/api/admin/users/{id}", accounts::delete_user)
@@ -126,7 +134,7 @@ pub fn routes(state: &AppState) -> (Router<AppState>, Vec<Route>) {
         .add(User, GET, "/api/counts", counts)
         .add(User, GET, "/api/digest", digest::get_digest)
         .add(User, GET, "/api/documents", list_documents)
-        .add(User, POST, "/api/documents", save_document)
+        .add(UserOrToken, POST, "/api/documents", save_document)
         .add_with_limit(User, POST, "/api/documents/html", save_html, MAX_HTML_BODY)
         .add_with_limit(User, POST, "/api/documents/upload", upload_document, MAX_UPLOAD)
         .add(User, POST, "/api/documents/bulk-move", bulk_move)
@@ -431,13 +439,31 @@ fn valid_location(loc: &str) -> bool {
     matches!(loc, "inbox" | "later" | "shortlist" | "archive" | "feed")
 }
 
-async fn save_document(State(state): State<AppState>, user: User, Json(body): Json<SaveBody>) -> ApiResult<Json<Doc>> {
+async fn save_document(State(state): State<AppState>, caller: Caller, Json(body): Json<SaveBody>) -> ApiResult<Json<SaveAnswer>> {
+    if let Some(token) = &caller.api_token {
+        state.auth.attempt(&auth::TOKEN_SAVES, &token.id)?;
+        // No feed made such a document, and the Feed is not a place to save to.
+        if body.location.as_deref() == Some("feed") {
+            return Err(unknown_location());
+        }
+    }
     let mut url = body.url.trim().to_string();
     if !url.starts_with("http://") && !url.starts_with("https://") {
         url = format!("https://{url}");
     }
     url::Url::parse(&url).map_err(|_| AppError::bad_request("this is not a valid address"))?;
-    Ok(Json(save_page(&state, &user, &url, body.location, &body.tags, None).await?.doc))
+    let again = if caller.api_token.is_some() { Again::Leave } else { Again::Bump };
+    let saved = save_page(&state, &caller.id, &url, body.location, &body.tags, None, again).await?;
+    Ok(Json(if caller.api_token.is_some() { SaveAnswer::Token { saved: true } } else { SaveAnswer::Doc(saved.doc) }))
+}
+
+/// The answer to a save of a link.
+#[derive(Serialize)]
+#[serde(untagged)]
+enum SaveAnswer {
+    Doc(Doc),
+    /// For an API token. It is the same for a new address and for one that is in the library already.
+    Token { saved: bool },
 }
 
 #[derive(Deserialize)]
@@ -463,6 +489,19 @@ struct Saved {
     already_saved: bool,
 }
 
+/// What a save does with a document that is in the library already.
+#[derive(PartialEq)]
+enum Again {
+    /// It moves to the top of its list, and is read again if it failed.
+    Bump,
+    /// Nothing at all.
+    Leave,
+}
+
+fn unknown_location() -> AppError {
+    AppError::bad_request("unknown location")
+}
+
 /// Saves a page from its HTML, for pages that the server cannot read by itself: behind a login, or made by a script.
 async fn save_html(State(state): State<AppState>, user: User, body: Result<Json<SaveHtmlBody>, JsonRejection>) -> ApiResult<Json<Saved>> {
     let too_large = || AppError::bad_request(format!("This page is too large. Margin accepts pages up to {} MB.", MAX_HTML / (1024 * 1024)));
@@ -482,39 +521,49 @@ async fn save_html(State(state): State<AppState>, user: User, body: Result<Json<
         return Err(AppError::bad_request("This page is empty."));
     }
     let title = body.title.map(|t| db::clean(t).trim().to_string()).filter(|t| !t.is_empty());
-    Ok(Json(save_page(&state, &user, &url, body.location, &[], Some(SuppliedPage { html, title })).await?))
+    Ok(Json(save_page(&state, &user.id, &url, body.location, &[], Some(SuppliedPage { html, title }), Again::Bump).await?))
 }
 
 /// Adds a page to the library of the user, and the job that reads it: from the web, or from the HTML that the client sent.
-async fn save_page(state: &AppState, user: &User, url: &str, location: Option<String>, tags: &[String], page: Option<SuppliedPage>) -> ApiResult<Saved> {
+async fn save_page(
+    state: &AppState,
+    user: &UserId,
+    url: &str,
+    location: Option<String>,
+    tags: &[String],
+    page: Option<SuppliedPage>,
+    again: Again,
+) -> ApiResult<Saved> {
     let location = location.unwrap_or_else(|| "inbox".into());
     if !valid_location(&location) {
-        return Err(AppError::bad_request("unknown location"));
+        return Err(unknown_location());
     }
 
     let mut tx = state.db.begin().await?;
     // Two saves of the same address at the same time must not make two documents.
-    db::lock(&mut tx, db::Lock::AddLinks, &user.id).await?;
+    db::lock(&mut tx, db::Lock::AddLinks, user).await?;
 
-    // A document that is saved again moves to the top of its list. If it failed before, Margin tries it again.
     let existing: Option<(String, String, String)> = sqlx::query_as(
         "SELECT id, status, category FROM documents WHERE url = $1 AND user_id = $2 AND deleted_at IS NULL AND location != 'feed'
          ORDER BY saved_at DESC, id LIMIT 1 FOR NO KEY UPDATE",
     )
     .bind(url)
-    .bind(&user.id)
+    .bind(user)
     .fetch_optional(&mut *tx)
     .await?;
     let now = db::now();
     // A PDF (from an import) is read from its file, never from the HTML around it.
     let already_saved = existing.as_ref().is_some_and(|(_, status, category)| status != "failed" || category == "pdf");
     let id = if let Some((id, status, category)) = existing {
-        sqlx::query("UPDATE documents SET saved_at = $1, updated_at = $1 WHERE id = $2 AND user_id = $3").bind(now).bind(&id).bind(&user.id).execute(&mut *tx).await?;
+        if again == Again::Leave {
+            return Ok(Saved { doc: load_doc(&mut tx, user, &id, false).await?, already_saved });
+        }
+        sqlx::query("UPDATE documents SET saved_at = $1, updated_at = $1 WHERE id = $2 AND user_id = $3").bind(now).bind(&id).bind(user).execute(&mut *tx).await?;
         if status == "failed" {
-            sqlx::query("UPDATE documents SET status = 'processing', error = NULL WHERE id = $1 AND user_id = $2").bind(&id).bind(&user.id).execute(&mut *tx).await?;
+            sqlx::query("UPDATE documents SET status = 'processing', error = NULL WHERE id = $1 AND user_id = $2").bind(&id).bind(user).execute(&mut *tx).await?;
             match page {
-                Some(page) if !already_saved => enqueue_supplied(&mut tx, &user.id, &id, url, page).await?,
-                _ => enqueue_for(&mut tx, &user.id, &id, &category).await?,
+                Some(page) if !already_saved => enqueue_supplied(&mut tx, user, &id, url, page).await?,
+                _ => enqueue_for(&mut tx, user, &id, &category).await?,
             }
         }
         id
@@ -531,7 +580,7 @@ async fn save_page(state: &AppState, user: &User, url: &str, location: Option<St
         .bind(parser::host_of(url))
         .bind(location)
         .bind(now)
-        .bind(&user.id)
+        .bind(user)
         .bind(title)
         .execute(&mut *tx)
         .await?;
@@ -539,14 +588,14 @@ async fn save_page(state: &AppState, user: &User, url: &str, location: Option<St
         db::index_doc(&mut tx, &id, title, None, "").await?;
         match &page {
             // The title in the payload is provisional: the title that Margin finds in the page replaces it.
-            Some(page) => jobs::enqueue_html(&mut tx, &user.id, &id, &page.html, Some(&jobs::article_payload(title)), now).await?,
+            Some(page) => jobs::enqueue_html(&mut tx, user, &id, &page.html, Some(&jobs::article_payload(title)), now).await?,
             None => {
-                jobs::enqueue(&mut tx, &user.id, jobs::FETCH_ARTICLE, &id, None, now).await?;
+                jobs::enqueue(&mut tx, user, jobs::FETCH_ARTICLE, &id, None, now).await?;
             }
         }
         id
     };
-    let doc = load_doc(&mut tx, &user.id, &id, false).await?;
+    let doc = load_doc(&mut tx, user, &id, false).await?;
     tx.commit().await?;
     state.jobs.notify_one();
     Ok(Saved { doc, already_saved })

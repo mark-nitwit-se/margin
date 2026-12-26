@@ -4,6 +4,7 @@
   import { app } from '../lib/state.svelte';
   import type { Device } from '../lib/types';
   import { relativeDate } from '../lib/util';
+  import ApiTokens from './ApiTokens.svelte';
   import ConfirmDialog from './ConfirmDialog.svelte';
   import PasswordInput from './PasswordInput.svelte';
 
@@ -133,6 +134,8 @@
   </ul>
   {#if others}<div><button class="btn" onclick={endOthers}>Sign out everywhere else</button></div>{/if}
 </section>
+
+<ApiTokens />
 
 <section>
   <div class="eyebrow">Delete my account</div>

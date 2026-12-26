@@ -1,5 +1,5 @@
 import type {
-  AccountLink, Counts, Device, Digest, Doc, Feed, FullText, Highlight, ImportRecord, ImportSummary, Invite, NewLink, Person, Role, SavedView, ServerStatus, Settings, SignedIn, Tag, User,
+  AccountLink, ApiToken, Counts, Device, Digest, Doc, Feed, FullText, Highlight, ImportRecord, ImportSummary, Invite, NewLink, Person, Role, SavedView, ServerStatus, Settings, SignedIn, Tag, User,
 } from './types';
 
 export const isTauri = '__TAURI_INTERNALS__' in window;
@@ -117,6 +117,10 @@ export const api = {
   devices: () => req<Device[]>('GET', '/api/me/sessions'),
   endDevice: (id: string) => req<unknown>('DELETE', `/api/me/sessions/${id}`),
   endOtherDevices: () => req<{ ended: number }>('POST', '/api/me/sessions/end-others'),
+  tokens: () => req<ApiToken[]>('GET', '/api/account/tokens'),
+  /** The answer has the token itself, this one time only. */
+  createToken: (name: string) => req<ApiToken & { token: string }>('POST', '/api/account/tokens', { name }),
+  revokeToken: (id: string) => req<unknown>('DELETE', `/api/account/tokens/${id}`),
 
   people: () => req<Person[]>('GET', '/api/admin/users'),
   updatePerson: (id: string, patch: { role?: Role; disabled?: boolean }) => req<unknown>('PATCH', `/api/admin/users/${id}`, patch),

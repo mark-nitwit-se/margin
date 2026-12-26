@@ -223,6 +223,16 @@ export interface Device {
   last_used_at: string;
 }
 
+/** A key for a Shortcut or a script, which can only add links. */
+export interface ApiToken {
+  id: string;
+  name: string;
+  /** The last characters of the token. */
+  hint: string;
+  created_at: string;
+  last_used_at: string | null;
+}
+
 /** A user as an admin sees them. */
 export interface Person extends User {
   you: boolean;
@@ -265,6 +275,6 @@ export type View =
   | { kind: 'highlights' }
   | { kind: 'trash' }
   | { kind: 'feeds' }
-  /** `section` is a part of the General tab to scroll to. */
-  | { kind: 'settings'; tab?: SettingsTab; section?: 'images' }
+  /** `section` is a part of the tab to scroll to: 'images' on General, 'tokens' on Account. */
+  | { kind: 'settings'; tab?: SettingsTab; section?: 'images' | 'tokens' }
   | { kind: 'import' };

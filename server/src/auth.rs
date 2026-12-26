@@ -2,7 +2,10 @@
 //!
 //! A sign-in makes a session. Its token is a long random text that the client sends as `Authorization: Bearer`. The
 //! database has only the SHA-256 hash of a token, which is enough because the token has 256 random bits. Passwords are
-//! hashed with argon2id. No password and no session token ever goes to the log.
+//! hashed with argon2id. No password and no token ever goes to the log.
+//!
+//! An API token is a key that a user makes for a phone Shortcut or a script. It is not a session: only the routes with
+//! `Access::UserOrToken` look at API tokens at all. For every other route it is a token that nobody knows.
 
 use crate::error::AppError;
 use crate::{db, AppState};
@@ -60,6 +63,21 @@ impl User {
 #[derive(Debug, Clone)]
 pub struct Admin(pub User);
 
+/// Who sent a request that an API token can make too. It says whose library it is, and has no session and no role. The
+/// gates give a request either a `User` or a `Caller`, so a handler that takes a `User` never runs for an API token.
+#[derive(Debug, Clone)]
+pub struct Caller {
+    pub id: UserId,
+    /// The API token of this request. Nothing if the request has a session.
+    pub api_token: Option<ApiToken>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ApiToken {
+    pub id: String,
+    pub name: String,
+}
+
 /// The gate for the routes of users. Without a session, the request ends here, before its body is read.
 pub async fn require_user(State(state): State<AppState>, mut req: Request, next: Next) -> Result<Response, AppError> {
     let user = authenticate(&state, req.headers()).await?;
@@ -77,6 +95,17 @@ pub async fn require_admin(State(state): State<AppState>, mut req: Request, next
     Ok(next.run(req).await)
 }
 
+/// The gate for the few routes that an API token opens too.
+pub async fn require_user_or_token(State(state): State<AppState>, mut req: Request, next: Next) -> Result<Response, AppError> {
+    let caller = if bearer(req.headers()).is_some_and(|t| t.starts_with(API_TOKEN_PREFIX)) {
+        authenticate_api_token(&state, req.headers()).await?
+    } else {
+        Caller { id: authenticate(&state, req.headers()).await?.id, api_token: None }
+    };
+    req.extensions_mut().insert(caller);
+    Ok(next.run(req).await)
+}
+
 fn only_admins() -> AppError {
     AppError::forbidden("Only an administrator of this server can do this.")
 }
@@ -86,6 +115,13 @@ impl<S: Send + Sync> FromRequestParts<S> for User {
     /// The gate has put the user in the request. A handler behind no gate gets no user.
     async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<User, AppError> {
         parts.extensions.get::<User>().cloned().ok_or_else(signed_out)
+    }
+}
+
+impl<S: Send + Sync> FromRequestParts<S> for Caller {
+    type Rejection = AppError;
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Caller, AppError> {
+        parts.extensions.get::<Caller>().cloned().ok_or_else(signed_out)
     }
 }
 
@@ -104,6 +140,13 @@ pub fn new_token() -> String {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes).expect("the system gives random numbers");
     bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// What an API token starts with. A session token never does: it has only the digits of a hexadecimal number.
+pub const API_TOKEN_PREFIX: &str = "margin_";
+
+pub fn new_api_token() -> String {
+    format!("{API_TOKEN_PREFIX}{}", new_token())
 }
 
 pub fn hash_token(token: &str) -> Vec<u8> {
@@ -126,9 +169,14 @@ fn signed_out() -> AppError {
     AppError::unauthorized("Your session has ended. Sign in again.")
 }
 
+/// The token of a request. This header is the only place where it can be.
+fn bearer(headers: &HeaderMap) -> Option<&str> {
+    let token = headers.get(header::AUTHORIZATION)?.to_str().ok()?.strip_prefix("Bearer ")?;
+    Some(token).filter(|t| !t.is_empty())
+}
+
 async fn authenticate(state: &AppState, headers: &HeaderMap) -> Result<User, AppError> {
-    let token = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer "));
-    let token = token.filter(|t| !t.is_empty()).ok_or_else(signed_out)?;
+    let token = bearer(headers).ok_or_else(signed_out)?;
     let now = db::now();
     let mut conn = state.db.acquire().await?;
     let row: Option<(String, DateTime<Utc>, UserId, String, String, String)> = sqlx::query_as(
@@ -152,6 +200,28 @@ async fn authenticate(state: &AppState, headers: &HeaderMap) -> Result<User, App
     Ok(User { id, email, name, role, session })
 }
 
+/// Finds the user of an API token, for the routes that a token opens. Every failure gives the same answer.
+async fn authenticate_api_token(state: &AppState, headers: &HeaderMap) -> Result<Caller, AppError> {
+    // Only the prefix decides who gets this text, and everyone knows the prefix.
+    let bad_token = || AppError::unauthorized("This API token does not work. Make a new one in Settings.");
+    let token = bearer(headers).ok_or_else(bad_token)?;
+    let now = db::now();
+    let mut conn = state.db.acquire().await?;
+    let row: Option<(String, String, Option<DateTime<Utc>>, UserId)> = sqlx::query_as(
+        "SELECT t.id, t.name, t.last_used_at, u.id FROM api_tokens t JOIN users u ON u.id = t.user_id
+         WHERE t.token_hash = $1 AND u.disabled_at IS NULL AND u.email IS NOT NULL",
+    )
+    .bind(hash_token(token))
+    .fetch_optional(&mut *conn)
+    .await?;
+    let (token_id, name, last_used, id) = row.ok_or_else(bad_token)?;
+    if last_used.is_none_or(|t| now - t > Duration::minutes(TOUCH_MINUTES)) {
+        sqlx::query("UPDATE api_tokens SET last_used_at = $1 WHERE id = $2 AND user_id = $3").bind(now).bind(&token_id).bind(&id).execute(&mut *conn).await?;
+        sqlx::query("UPDATE users SET last_active_at = $1 WHERE id = $2").bind(now).bind(&id).execute(&mut *conn).await?;
+    }
+    Ok(Caller { id, api_token: Some(ApiToken { id: token_id, name }) })
+}
+
 /// Makes a session and returns its token. This is the only time that the token is known.
 pub async fn start_session(conn: &mut PgConnection, user: &UserId, device: &str) -> sqlx::Result<String> {
     let token = new_token();
@@ -169,7 +239,7 @@ pub async fn start_session(conn: &mut PgConnection, user: &UserId, device: &str)
     Ok(token)
 }
 
-/// Removes sessions and links that are over.
+/// Removes sessions and links that are over. API tokens have no end, so they stay.
 pub async fn prune(conn: &mut PgConnection) -> sqlx::Result<()> {
     let now = db::now();
     sqlx::query("DELETE FROM sessions WHERE expires_at <= $1").bind(now).execute(&mut *conn).await?;
@@ -367,6 +437,8 @@ pub const LINKS: Limit = Limit::new("links", 30, 15);
 pub const REGISTER: Limit = Limit::new("register", 10, 60);
 /// Wrong passwords of a user who is signed in, for a new password or to delete the account.
 pub const OWN_PASSWORD: Limit = Limit::new("own password", 10, 15);
+/// Saves with one API token, also those that were refused. It keeps a token that was stolen from filling the library.
+pub const TOKEN_SAVES: Limit = Limit::new("token saves", 120, 15);
 
 /// The address of the client, for the limits.
 pub struct Client(pub String);

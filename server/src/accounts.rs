@@ -4,12 +4,13 @@
 //! An admin manages accounts. No handler here gives an admin anything from the library of another user, only how many
 //! documents there are and how much space the files take.
 
-use crate::auth::{self, Admin, Client, User, UserId};
+use crate::auth::{self, Admin, Caller, Client, User, UserId};
 use crate::db::{self, Lock, ServerLock};
 use crate::error::{ApiResult, AppError};
 use crate::AppState;
 use axum::extract::{Path, State};
 use axum::http::{header, HeaderMap};
+use axum::response::IntoResponse;
 use axum::Json;
 use chrono::{DateTime, Duration, Utc};
 use serde::Deserialize;
@@ -18,6 +19,8 @@ use sqlx::{PgConnection, PgPool};
 
 const INVITE_DAYS: i64 = 7;
 const RESET_HOURS: i64 = 24;
+/// The most API tokens that a user can have.
+const MAX_TOKENS: i64 = 20;
 
 // ---------------------------------------------------------------- checks
 
@@ -334,7 +337,8 @@ pub async fn reset_password(State(state): State<AppState>, client: Client, heade
     Ok(Json(answer))
 }
 
-/// Changes a password. The other sessions of the user end, and so do reset links that were not used.
+/// Changes a password. The other sessions of the user end, and so do reset links that were not used. API tokens stay:
+/// they are keys of their own, and the user revokes them one by one.
 async fn set_password(tx: &mut PgConnection, user: &UserId, hash: &str, keep_session: Option<&str>) -> sqlx::Result<()> {
     sqlx::query("UPDATE users SET password_hash = $1 WHERE id = $2").bind(hash).bind(user).execute(&mut *tx).await?;
     end_sessions(tx, user, keep_session).await?;
@@ -438,6 +442,73 @@ pub async fn delete_me(State(state): State<AppState>, user: User, Json(body): Js
     Ok(Json(json!({ "ok": true })))
 }
 
+// ---------------------------------------------------------------- API tokens
+
+/// The API tokens of the user, without the tokens themselves: nobody can see those again.
+pub async fn list_tokens(State(state): State<AppState>, user: User) -> ApiResult<Json<Vec<Value>>> {
+    let rows: Vec<(String, String, String, DateTime<Utc>, Option<DateTime<Utc>>)> =
+        sqlx::query_as("SELECT id, name, hint, created_at, last_used_at FROM api_tokens WHERE user_id = $1 ORDER BY created_at DESC, id")
+            .bind(&user.id)
+            .fetch_all(&state.db)
+            .await?;
+    let row = |(id, name, hint, created, used): (String, String, String, DateTime<Utc>, Option<DateTime<Utc>>)| {
+        json!({ "id": id, "name": name, "hint": hint, "created_at": db::ts(created), "last_used_at": used.map(db::ts) })
+    };
+    Ok(Json(rows.into_iter().map(row).collect()))
+}
+
+#[derive(Deserialize)]
+pub struct TokenBody {
+    name: String,
+}
+
+/// Makes an API token. The answer is the only place where the token ever is.
+pub async fn create_token(State(state): State<AppState>, user: User, Json(body): Json<TokenBody>) -> ApiResult<impl IntoResponse> {
+    let name = db::clean(&body.name).trim().to_string();
+    if name.is_empty() {
+        return Err(AppError::bad_request("Type a name for the token."));
+    }
+    if name.chars().count() > 60 {
+        return Err(AppError::bad_request("The name of a token can have at most 60 characters."));
+    }
+    let mut tx = state.db.begin().await?;
+    // One request at a time for each user, so that the count is right. An admin can turn the user off at the same moment,
+    // which deletes the tokens: none must come after that.
+    sqlx::query("SELECT 1 FROM users WHERE id = $1 AND disabled_at IS NULL FOR NO KEY UPDATE").bind(&user.id).fetch_one(&mut *tx).await?;
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM api_tokens WHERE user_id = $1").bind(&user.id).fetch_one(&mut *tx).await?;
+    if count >= MAX_TOKENS {
+        return Err(AppError::bad_request(format!("You can have at most {MAX_TOKENS} API tokens. Revoke one that you do not use.")));
+    }
+    let (id, token, now) = (uuid::Uuid::new_v4().to_string(), auth::new_api_token(), db::now());
+    let hint = &token[token.len() - 4..];
+    sqlx::query("INSERT INTO api_tokens (id, user_id, name, token_hash, hint, created_at) VALUES ($1, $2, $3, $4, $5, $6)")
+        .bind(&id)
+        .bind(&user.id)
+        .bind(&name)
+        .bind(auth::hash_token(&token))
+        .bind(hint)
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    let answer = json!({ "id": id, "name": name, "hint": hint, "created_at": db::ts(now), "last_used_at": null, "token": token });
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(answer)))
+}
+
+pub async fn revoke_token(State(state): State<AppState>, user: User, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    let done = sqlx::query("DELETE FROM api_tokens WHERE id = $1 AND user_id = $2").bind(&id).bind(&user.id).execute(&state.db).await?;
+    if done.rows_affected() == 0 {
+        return Err(AppError::not_found());
+    }
+    Ok(Json(json!({ "ok": true })))
+}
+
+/// Lets a person test a token. It gives the name of the token only: the email address is half of a sign-in, and the token
+/// can be in the wrong hands. For a session, `token` is null.
+pub async fn read_token(caller: Caller) -> Json<Value> {
+    Json(json!({ "token": caller.api_token.map(|t| t.name) }))
+}
+
 // ---------------------------------------------------------------- deleting a user
 
 /// Deletes a user with their library and their files. The last admin stays while there are other users. When the only
@@ -499,7 +570,7 @@ async fn remove_user_rows(state: &AppState, id: &UserId) -> Result<(Vec<Option<S
     db::lock(&mut tx, Lock::ManyDocuments, id).await?;
     let files = sqlx::query_scalar("DELETE FROM documents WHERE user_id = $1 RETURNING file_path").bind(id).fetch_all(&mut *tx).await?;
     sqlx::query("DELETE FROM feeds WHERE user_id = $1").bind(id).execute(&mut *tx).await?;
-    // Sessions, views, imports, settings, digests and links go with the user.
+    // Sessions, API tokens, views, imports, settings, digests and links go with the user.
     sqlx::query("DELETE FROM users WHERE id = $1").bind(id).execute(&mut *tx).await?;
     if !others {
         let owner = UserId::from(uuid::Uuid::new_v4().to_string().as_str());
@@ -587,6 +658,7 @@ pub async fn update_user(State(state): State<AppState>, admin: Admin, Path(id): 
         .await?;
     if new_disabled {
         end_sessions(&mut tx, &id, None).await?;
+        sqlx::query("DELETE FROM api_tokens WHERE user_id = $1").bind(&id).execute(&mut *tx).await?;
         sqlx::query("DELETE FROM account_links WHERE user_id = $1").bind(&id).execute(&mut *tx).await?;
     }
     tx.commit().await?;

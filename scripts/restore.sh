@@ -103,4 +103,4 @@ in_app 'find /data -mindepth 1 -maxdepth 1 ! -name .restore -exec rm -rf {} +
 trap - EXIT
 compose up -d --wait app </dev/null || fail "the backup is restored, but the app does not start. See: docker compose logs app"
 sql <<<'DROP DATABASE margin_before_restore WITH (FORCE);' || fail "the backup is restored and Margin runs, but the old database margin_before_restore could not be deleted"
-echo "Restored $backup. Margin runs again. Passwords and sessions are as they were at the time of the backup."
+echo "Restored $backup. Margin runs again. Passwords, sessions and API tokens are as they were at the time of the backup."

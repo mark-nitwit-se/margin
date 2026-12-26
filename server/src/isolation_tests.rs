@@ -32,6 +32,8 @@ struct Person {
     feed: String,
     import: i64,
     session: String,
+    /// An API token, and its id.
+    api_token: (String, String),
 }
 
 fn password_hash() -> String {
@@ -70,6 +72,8 @@ async fn person(s: &TestServer, name: &str, role: &str) -> Person {
     let highlight = json!({ "text": format!("{mark} words"), "note": mark, "start_offset": 0, "end_offset": 3 });
     let highlight = made(s.json(t, "POST", &format!("/api/documents/{ready}/highlights"), highlight).await);
     let view = made(s.json(t, "POST", "/api/views", json!({ "name": mark, "query": "tag:shared", "show_count": true })).await);
+    let (_, key) = s.json(t, "POST", "/api/account/tokens", json!({ "name": mark })).await;
+    let api_token = (key["token"].as_str().unwrap().to_string(), key["id"].as_str().unwrap().to_string());
     s.json(t, "PUT", "/api/settings", json!({ "font": mark })).await;
     let import: Value = serde_json::from_str(&s.send(t, "POST", "/api/import", import_file(&mark)).await.1).unwrap();
     let import = import["import_id"].as_i64().unwrap();
@@ -101,7 +105,7 @@ async fn person(s: &TestServer, name: &str, role: &str) -> Person {
     let digest = s.json(t, "GET", &digest, json!(null)).await.1;
     assert_eq!(digest["items"].as_array().map(Vec::len), Some(2), "{digest}");
     let session = sqlx::query_scalar("SELECT id FROM sessions WHERE user_id = $1").bind(&id).fetch_one(&mut *conn).await.unwrap();
-    Person { id, token, mark, ready, failed, trashed, pdf, item, highlight, view, feed, import, session }
+    Person { id, token, mark, ready, failed, trashed, pdf, item, highlight, view, feed, import, session, api_token }
 }
 
 impl Person {
@@ -112,7 +116,7 @@ impl Person {
     /// Everything that must not be in an answer to someone else.
     fn secrets(&self) -> Vec<String> {
         let mut all = self.docs();
-        all.extend([&self.mark, &self.highlight, &self.view, &self.feed, &self.session, &self.token].map(String::clone));
+        all.extend([&self.mark, &self.highlight, &self.view, &self.feed, &self.session, &self.token, &self.api_token.0, &self.api_token.1].map(String::clone));
         all
     }
 }
@@ -135,6 +139,7 @@ async fn everything(s: &TestServer, user: &UserId) -> String {
         "SELECT to_jsonb(t) FROM user_settings t WHERE user_id = $1 ORDER BY key",
         "SELECT to_jsonb(t) FROM digests t WHERE user_id = $1 ORDER BY day",
         "SELECT to_jsonb(t) FROM sessions t WHERE user_id = $1 ORDER BY id",
+        "SELECT to_jsonb(t) FROM api_tokens t WHERE user_id = $1 ORDER BY id",
         "SELECT to_jsonb(t) FROM account_links t WHERE user_id = $1 OR created_by = $1 ORDER BY id",
     ] {
         let rows: Vec<Value> = sqlx::query_scalar(sql).bind(user).fetch_all(&s.db.pool).await.unwrap_or_else(|e| panic!("{sql}: {e}"));
@@ -177,6 +182,11 @@ fn case(route: &Route, target: &Person) -> Case {
         ("GET", "/api/me/sessions") => Whole(plain(), false),
         ("POST", "/api/me/sessions/end-others") => Whole(plain(), false),
         ("DELETE", "/api/me/sessions/{id}") => Id(of(&[&t.session]), Send::Nothing),
+        ("GET", "/api/account/tokens") => Whole(plain(), true),
+        ("POST", "/api/account/tokens") => Whole(post(json!({ "name": "x", "id": t.api_token.1, "user_id": t.id.as_str() })), false),
+        ("DELETE", "/api/account/tokens/{id}") => Id(of(&[&t.api_token.1]), Send::Nothing),
+        // Here with a session. What an API token reaches is in `api_token_tests.rs`.
+        ("GET", "/api/token") => Whole(plain(), false),
 
         ("GET", "/api/counts") => Whole(plain(), false),
         // Both people have a digest of today already, see `person`. The one of the next day is a new selection.
@@ -303,7 +313,7 @@ async fn try_all_routes(role: &str) {
     let s = TestServer::new(TestDb::new().await);
     let routes = api::routes(&s.state).1;
     let mut tried = 0;
-    for (n, route) in routes.iter().filter(|r| r.access == Access::User).enumerate() {
+    for (n, route) in routes.iter().filter(|r| matches!(r.access, Access::User | Access::UserOrToken)).enumerate() {
         let name = format!("{} {}", route.method, route.path);
         // Two new users for each route, so that no route depends on what another one did.
         let alice = person(&s, &format!("alice{n}x"), "member").await;

@@ -485,6 +485,7 @@ async fn deleting_a_user_removes_their_rows_and_files() {
     let made = s.ok(Some(&member), "POST", "/api/documents", json!({ "url": "https://x.example.com", "tags": ["t"] })).await;
     let highlights = format!("/api/documents/{}/highlights", made["id"].as_str().unwrap());
     s.ok(Some(&member), "POST", &highlights, json!({ "text": "t", "start_offset": 0, "end_offset": 1 })).await;
+    s.ok(Some(&member), "POST", "/api/account/tokens", json!({ "name": "Phone" })).await;
     let import = Send::Form(vec![("file", Some("a.txt"), "https://y.example.com/1\nhttps://y.example.com/2".into())]);
     assert_eq!(s.send(Some(&member), "POST", "/api/import", import).await.0, 200);
     // A file from before there were users is not in a folder of its own.
@@ -516,6 +517,7 @@ async fn deleting_a_user_removes_their_rows_and_files() {
         ("SELECT count(*) FROM feeds", 0),
         ("SELECT count(*) FROM imports", 0),
         ("SELECT count(*) FROM sessions", 1),
+        ("SELECT count(*) FROM api_tokens", 0),
         ("SELECT count(DISTINCT user_id) FROM user_settings", 0),
         ("SELECT count(*) FROM views", 0),
         ("SELECT count(*) FROM digests", 0),

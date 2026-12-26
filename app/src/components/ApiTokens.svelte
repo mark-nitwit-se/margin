@@ -1,0 +1,213 @@
+<script lang="ts">
+  import { onMount, tick } from 'svelte';
+  import { Copy } from '@lucide/svelte';
+  import { api } from '../lib/api';
+  import { app } from '../lib/state.svelte';
+  import type { ApiToken } from '../lib/types';
+  import { copyText, focusAfterKey, relativeDate } from '../lib/util';
+  import ConfirmDialog from './ConfirmDialog.svelte';
+
+  let tokens = $state<ApiToken[]>([]);
+  let naming = $state(false);
+  let name = $state('');
+  let error = $state('');
+  let busy = $state(false);
+  /** The new token, only here and only until "Done" or until the user leaves Settings. Never put it in `app`. */
+  let made = $state<{ id: string; name: string; token: string } | null>(null);
+  let revoking = $state<ApiToken | null>(null);
+  let section: HTMLElement;
+  let nameField = $state<HTMLInputElement>();
+  let tokenField = $state<HTMLInputElement>();
+  let newButton = $state<HTMLButtonElement>();
+
+  onMount(load);
+
+  // The command palette opens Settings at this section.
+  $effect(() => {
+    if (app.view.kind === 'settings' && app.view.section === 'tokens') section.scrollIntoView({ block: 'start' });
+  });
+
+  async function load() {
+    try {
+      tokens = await api.tokens();
+    } catch (e) {
+      app.error(e);
+    }
+  }
+
+  async function startNaming() {
+    naming = true;
+    name = error = '';
+    await tick();
+    nameField?.focus();
+  }
+
+  /** Closes the form or the new token. After this, the token is nowhere in the app. */
+  function close(e: MouseEvent) {
+    naming = false;
+    made = null;
+    focusAfterKey(e, () => newButton);
+  }
+
+  async function create(e: Event) {
+    e.preventDefault();
+    if (busy) return;
+    busy = true;
+    error = '';
+    try {
+      const { id, name: saved, token } = await api.createToken(name);
+      made = { id, name: saved, token };
+      naming = false;
+      await load();
+      await tick();
+      tokenField?.focus();
+    } catch (err) {
+      error = (err as Error).message;
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function copy(e: MouseEvent) {
+    const button = e.currentTarget as HTMLElement;
+    const done = made && (await copyText(made.token));
+    // After the copy, which can take the focus for a moment.
+    focusAfterKey(e, () => button);
+    if (done) app.toast('Token copied');
+    else app.toast('Select the token and copy it by hand', 'error');
+  }
+
+  async function revoke() {
+    const { id } = revoking!;
+    await api.revokeToken(id);
+    if (made?.id === id) made = null;
+    app.toast('Token revoked');
+    await load();
+  }
+
+  const used = (t: ApiToken) => {
+    if (!t.last_used_at) return 'Never';
+    const when = relativeDate(t.last_used_at);
+    return when === 'now' ? 'a moment ago' : /^\d+[mhd]$/.test(when) ? `${when} ago` : when;
+  };
+</script>
+
+<section bind:this={section}>
+  <div class="eyebrow">API tokens</div>
+  <p>A key for saving from a phone Shortcut or a script. A token can only add links. A new password does not revoke your tokens.</p>
+  {#if made}
+    <div class="made">
+      <label>
+        <span>The token “{made.name}”</span>
+        <input class="input" bind:this={tokenField} readonly value={made.token} autocomplete="off" spellcheck="false" onfocus={(e) => e.currentTarget.select()} />
+      </label>
+      <p>Copy it now. It is not shown again.</p>
+      <div class="row">
+        <button class="btn primary" onclick={copy}><Copy size={14} /> Copy</button>
+        <button class="btn" onclick={close}>Done</button>
+      </div>
+    </div>
+  {:else if naming}
+    <form onsubmit={create}>
+      <label>
+        <span>Name</span>
+        <input class="input" bind:this={nameField} bind:value={name} maxlength="60" placeholder="For example: iPhone" autocomplete="off" />
+      </label>
+      {#if error}<div class="err" role="alert">{error}</div>{/if}
+      <div class="row">
+        <button class="btn primary" disabled={busy || !name.trim()}>Make the token</button>
+        <button type="button" class="btn" onclick={close}>Cancel</button>
+      </div>
+    </form>
+  {:else}
+    <div><button class="btn" bind:this={newButton} onclick={startNaming}>New token</button></div>
+  {/if}
+  {#if tokens.length}
+    <ul>
+      {#each tokens as t (t.id)}
+        <li>
+          <div class="about">
+            <b>{t.name}</b>
+            <span><code>…{t.hint}</code> · created {new Date(t.created_at).toLocaleDateString()} · last used: {used(t)}</span>
+          </div>
+          <button class="btn" aria-label={`Revoke ${t.name}`} onclick={() => (revoking = t)}>Revoke</button>
+        </li>
+      {/each}
+    </ul>
+  {/if}
+</section>
+
+{#if revoking}
+  <ConfirmDialog title="Revoke the token" action="Revoke" danger onconfirm={revoke} onclose={() => (revoking = null)}>
+    <p>What uses the token <b>{revoking.name}</b> (…{revoking.hint}) cannot save to Margin any more. There is no undo.</p>
+  </ConfirmDialog>
+{/if}
+
+<style>
+  form,
+  .made {
+    display: grid;
+    gap: 10px;
+  }
+  form {
+    max-width: 420px;
+  }
+  .made {
+    padding: 12px;
+    border-radius: 10px;
+    border: 1px solid var(--accent);
+    background: var(--accent-soft);
+  }
+  .made p {
+    margin: 0;
+  }
+  .made .input {
+    font-family: var(--mono);
+  }
+  label {
+    display: grid;
+    gap: 6px;
+    min-width: 0;
+    color: var(--muted);
+    font-size: 12.5px;
+    overflow-wrap: anywhere;
+  }
+  .row {
+    display: flex;
+    gap: 8px;
+  }
+  .err {
+    color: var(--danger);
+  }
+  ul {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+  }
+  li {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-height: 52px;
+    padding: 8px 14px;
+  }
+  li + li {
+    border-top: 1px solid var(--border);
+  }
+  .about {
+    flex: 1;
+    min-width: 0;
+    display: grid;
+    gap: 2px;
+    overflow-wrap: anywhere;
+  }
+  .about span {
+    font-size: 12px;
+    color: var(--muted);
+  }
+  code {
+    font-family: var(--mono);
+  }
+</style>
