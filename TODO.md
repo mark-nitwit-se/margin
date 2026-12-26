@@ -8,6 +8,18 @@ The reference for features is Readwise Reader. AI and LLM features are out of sc
 
 Larger pieces of work. Each one is its own iteration with a design and a brief. The order inside a group is the suggested order.
 
+### Architecture
+
+Decide and do these before more features. Each one gets more expensive as the code grows.
+
+- [ ] **Hosting decision.** Where the public server runs, and which database it uses. Open. The server needs a disk, a long-running worker and child processes, so function hosting (Vercel) does not fit it as it is. Options: one small VM or container with a volume (SQLite), or a managed Postgres. MongoDB means a rewrite of all queries, search and the filter compiler.
+- [ ] **Users and accounts.** People can host their own server, and there will also be a public server with sign-up. Needs a user on each row and in each query, sign-up and sign-in, sessions or tokens per device, password reset, per-user limits and quotas, and account delete and export. A self-hosted server keeps a simple one-user setup.
+- [ ] **Offline sync.** Each client keeps a local copy and does not ask the server for each read. Needs a local store on the device, change tracking on the server, a rule for conflicts, and a queue of local changes for when the connection returns.
+- [ ] **Numbered migrations.** Replace the guarded `ALTER TABLE` pattern with a migration tool. Do this before the users change, which touches each table.
+- [ ] **Database connection pool.** Replace the one connection behind a lock. Depends on the database choice.
+- [ ] **Push channel.** Replace polling with server-sent events (or a websocket). Sync needs it too.
+- [ ] **API version.** Put the API under `/api/v1` and state what is stable, before the extension, the command line tool and mobile apps depend on it.
+
 ### Next
 
 - [ ] **Browser extension (save).** Chrome first. Click the icon or press a shortcut to send the page, as the browser shows it, to the server. This is how paywalled and script-built pages get saved. Needs a new server endpoint that accepts HTML, and the server address and token in the extension settings.
@@ -62,10 +74,8 @@ Larger pieces of work. Each one is its own iteration with a design and a brief. 
 
 ### Platforms and sync
 
-- [ ] **Offline cache.** Keep documents on the device and sync changes when the connection returns. This is the base for mobile.
 - [ ] **Windows and Linux builds.**
 - [ ] **iOS and Android apps.** Bottom bar, swipes on rows, sheets.
-- [ ] **More than one user on a server.** Today it is one user and one token.
 - [ ] **Signed and notarised macOS build,** and an update channel.
 
 ## Fixes and improvements
