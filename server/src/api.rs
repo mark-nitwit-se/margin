@@ -4,7 +4,7 @@
 //! `user_id = ...` in it, or starts from a row that was found that way. The id of something that belongs to another user
 //! is the same as an id that does not exist: the answer is 404.
 
-use crate::auth::{self, Caller, User, UserId};
+use crate::auth::{self, Caller, Scope, User, UserId};
 use crate::error::{ApiResult, AppError};
 use crate::filter::{push, Arg};
 use crate::{accounts, address, blobs, bulk, content, db, digest, events, exports, feeds, filter, full_text, import, jobs, parser, review, sync, template, AppState};
@@ -32,9 +32,10 @@ pub enum Access {
     Public,
     /// A user who is signed in. An API token does not open these routes.
     User,
-    /// A user who is signed in, or an API token of a user. The handler takes a `Caller`. An API token can only add
-    /// links: its answers must show nothing of the library, and it must not change what is there.
-    UserOrToken,
+    /// A user who is signed in, or an API token of a user with this scope or a wider one. The handler takes a `Caller`. For a
+    /// token, a route with `Scope::Add` must show nothing of the library and change nothing that is there. A route with
+    /// `Scope::Read` can show the library, and must change nothing at all.
+    UserOrToken(Scope),
     Admin,
 }
 
@@ -44,8 +45,13 @@ pub enum Access {
 pub struct Route {
     pub access: Access,
     pub method: Method,
+    /// Without the start of the address, which is one of `PREFIXES`.
     pub path: &'static str,
 }
+
+/// Where the API is. Every route is at both, with the same handler, gate and limits. The first one is the address that
+/// `docs/API.md` describes. The other one is from before there were versions: phone Shortcuts and older clients call it.
+pub const PREFIXES: [&str; 2] = ["/api/v1", "/api"];
 
 /// Collects the routes. Each route says who can use it, and `add` puts the gate for that in front of the handler.
 /// The list of the routes lets the tests check that they cover all of them.
@@ -75,10 +81,12 @@ impl Routes<'_> {
         let route = match access {
             Access::Public => route,
             Access::User => route.route_layer(from_fn_with_state(self.state.clone(), auth::require_user)),
-            Access::UserOrToken => route.route_layer(from_fn_with_state(self.state.clone(), auth::require_user_or_token)),
+            Access::UserOrToken(scope) => route.route_layer(from_fn_with_state((self.state.clone(), scope), auth::require_user_or_token)),
             Access::Admin => route.route_layer(from_fn_with_state(self.state.clone(), auth::require_admin)),
         };
-        self.router = self.router.route(path, route);
+        for prefix in PREFIXES {
+            self.router = self.router.route(&format!("{prefix}{path}"), route.clone());
+        }
         self.list.push(Route { access, method, path });
         self
     }
@@ -92,9 +100,10 @@ pub const MAX_HTML: usize = 10 * 1024 * 1024;
 /// The same page inside JSON, where quotes and line breaks take more space.
 const MAX_HTML_BODY: usize = 12 * 1024 * 1024;
 
-/// The API, and the list of its routes. Add a route here only, with `add`.
+/// The API, and the list of its routes. Add a route here only, with `add`: it is then at both `PREFIXES`.
 pub fn routes(state: &AppState) -> (Router<AppState>, Vec<Route>) {
     use Access::{Admin, Public, User, UserOrToken};
+    use Scope::{Add, Read};
     const GET: Method = Method::GET;
     const POST: Method = Method::POST;
     const PUT: Method = Method::PUT;
@@ -103,90 +112,96 @@ pub fn routes(state: &AppState) -> (Router<AppState>, Vec<Route>) {
     // The two files and the small fields. `import_file` has the limit of each file, and says it in plain words.
     const MAX_IMPORT: usize = import::MAX_CONTENT as usize + import::MAX_FILE + 1024 * 1024;
     let all = Routes { state, router: Router::new(), list: vec![] }
-        .add(Public, GET, "/api/health", health)
-        .add(Public, GET, "/api/status", accounts::status)
-        .add(Public, POST, "/api/setup", accounts::setup)
-        .add(Public, POST, "/api/auth/sign-in", accounts::sign_in)
-        .add(Public, POST, "/api/auth/register", accounts::register)
-        .add(Public, POST, "/api/auth/link", accounts::read_link)
-        .add(Public, POST, "/api/auth/accept-invite", accounts::accept_invite)
-        .add(Public, POST, "/api/auth/reset-password", accounts::reset_password)
-        .add(User, POST, "/api/auth/sign-out", accounts::sign_out)
-        .add(User, GET, "/api/me", accounts::me)
-        .add(User, PATCH, "/api/me", accounts::update_me)
-        .add(User, POST, "/api/me/password", accounts::change_password)
-        .add(User, POST, "/api/me/delete", accounts::delete_me)
-        .add(User, GET, "/api/me/sessions", accounts::list_sessions)
-        .add(User, POST, "/api/me/sessions/end-others", accounts::end_other_sessions)
-        .add(User, DELETE, "/api/me/sessions/{id}", accounts::end_session)
-        .add(User, GET, "/api/account/tokens", accounts::list_tokens)
-        .add(User, POST, "/api/account/tokens", accounts::create_token)
-        .add(User, DELETE, "/api/account/tokens/{id}", accounts::revoke_token)
-        .add(UserOrToken, GET, "/api/token", accounts::read_token)
-        .add(Admin, GET, "/api/admin/users", accounts::list_users)
-        .add(Admin, PATCH, "/api/admin/users/{id}", accounts::update_user)
-        .add(Admin, DELETE, "/api/admin/users/{id}", accounts::delete_user)
-        .add(Admin, POST, "/api/admin/users/{id}/reset-link", accounts::create_reset_link)
-        .add(Admin, GET, "/api/admin/invites", accounts::list_invites)
-        .add(Admin, POST, "/api/admin/invites", accounts::create_invite)
-        .add(Admin, DELETE, "/api/admin/invites/{id}", accounts::delete_invite)
-        .add(Admin, GET, "/api/admin/settings", accounts::get_server_settings)
-        .add(Admin, PATCH, "/api/admin/settings", accounts::update_server_settings)
-        .add(User, GET, "/api/counts", counts)
-        .add(User, GET, "/api/digest", digest::get_digest)
-        .add(User, GET, "/api/review", review::get_review)
-        .add(User, POST, "/api/review/{id}", review::mark)
-        .add(User, GET, "/api/documents", list_documents)
-        .add(UserOrToken, POST, "/api/documents", save_document)
-        .add_with_limit(User, POST, "/api/documents/html", save_html, MAX_HTML_BODY)
-        .add_with_limit(User, POST, "/api/documents/upload", upload_document, MAX_UPLOAD)
-        .add_with_limit(User, POST, "/api/documents/bulk", bulk::bulk, bulk::MAX_BODY)
-        .add(User, POST, "/api/documents/bulk-move", bulk_move)
-        .add(User, GET, "/api/documents/{id}", get_document)
-        .add(User, PATCH, "/api/documents/{id}", update_document)
-        .add(User, DELETE, "/api/documents/{id}", delete_document)
-        .add(User, POST, "/api/documents/{id}/restore", restore_document)
-        .add(User, POST, "/api/documents/{id}/retry", retry_document)
-        .add(User, POST, "/api/documents/{id}/full-text", ask_full_text)
-        .add(User, POST, "/api/documents/{id}/pdf-text", hurry_pdf_text)
-        .add(User, GET, "/api/documents/{id}/file", document_file)
-        .add(User, GET, "/api/documents/{id}/images/{hash}", document_image)
-        .add(User, GET, "/api/documents/{id}/highlights", list_doc_highlights)
-        .add(User, POST, "/api/documents/{id}/highlights", create_highlight)
-        .add(User, GET, "/api/highlights", list_highlights)
-        .add(User, GET, "/api/highlights/tags", list_highlight_tags)
-        .add(User, PATCH, "/api/highlights/{id}", update_highlight)
-        .add(User, DELETE, "/api/highlights/{id}", delete_highlight)
-        .add(User, GET, "/api/tags", list_tags)
-        .add(User, GET, "/api/views", list_views)
-        .add(User, POST, "/api/views", create_view)
-        .add(User, POST, "/api/views/order", order_views)
-        .add(User, PATCH, "/api/views/{id}", update_view)
-        .add(User, DELETE, "/api/views/{id}", delete_view)
-        .add(User, GET, "/api/feeds", list_feeds)
-        .add(User, POST, "/api/feeds", add_feed)
-        .add(User, POST, "/api/feeds/refresh", refresh_feeds)
-        .add(User, POST, "/api/feeds/rename-folder", rename_folder)
-        .add(User, PATCH, "/api/feeds/{id}", update_feed)
-        .add(User, DELETE, "/api/feeds/{id}", delete_feed)
-        .add(User, POST, "/api/feed/mark-seen", mark_feed_seen)
-        .add(User, GET, "/api/images/missing", count_missing_images)
-        .add(User, POST, "/api/images/missing", copy_missing_images)
-        .add(User, GET, "/api/sync", sync::sync)
-        .add(User, GET, "/api/events", events::events)
-        .add(User, POST, "/api/sync/content", sync::content)
-        .add(User, GET, "/api/settings", get_settings)
-        .add(User, PUT, "/api/settings", put_settings)
-        .add(User, POST, "/api/trash/empty", empty_trash)
-        .add_with_limit(User, POST, "/api/import", import_file, MAX_IMPORT)
-        .add(User, GET, "/api/imports", list_imports)
-        .add(User, POST, "/api/imports/{id}/retry-failed", retry_import_failed)
-        .add(User, DELETE, "/api/imports/{id}/failed", delete_import_failed)
-        .add(User, GET, "/api/exports", exports::counts)
-        .add(User, POST, "/api/exports", exports::create)
+        .add(Public, GET, "", about)
+        .add(Public, GET, "/health", health)
+        .add(Public, GET, "/status", accounts::status)
+        .add(Public, POST, "/setup", accounts::setup)
+        .add(Public, POST, "/auth/sign-in", accounts::sign_in)
+        .add(Public, POST, "/auth/register", accounts::register)
+        .add(Public, POST, "/auth/link", accounts::read_link)
+        .add(Public, POST, "/auth/accept-invite", accounts::accept_invite)
+        .add(Public, POST, "/auth/reset-password", accounts::reset_password)
+        .add(User, POST, "/auth/sign-out", accounts::sign_out)
+        .add(User, GET, "/me", accounts::me)
+        .add(User, PATCH, "/me", accounts::update_me)
+        .add(User, POST, "/me/password", accounts::change_password)
+        .add(User, POST, "/me/delete", accounts::delete_me)
+        .add(User, GET, "/me/sessions", accounts::list_sessions)
+        .add(User, POST, "/me/sessions/end-others", accounts::end_other_sessions)
+        .add(User, DELETE, "/me/sessions/{id}", accounts::end_session)
+        .add(User, GET, "/account/tokens", accounts::list_tokens)
+        .add(User, POST, "/account/tokens", accounts::create_token)
+        .add(User, DELETE, "/account/tokens/{id}", accounts::revoke_token)
+        .add(UserOrToken(Add), GET, "/token", accounts::read_token)
+        .add(Admin, GET, "/admin/users", accounts::list_users)
+        .add(Admin, PATCH, "/admin/users/{id}", accounts::update_user)
+        .add(Admin, DELETE, "/admin/users/{id}", accounts::delete_user)
+        .add(Admin, POST, "/admin/users/{id}/reset-link", accounts::create_reset_link)
+        .add(Admin, GET, "/admin/invites", accounts::list_invites)
+        .add(Admin, POST, "/admin/invites", accounts::create_invite)
+        .add(Admin, DELETE, "/admin/invites/{id}", accounts::delete_invite)
+        .add(Admin, GET, "/admin/settings", accounts::get_server_settings)
+        .add(Admin, PATCH, "/admin/settings", accounts::update_server_settings)
+        .add(User, GET, "/counts", counts)
+        .add(User, GET, "/digest", digest::get_digest)
+        .add(User, GET, "/review", review::get_review)
+        .add(User, POST, "/review/{id}", review::mark)
+        .add(UserOrToken(Read), GET, "/documents", list_documents)
+        .add(UserOrToken(Add), POST, "/documents", save_document)
+        .add_with_limit(User, POST, "/documents/html", save_html, MAX_HTML_BODY)
+        .add_with_limit(User, POST, "/documents/upload", upload_document, MAX_UPLOAD)
+        .add_with_limit(User, POST, "/documents/bulk", bulk::bulk, bulk::MAX_BODY)
+        .add(User, POST, "/documents/bulk-move", bulk_move)
+        .add(UserOrToken(Read), GET, "/documents/{id}", get_document)
+        .add(User, PATCH, "/documents/{id}", update_document)
+        .add(User, DELETE, "/documents/{id}", delete_document)
+        .add(User, POST, "/documents/{id}/restore", restore_document)
+        .add(User, POST, "/documents/{id}/retry", retry_document)
+        .add(User, POST, "/documents/{id}/full-text", ask_full_text)
+        .add(User, POST, "/documents/{id}/pdf-text", hurry_pdf_text)
+        .add(UserOrToken(Read), GET, "/documents/{id}/file", document_file)
+        .add(UserOrToken(Read), GET, "/documents/{id}/images/{hash}", document_image)
+        .add(UserOrToken(Read), GET, "/documents/{id}/highlights", list_doc_highlights)
+        .add(User, POST, "/documents/{id}/highlights", create_highlight)
+        .add(UserOrToken(Read), GET, "/highlights", list_highlights)
+        .add(UserOrToken(Read), GET, "/highlights/tags", list_highlight_tags)
+        .add(User, PATCH, "/highlights/{id}", update_highlight)
+        .add(User, DELETE, "/highlights/{id}", delete_highlight)
+        .add(UserOrToken(Read), GET, "/tags", list_tags)
+        .add(UserOrToken(Read), GET, "/views", list_views)
+        .add(User, POST, "/views", create_view)
+        .add(User, POST, "/views/order", order_views)
+        .add(User, PATCH, "/views/{id}", update_view)
+        .add(User, DELETE, "/views/{id}", delete_view)
+        .add(UserOrToken(Read), GET, "/feeds", list_feeds)
+        .add(User, POST, "/feeds", add_feed)
+        .add(User, POST, "/feeds/refresh", refresh_feeds)
+        .add(User, POST, "/feeds/rename-folder", rename_folder)
+        .add(User, PATCH, "/feeds/{id}", update_feed)
+        .add(User, DELETE, "/feeds/{id}", delete_feed)
+        .add(User, POST, "/feed/mark-seen", mark_feed_seen)
+        .add(User, GET, "/images/missing", count_missing_images)
+        .add(User, POST, "/images/missing", copy_missing_images)
+        .add(User, GET, "/sync", sync::sync)
+        .add(User, GET, "/events", events::events)
+        .add(User, POST, "/sync/content", sync::content)
+        .add(User, GET, "/settings", get_settings)
+        .add(User, PUT, "/settings", put_settings)
+        .add(User, POST, "/trash/empty", empty_trash)
+        .add_with_limit(User, POST, "/import", import_file, MAX_IMPORT)
+        .add(User, GET, "/imports", list_imports)
+        .add(User, POST, "/imports/{id}/retry-failed", retry_import_failed)
+        .add(User, DELETE, "/imports/{id}/failed", delete_import_failed)
+        .add(User, GET, "/exports", exports::counts)
+        .add(User, POST, "/exports", exports::create)
         // The ticket in the address says whose export it is.
-        .add(Public, GET, "/api/exports/download", exports::download);
+        .add(Public, GET, "/exports/download", exports::download);
     (all.router, all.list)
+}
+
+/// Says what this is, for a program that wants to know what it talks to. `api` is the number in the address.
+async fn about() -> Json<Value> {
+    Json(json!({ "name": "Margin", "api": 1, "version": env!("CARGO_PKG_VERSION") }))
 }
 
 /// Says that the server runs. The health check of the Docker image uses it.
@@ -410,7 +425,7 @@ pub fn list_condition(user: &UserId, p: &ListParams, args: &mut Vec<Arg>) -> Api
     Ok(wheres.join(" AND "))
 }
 
-async fn list_documents(State(state): State<AppState>, user: User, Query(p): Query<ListParams>) -> ApiResult<Json<Vec<Doc>>> {
+async fn list_documents(State(state): State<AppState>, user: Caller, Query(p): Query<ListParams>) -> ApiResult<Json<Vec<Doc>>> {
     let (limit, offset) = (p.limit.unwrap_or(200).clamp(1, 1000), p.offset.unwrap_or(0).max(0));
     if matches!(p.sort.as_deref(), None | Some("relevance")) {
         if let Some(query) = p.q.as_deref().and_then(db::search_query) {
@@ -765,25 +780,28 @@ async fn upload_document(State(state): State<AppState>, user: User, mut multipar
     Err(AppError::bad_request("the request has no file"))
 }
 
-async fn document_file(State(state): State<AppState>, user: User, Path(id): Path<String>) -> ApiResult<Response> {
-    let mut read = None;
+async fn document_file(State(state): State<AppState>, user: Caller, Path(id): Path<String>) -> ApiResult<Response> {
+    let mut opened = None;
     // Twice, because an old file can move to the store in between.
     for _ in 0..2 {
         let path = blobs::document_file(&state, &user.id, &id).await?.ok_or_else(AppError::not_found)?;
-        read = tokio::fs::read(path).await.ok();
-        if read.is_some() {
+        opened = blobs::open(&path).await.ok();
+        if opened.is_some() {
             break;
         }
     }
-    let bytes = read.ok_or_else(AppError::not_found)?;
+    let (file, size) = opened.ok_or_else(AppError::not_found)?;
+    // A PDF can have hundreds of MB, so it goes out in pieces. An error on the way breaks the connection: the client sees that less
+    // came than the length says.
     Ok(Response::builder()
         .header(header::CONTENT_TYPE, "application/pdf")
-        .body(Body::from(bytes))
+        .header(header::CONTENT_LENGTH, size)
+        .body(blobs::stream(file, size))
         .unwrap())
 }
 
 /// The stored copy of an image of an article. The hash alone gives nothing: the document of this user must have the image.
-async fn document_image(State(state): State<AppState>, user: User, Path((id, hash)): Path<(String, String)>) -> ApiResult<Response> {
+async fn document_image(State(state): State<AppState>, user: Caller, Path((id, hash)): Path<(String, String)>) -> ApiResult<Response> {
     let (hash, media_type): (String, String) = sqlx::query_as(
         "SELECT b.hash, b.media_type FROM document_images i JOIN documents d ON d.id = i.doc_id AND d.user_id = i.user_id JOIN blobs b ON b.hash = i.hash
          WHERE i.doc_id = $1 AND i.hash = $2 AND i.user_id = $3 LIMIT 1",
@@ -807,7 +825,12 @@ async fn document_image(State(state): State<AppState>, user: User, Path((id, has
 
 /// Opens a document, which marks it as seen. If a long change of the library is going on, such as a bulk action, the answer does
 /// not wait for it: it shows the document as opened, and the mark is stored when it is the turn of this user.
-async fn get_document(State(state): State<AppState>, user: User, Path(id): Path<String>) -> ApiResult<Json<Doc>> {
+///
+/// For an API token it only reads: nobody opened the document.
+async fn get_document(State(state): State<AppState>, user: Caller, Path(id): Path<String>) -> ApiResult<Json<Doc>> {
+    if user.api_token.is_some() {
+        return Ok(Json(load_doc(&mut *state.db.acquire().await?, &user.id, &id, true).await?));
+    }
     let now = db::now();
     match db::change_within(&state, &user.id, Duration::ZERO).await {
         Ok(Some(mut tx)) => {
@@ -1367,7 +1390,7 @@ async fn load_highlight(conn: &mut PgConnection, user: &UserId, id: &str) -> sql
     row_to_highlight(&sqlx::query(AssertSqlSafe(sql)).bind(id).bind(user).fetch_one(conn).await?)
 }
 
-async fn list_doc_highlights(State(state): State<AppState>, user: User, Path(id): Path<String>) -> ApiResult<Json<Vec<Highlight>>> {
+async fn list_doc_highlights(State(state): State<AppState>, user: Caller, Path(id): Path<String>) -> ApiResult<Json<Vec<Highlight>>> {
     let mut conn = state.db.acquire().await?;
     sqlx::query("SELECT 1 FROM documents WHERE id = $1 AND user_id = $2").bind(&id).bind(&user.id).fetch_one(&mut *conn).await?;
     let sql = format!(
@@ -1386,7 +1409,7 @@ struct HighlightParams {
     review: Option<String>,
 }
 
-async fn list_highlights(State(state): State<AppState>, user: User, Query(p): Query<HighlightParams>) -> ApiResult<Json<Vec<Highlight>>> {
+async fn list_highlights(State(state): State<AppState>, user: Caller, Query(p): Query<HighlightParams>) -> ApiResult<Json<Vec<Highlight>>> {
     let sql = format!(
         "{SELECT_HL_WITH_DOC} WHERE d.user_id = $1 AND d.deleted_at IS NULL AND ($2::text IS NULL OR $2 = ANY (h.tags))
            AND ($3::text IS NULL OR h.review = $3)
@@ -1397,7 +1420,7 @@ async fn list_highlights(State(state): State<AppState>, user: User, Query(p): Qu
 }
 
 /// The tags in use on highlights, each with the number of highlights. The Trash does not count, as in the list.
-async fn list_highlight_tags(State(state): State<AppState>, user: User) -> ApiResult<Json<Vec<Value>>> {
+async fn list_highlight_tags(State(state): State<AppState>, user: Caller) -> ApiResult<Json<Vec<Value>>> {
     let rows: Vec<(String, i64)> = sqlx::query_as(
         "SELECT t.name, count(DISTINCT h.id) FROM highlights h JOIN documents d ON d.id = h.doc_id CROSS JOIN unnest(h.tags) AS t (name)
          WHERE d.user_id = $1 AND d.deleted_at IS NULL GROUP BY t.name ORDER BY t.name COLLATE \"C\"",
@@ -1697,7 +1720,7 @@ async fn delete_highlight(State(state): State<AppState>, user: User, Path(id): P
 
 // ---------------------------------------------------------------- tags
 
-async fn list_tags(State(state): State<AppState>, user: User) -> ApiResult<Json<Vec<Value>>> {
+async fn list_tags(State(state): State<AppState>, user: Caller) -> ApiResult<Json<Vec<Value>>> {
     let rows: Vec<(String, i64)> = sqlx::query_as(
         "SELECT t.name, count(*) FROM doc_tags t JOIN documents d ON d.id = t.doc_id
          WHERE d.user_id = $1 AND d.deleted_at IS NULL GROUP BY t.name ORDER BY t.name COLLATE \"C\"",
@@ -1742,7 +1765,7 @@ async fn views_json(state: &AppState, user: &UserId) -> sqlx::Result<Vec<Value>>
     Ok(out)
 }
 
-async fn list_views(State(state): State<AppState>, user: User) -> ApiResult<Json<Vec<Value>>> {
+async fn list_views(State(state): State<AppState>, user: Caller) -> ApiResult<Json<Vec<Value>>> {
     Ok(Json(views_json(&state, &user.id).await?))
 }
 
@@ -1899,7 +1922,7 @@ async fn feeds_json(state: &AppState, user: &UserId) -> sqlx::Result<Vec<Value>>
         .collect()
 }
 
-async fn list_feeds(State(state): State<AppState>, user: User) -> ApiResult<Json<Vec<Value>>> {
+async fn list_feeds(State(state): State<AppState>, user: Caller) -> ApiResult<Json<Vec<Value>>> {
     Ok(Json(feeds_json(&state, &user.id).await?))
 }
 

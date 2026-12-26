@@ -643,6 +643,11 @@ async fn a_ticket_works_once() {
     }
     // A session is no ticket.
     t.refused(&format!("/api/exports/download?ticket={}", t.session)).await;
+    // The address starts like the one that asked for it, so that a client stays where it is.
+    let url = t.s.json(Some(&t.session), "POST", "/api/v1/exports", json!({ "what": "documents" })).await.1["url"].as_str().unwrap().to_string();
+    assert!(url.starts_with("/api/v1/exports/download?ticket="));
+    assert_eq!(t.get(&url).await.0, 200);
+    t.refused(&url.replace("/api/v1/", "/api/")).await;
     assert_eq!(t.s.json(Some(&t.session), "POST", "/api/exports", json!({ "what": "everything" })).await, (400, json!({ "error": "unknown export" })));
 }
 

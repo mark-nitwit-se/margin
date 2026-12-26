@@ -133,9 +133,16 @@ fn tokenize(input: &str) -> Result<Vec<Tok>, String> {
     Ok(toks)
 }
 
+/// The longest query, in characters.
+const LONGEST: usize = 4000;
+/// How deep parentheses and NOT can be inside each other. The parser calls itself for each of them, and a stack that is full ends the
+/// whole server.
+const DEEPEST: usize = 64;
+
 struct Parser {
     toks: Vec<Tok>,
     pos: usize,
+    depth: usize,
     args: Vec<Arg>,
 }
 
@@ -168,15 +175,26 @@ impl Parser {
         Ok(if parts.len() == 1 { parts.remove(0) } else { format!("({})", parts.join(" AND ")) })
     }
 
+    /// Goes one level deeper for `inner`.
+    fn nested(&mut self, inner: fn(&mut Self) -> Result<String, String>) -> Result<String, String> {
+        if self.depth == DEEPEST {
+            return Err("The query is nested too deeply.".into());
+        }
+        self.depth += 1;
+        let clause = inner(self)?;
+        self.depth -= 1;
+        Ok(clause)
+    }
+
     fn unary(&mut self) -> Result<String, String> {
         match self.peek().cloned() {
             Some(Tok::Not) => {
                 self.pos += 1;
-                Ok(format!("NOT {}", self.unary()?))
+                Ok(format!("NOT {}", self.nested(Self::unary)?))
             }
             Some(Tok::LParen) => {
                 self.pos += 1;
-                let inner = self.or_expr()?;
+                let inner = self.nested(Self::or_expr)?;
                 if self.peek() != Some(&Tok::RParen) {
                     return Err("a parenthesis is not closed".into());
                 }
@@ -432,11 +450,19 @@ pub fn owned_by(user: &UserId, args: &mut Vec<Arg>) -> String {
 
 /// The condition for the query alone. It says nothing about the user, so it is only for `compile` and `check`.
 fn compile_terms(input: &str, args: &mut Vec<Arg>) -> Result<String, String> {
+    if input.chars().nth(LONGEST).is_some() {
+        return Err(format!("The query is too long. It can have at most {LONGEST} characters."));
+    }
+    parse(input, args)
+}
+
+/// Only for `compile_terms`, which checks the length first.
+fn parse(input: &str, args: &mut Vec<Arg>) -> Result<String, String> {
     let toks = tokenize(input)?;
     if toks.is_empty() {
         return Err("the query is empty".into());
     }
-    let mut parser = Parser { toks, pos: 0, args: std::mem::take(args) };
+    let mut parser = Parser { toks, pos: 0, depth: 0, args: std::mem::take(args) };
     let clause = parser.or_expr()?;
     if parser.pos < parser.toks.len() {
         return Err("there is a \")\" with no \"(\"".into());
@@ -528,6 +554,40 @@ mod tests {
         for (q, message) in pairs(&cases()["errors"]) {
             assert_eq!(check(q).unwrap_err(), message, "{q}");
         }
+    }
+
+    /// A query of `[start, times, middle, end, answer]`: the start and the end are repeated.
+    fn repeated(cases: &serde_json::Value) -> Vec<(String, &str)> {
+        let row = |c: &serde_json::Value| {
+            let text = |i: usize| c[i].as_str().unwrap().to_string();
+            let n = c[1].as_u64().unwrap() as usize;
+            text(0).repeat(n) + &text(2) + &text(3).repeat(n)
+        };
+        cases.as_array().unwrap().iter().map(|c| (row(c), c[4].as_str().unwrap())).collect()
+    }
+
+    #[tokio::test]
+    async fn long_and_deep_queries() {
+        let (db, cases) = (db().await, cases());
+        for (q, want) in repeated(&cases["repeated"]) {
+            assert_eq!(ids(&db, &q).await, want, "{:.60}", q);
+        }
+        for (q, message) in repeated(&cases["repeated_errors"]) {
+            assert_eq!(check(&q).unwrap_err(), message, "{:.60}", q);
+        }
+    }
+
+    /// The rule for the depth holds alone, on the small stack of a thread of the server. Without it this ends the test program.
+    #[test]
+    fn a_very_deep_query_does_not_fill_the_stack() {
+        for q in ["(".repeat(100_000), "NOT ".repeat(100_000), "NOT (".repeat(100_000), "tag:a (".repeat(100_000), "(".repeat(100_000) + "tag:a" + &")".repeat(100_000)] {
+            let started = std::time::Instant::now();
+            assert_eq!(parse(&q, &mut vec![]).unwrap_err(), "The query is nested too deeply.", "{:.30}", q);
+            assert!(started.elapsed().as_secs() < 2);
+            assert!(check(&q).unwrap_err().starts_with("The query is too long."));
+        }
+        // Many terms beside each other are not deep.
+        assert!(parse(&"(NOT tag:a) ".repeat(1000), &mut vec![]).is_ok());
     }
 
     /// No query gives a document of another user, however it is written.

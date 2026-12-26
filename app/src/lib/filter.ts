@@ -197,10 +197,15 @@ const TIMES: Record<string, (d: Doc) => string | null> = {
 };
 const CATEGORIES: Record<string, string> = { articles: 'article', pdfs: 'pdf', feed: 'rss' };
 
+/** The same limits as on the server: the longest query in characters, and how deep parentheses and NOT can be inside each other. */
+const LONGEST = 4000;
+const DEEPEST = 64;
+
 class Parser {
   private toks: Tok[];
   private now: number;
   private pos = 0;
+  private depth = 0;
   needsServer = false;
 
   constructor(toks: Tok[], now: number) {
@@ -234,17 +239,26 @@ class Parser {
     }
   }
 
+  /** Goes one level deeper for `inner`. */
+  private nested(inner: () => Test): Test {
+    if (this.depth === DEEPEST) throw new QueryError('The query is nested too deeply.');
+    this.depth++;
+    const test = inner();
+    this.depth--;
+    return test;
+  }
+
   private unary(): Test {
     const tok = this.toks[this.pos];
     if (!tok) throw new QueryError('the query stops too early');
     if (tok.kind === ')') throw new QueryError('there is a ")" with no "("');
     this.pos++;
     if (tok.kind === 'not') {
-      const test = this.unary();
+      const test = this.nested(() => this.unary());
       return (doc) => not(test(doc));
     }
     if (tok.kind === '(') {
-      const test = this.or();
+      const test = this.nested(() => this.or());
       if (this.toks[this.pos]?.kind !== ')') throw new QueryError('a parenthesis is not closed');
       this.pos++;
       return test;
@@ -375,8 +389,9 @@ class Parser {
   }
 }
 
-/** Says which documents match a query. Throws `QueryError`, or `NeedsServer` if the copy on the device cannot tell. */
-export function compileFilter(query: string, now = Date.now()): (doc: Doc) => boolean {
+/** Says which documents match a query. Throws `QueryError`, or `NeedsServer` if the copy on the device cannot tell. `longest` is only for a test. */
+export function compileFilter(query: string, now = Date.now(), longest = LONGEST): (doc: Doc) => boolean {
+  if ([...query].length > longest) throw new QueryError(`The query is too long. It can have at most ${longest} characters.`);
   const parser = new Parser(tokenize(query), now);
   const test = parser.parse();
   if (parser.needsServer) throw new NeedsServer();

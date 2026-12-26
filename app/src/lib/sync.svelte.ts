@@ -190,7 +190,7 @@ class Sync {
     document.addEventListener('visibilitychange', () => this.push.look());
     whenNeeded((scope, how) => this.flush(scope, how));
     whenChanged((path) => {
-      const one = /^\/api\/(?:documents\/(?!bulk|upload)([^/?]+)(?:\/highlights)?|highlights\/([^/?]+))$/.exec(path);
+      const one = /^\/(?:documents\/(?!bulk|upload)([^/?]+)(?:\/highlights)?|highlights\/([^/?]+))$/.exec(path);
       this.own.add(one ? (one[1] ?? one[2]) : true);
       this.schedule.changed();
     });

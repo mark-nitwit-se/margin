@@ -26,7 +26,7 @@ use sqlx::PgConnection;
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const FOLDER: &str = "blobs";
 
@@ -245,6 +245,24 @@ pub async fn document_file(state: &AppState, user: &UserId, doc: &str) -> sqlx::
     let row: Option<(Option<String>, Option<String>)> =
         sqlx::query_as("SELECT file_hash, file_path FROM documents WHERE id = $1 AND user_id = $2").bind(doc).bind(user).fetch_optional(&state.db).await?;
     Ok(row.and_then(|(hash, old)| hash.map(|h| path(&state.data_dir, &h)).or_else(|| old.map(|rel| state.data_dir.join(rel)))))
+}
+
+/// Opens a file and gives its size. Some systems also open a folder, and only fail when it is read.
+pub async fn open(path: &Path) -> io::Result<(tokio::fs::File, u64)> {
+    let file = tokio::fs::File::open(path).await?;
+    let about = file.metadata().await?;
+    if about.is_file() { Ok((file, about.len())) } else { Err(io::Error::other("not a file")) }
+}
+
+/// The first `size` bytes of a file as the body of an answer, read in pieces while the client takes them.
+pub fn stream(file: tokio::fs::File, size: u64) -> axum::body::Body {
+    const PIECE: usize = 64 * 1024;
+    axum::body::Body::from_stream(futures_util::stream::try_unfold(file.take(size), |mut file| async move {
+        let mut piece = Vec::with_capacity(PIECE);
+        // It reads into the room that is there and does not make more.
+        let n = file.read_buf(&mut piece).await?;
+        Ok::<_, io::Error>((n > 0).then_some((piece, file)))
+    }))
 }
 
 /// Moves the files that older versions put in `files` to the store, one at a time. Runs in the background after the

@@ -2,7 +2,7 @@
 
 Saves the page you are looking at to your Margin server, as the browser shows it. This also works for pages behind a login and pages that a script builds, which the server cannot fetch by itself.
 
-It needs a Margin server with the route `POST /api/documents/html`. Update an older server first.
+It needs a Margin server with the route `POST /documents/html` of the API. Update an older server first. It calls the API at `/api/v1`, and at `/api` on a server from before there were versions.
 
 ## Load it in Chrome
 

@@ -3,7 +3,7 @@
 //!
 //! A download is a plain link, so that the browser writes it to the disk as it arrives. A link cannot carry the session.
 //! So the client asks for a ticket first (`create`), and the link has the ticket in it (`download`). A ticket works once,
-//! and only for a minute. Never log it, and never log the address of a request to `/api/exports/download`.
+//! and only for a minute. Never log it, and never log the address of a request to `/exports/download`.
 //!
 //! No export holds a library or a file in memory. It holds the ids of what it exports, and for a ZIP the names of the
 //! files in it. The rest comes in batches, and goes out before the next one is read. Between two batches it holds no
@@ -16,7 +16,7 @@ use crate::{api::HL_ORDER, blobs, db, AppState};
 use anyhow::anyhow;
 use axum::body::Body;
 use axum::extract::rejection::QueryRejection;
-use axum::extract::{Query, State};
+use axum::extract::{MatchedPath, Query, State};
 use axum::http::{header, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
@@ -135,8 +135,9 @@ pub struct CreateBody {
     what: String,
 }
 
-/// Makes a ticket for one download. The answer is the only place that ever has it.
-pub async fn create(State(state): State<AppState>, user: User, Json(body): Json<CreateBody>) -> ApiResult<Response> {
+/// Makes a ticket for one download. The answer is the only place that ever has it. The address in it starts like the one of
+/// this request, `route`.
+pub async fn create(State(state): State<AppState>, user: User, route: MatchedPath, Json(body): Json<CreateBody>) -> ApiResult<Response> {
     let what = What::from_id(&body.what).ok_or_else(|| AppError::bad_request("unknown export"))?;
     let now = db::now();
     let mut tx = state.db.begin().await?;
@@ -159,7 +160,7 @@ pub async fn create(State(state): State<AppState>, user: User, Json(body): Json<
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
-    let answer = Json(json!({ "url": format!("/api/exports/download?ticket={ticket}") }));
+    let answer = Json(json!({ "url": format!("{}/download?ticket={ticket}", route.as_str()) }));
     Ok(([(header::CACHE_CONTROL, "no-store")], answer).into_response())
 }
 
@@ -523,7 +524,7 @@ impl Export {
         let mut failed = None;
         for _ in 0..2 {
             let Some(path) = blobs::document_file(&self.state, &self.user, id).await? else { return Ok(None) };
-            match open_file(&path).await {
+            match blobs::open(&path).await.map(|(file, _)| file) {
                 Ok(file) => return Ok(Some(file)),
                 Err(e) => failed = Some(e),
             }
@@ -533,12 +534,6 @@ impl Export {
         }
         Ok(None)
     }
-}
-
-/// Opens a file. Some systems also open a folder, and only fail when it is read.
-async fn open_file(path: &std::path::Path) -> io::Result<tokio::fs::File> {
-    let file = tokio::fs::File::open(path).await?;
-    if file.metadata().await?.is_file() { Ok(file) } else { Err(io::Error::other("not a file")) }
 }
 
 // ---------------------------------------------------------------- CSV

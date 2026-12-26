@@ -3,17 +3,20 @@
   import { Copy } from '@lucide/svelte';
   import { api } from '../lib/api';
   import { app } from '../lib/state.svelte';
-  import type { ApiToken } from '../lib/types';
+  import type { ApiToken, TokenScope } from '../lib/types';
   import { copyText, focusAfterKey, relativeDate } from '../lib/util';
   import ConfirmDialog from './ConfirmDialog.svelte';
 
   let tokens = $state<ApiToken[]>([]);
   let naming = $state(false);
   let name = $state('');
+  let scope = $state<TokenScope>('add');
   let error = $state('');
   let busy = $state(false);
   /** The new token, only here and only until "Done" or until the user leaves Settings. Never put it in `app`. */
   let made = $state<{ id: string; name: string; token: string } | null>(null);
+  /** An older server does not know the scopes and makes a token that only adds links. */
+  let onlyAdds = $state(false);
   let revoking = $state<ApiToken | null>(null);
   let section: HTMLElement;
   let nameField = $state<HTMLInputElement>();
@@ -38,6 +41,7 @@
   async function startNaming() {
     naming = true;
     name = error = '';
+    scope = 'add';
     await tick();
     nameField?.focus();
   }
@@ -55,8 +59,9 @@
     busy = true;
     error = '';
     try {
-      const { id, name: saved, token } = await api.createToken(name);
+      const { id, name: saved, token, scope: given } = await api.createToken(name, scope);
       made = { id, name: saved, token };
+      onlyAdds = (given ?? 'add') !== scope;
       naming = false;
       await load();
       await tick();
@@ -85,6 +90,12 @@
     await load();
   }
 
+  const SCOPES: { id: TokenScope; name: string; text: string }[] = [
+    { id: 'add', name: 'Add only', text: 'Can save links, and nothing else.' },
+    { id: 'read', name: 'Read and add', text: 'Can also read the library.' },
+  ];
+  const scopeName = (t: ApiToken) => SCOPES.find((s) => s.id === (t.scope ?? 'add'))?.name;
+
   const used = (t: ApiToken) => {
     if (!t.last_used_at) return 'Never';
     const when = relativeDate(t.last_used_at);
@@ -94,13 +105,14 @@
 
 <section bind:this={section}>
   <div class="eyebrow">API tokens</div>
-  <p>A key for saving from a phone Shortcut or a script. A token can only add links. A new password does not revoke your tokens.</p>
+  <p>A key for a phone Shortcut or a script. No token can change or delete what is in your library.</p>
   {#if made}
     <div class="made">
       <label>
         <span>The token “{made.name}”</span>
         <input class="input" bind:this={tokenField} readonly value={made.token} autocomplete="off" spellcheck="false" onfocus={(e) => e.currentTarget.select()} />
       </label>
+      {#if onlyAdds}<p class="warn" role="status">This server cannot make a token that reads. An add-only token was made.</p>{/if}
       <p>Copy it now. It is not shown again.</p>
       <div class="row">
         <button class="btn primary" onclick={copy}><Copy size={14} /> Copy</button>
@@ -113,6 +125,12 @@
         <span>Name</span>
         <input class="input" bind:this={nameField} bind:value={name} maxlength="60" placeholder="For example: iPhone" autocomplete="off" />
       </label>
+      <div class="scopes" role="group" aria-label="What the token can do">
+        {#each SCOPES as s (s.id)}
+          <button type="button" class={{ on: scope === s.id }} aria-pressed={scope === s.id} onclick={() => (scope = s.id)}><b>{s.name}</b><span>{s.text}</span></button>
+        {/each}
+      </div>
+      {#if scope === 'read'}<p class="warn" role="status">Whoever has this token can read everything in your library: documents, files, notes and highlights, and also the addresses of your feeds. A new password removes this token.</p>{/if}
       {#if error}<div class="err" role="alert">{error}</div>{/if}
       <div class="row">
         <button class="btn primary" disabled={busy || !name.trim()}>Make the token</button>
@@ -128,7 +146,7 @@
         <li>
           <div class="about">
             <b>{t.name}</b>
-            <span><code>…{t.hint}</code> · created {new Date(t.created_at).toLocaleDateString()} · last used: {used(t)}</span>
+            <span>{scopeName(t)} · <code>…{t.hint}</code> · created {new Date(t.created_at).toLocaleDateString()} · last used: {used(t)}</span>
           </div>
           <button class="btn" aria-label={`Revoke ${t.name}`} onclick={() => (revoking = t)}>Revoke</button>
         </li>
@@ -139,7 +157,7 @@
 
 {#if revoking}
   <ConfirmDialog title="Revoke the token" action="Revoke" danger onconfirm={revoke} onclose={() => (revoking = null)}>
-    <p>What uses the token <b>{revoking.name}</b> (…{revoking.hint}) cannot save to Margin any more. There is no undo.</p>
+    <p>What uses the token <b>{revoking.name}</b> (…{revoking.hint}) cannot use Margin any more. There is no undo.</p>
   </ConfirmDialog>
 {/if}
 
@@ -175,6 +193,33 @@
   .row {
     display: flex;
     gap: 8px;
+  }
+  .scopes {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .scopes button {
+    display: grid;
+    align-content: start;
+    gap: 3px;
+    padding: 12px 14px;
+    text-align: left;
+    border-radius: 10px;
+    border: 1px solid var(--border-strong);
+    background: var(--well);
+  }
+  .scopes button.on {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+  }
+  .scopes span {
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .warn {
+    margin: 0;
+    color: var(--text);
   }
   .err {
     color: var(--danger);

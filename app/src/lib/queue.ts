@@ -520,25 +520,25 @@ const MANY = 1000;
 export function requestsOf(e: Queued): QueueRequest[] {
   switch (e.kind) {
     case 'move':
-      return [{ method: 'PATCH', path: `/api/documents/${e.target}`, body: { location: e.to } }];
+      return [{ method: 'PATCH', path: `/documents/${e.target}`, body: { location: e.to } }];
     case 'tags':
-      return [{ method: 'PATCH', path: `/api/documents/${e.target}`, body: { add_tags: e.add, remove_tags: e.remove } }];
+      return [{ method: 'PATCH', path: `/documents/${e.target}`, body: { add_tags: e.add, remove_tags: e.remove } }];
     case 'metadata':
-      return [{ method: 'PATCH', path: `/api/documents/${e.target}`, body: { ...e.set, as_found: e.found } }];
+      return [{ method: 'PATCH', path: `/documents/${e.target}`, body: { ...e.set, as_found: e.found } }];
     case 'trash':
-      return [e.trashed ? { method: 'DELETE', path: `/api/documents/${e.target}` } : { method: 'POST', path: `/api/documents/${e.target}/restore` }];
+      return [e.trashed ? { method: 'DELETE', path: `/documents/${e.target}` } : { method: 'POST', path: `/documents/${e.target}/restore` }];
     case 'seen':
       return Array.from({ length: Math.ceil(e.ids.length / MANY) }, (_, i) => ({
         method: 'POST',
-        path: '/api/documents/bulk',
+        path: '/documents/bulk',
         body: { select: { ids: e.ids.slice(i * MANY, (i + 1) * MANY) }, action: { seen: e.seen } },
       }));
     case 'highlight':
-      return [{ method: 'POST', path: `/api/documents/${e.doc}/highlights`, body: { ...e.body, id: e.target } }];
+      return [{ method: 'POST', path: `/documents/${e.doc}/highlights`, body: { ...e.body, id: e.target } }];
     case 'mark':
-      return [{ method: 'PATCH', path: `/api/highlights/${e.target}`, body: { color: e.color, add_tags: e.add, remove_tags: e.remove, ...(e.review && { review: e.review }), ...e.range } }];
+      return [{ method: 'PATCH', path: `/highlights/${e.target}`, body: { color: e.color, add_tags: e.add, remove_tags: e.remove, ...(e.review && { review: e.review }), ...e.range } }];
     case 'unmark':
-      return [{ method: 'DELETE', path: `/api/highlights/${e.target}` }];
+      return [{ method: 'DELETE', path: `/highlights/${e.target}` }];
   }
 }
 

@@ -44,7 +44,7 @@ const move = (target) => ({ kind: 'move', target, from: 'inbox', to: 'archive' }
 test('a round: the rows, the queue, the rows again, the notes', async () => {
   const s = setUp([move('a')], { notes: async () => ({ sent: 1 }) });
   await syncRound(s.steps);
-  assert.deepEqual(s.log, ['pull', 'send /api/documents/a', 'pull', 'notes', 'lost notes', 'progress', 'pull']);
+  assert.deepEqual(s.log, ['pull', 'send /documents/a', 'pull', 'notes', 'lost notes', 'progress', 'pull']);
   assert.deepEqual([s.told, s.queue], [[[1, 0], [1, 0]], []]);
 });
 
@@ -52,14 +52,14 @@ test('a sync that the server cannot answer does not hold up the queue', async ()
   const s = setUp([move('a'), move('b')], { pulls: [broken] });
   await assert.rejects(syncRound(s.steps), broken);
   // The notes compare with the rows, so they wait for them.
-  assert.deepEqual(s.log, ['pull', 'send /api/documents/a', 'send /api/documents/b']);
+  assert.deepEqual(s.log, ['pull', 'send /documents/a', 'send /documents/b']);
   assert.deepEqual([s.told, waiting(s.queue)], [[[2, 0]], []]);
 });
 
 test('a sync that fails after the send leaves nothing that waits', async () => {
   const s = setUp([move('a')], { pulls: [null, broken] });
   await assert.rejects(syncRound(s.steps), broken);
-  assert.deepEqual(s.log, ['pull', 'send /api/documents/a', 'pull']);
+  assert.deepEqual(s.log, ['pull', 'send /documents/a', 'pull']);
   // The rows here do not have it yet, so the entry stays on top of them.
   assert.deepEqual([waiting(s.queue).length, s.queue.map((e) => e.sent)], [0, [true]]);
 });
@@ -67,7 +67,7 @@ test('a sync that fails after the send leaves nothing that waits', async () => {
 test('a full device sends all the same, but does not say that a note is gone', async () => {
   const s = setUp([move('a')], { pulls: [full, full] });
   await assert.rejects(syncRound(s.steps), full);
-  assert.deepEqual(s.log, ['pull', 'send /api/documents/a', 'pull', 'notes', 'progress']);
+  assert.deepEqual(s.log, ['pull', 'send /documents/a', 'pull', 'notes', 'progress']);
 });
 
 test('without a server nothing is sent, and another tab ends the round', async () => {

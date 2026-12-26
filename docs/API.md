@@ -1,0 +1,329 @@
+# The Margin API
+
+With an API token, a script or an app can save links to your library, and read it if you allow that. This document describes everything that a token opens.
+
+## Make a token
+
+In Margin, go to Settings, Account, API tokens and choose "New token". Give it a name and choose what it can do. Margin shows the token once, so copy it then. You can have 20 tokens, and you can revoke each one in the same place.
+
+| Scope | In Settings | What it opens |
+| --- | --- | --- |
+| `add` | Add only | Saves links, and nothing else. It cannot read the library, and it does not learn if a link was there already. |
+| `read` | Read and add | The same, and reads the whole library: documents with their text and files, notes, highlights, tags, views and feeds. |
+
+Choose `add` if you can, for example for a phone Shortcut: a token often lies somewhere as plain text. The scope of a token never changes. For another scope, make a new token.
+
+No token can change or delete what is in the library. Reading with a token does not mark a document as opened or seen.
+
+A token has no end. A new password deletes your tokens with the scope `read`, whether you change it in Settings or somebody resets it. Tokens with the scope `add` stay. Signing out your other devices changes no token. If an administrator turns your account off, your tokens are deleted.
+
+## Send a request
+
+All addresses start with the address of your server and `/api/v1`. Send the token in the `Authorization` header. It works nowhere else, also not in the address.
+
+```bash
+curl https://margin.example.com/api/v1/token \
+  -H 'Authorization: Bearer margin_0000example'
+```
+
+Answers are JSON in UTF-8, except for files. Times are in UTC, such as `2026-12-26T09:30:00.000Z`. The date in `published_at`, and in `saved_at` of a feed item, can have another form, because it comes from the page or the feed. An answer can get new fields at any time, so ignore those that you do not know.
+
+## What the server is
+
+### `GET /api/v1`
+
+Needs no token. `api` is the number in the address, and `version` is the version of the server.
+
+```json
+{ "name": "Margin", "api": 1, "version": "0.1.0" }
+```
+
+### `GET /api/v1/token`
+
+Scope: `add` or `read`. Tests a token: the answer has its name and its scope.
+
+```json
+{ "token": "My script", "scope": "read" }
+```
+
+## Save a link
+
+### `POST /api/v1/documents`
+
+Scope: `add` or `read`. The body is JSON, with the header `Content-Type: application/json`.
+
+| Field | |
+| --- | --- |
+| `url` | The address of the page. Without `http://` or `https://` in front, Margin adds `https://`. |
+| `location` | `inbox`, `later`, `shortlist` or `archive`. Optional, `inbox` without it. |
+| `tags` | A list of names. Optional. |
+
+```bash
+curl -X POST https://margin.example.com/api/v1/documents \
+  -H 'Authorization: Bearer margin_0000example' \
+  -H 'Content-Type: application/json' \
+  -d '{"url": "https://example.com/article", "location": "later", "tags": ["work"]}'
+```
+
+```json
+{ "saved": true }
+```
+
+The server reads the page after that. The answer is the same if the link was in the library before, and then nothing changes: `location` and `tags` are ignored. A link that is only in the Trash or in the Feed does not count as in the library. It becomes a new document, and what is in the Trash or the Feed stays there. One token can save 120 links in 15 minutes.
+
+## Read the library
+
+All of these need the scope `read`.
+
+### `GET /api/v1/documents`
+
+A list of documents, without their text. All parameters are optional, and together they all have to match.
+
+| Parameter | |
+| --- | --- |
+| `location` | `inbox`, `later`, `shortlist`, `archive`, `feed`, `library` (all but the Feed) or `trash`. Without it: all but the Trash. |
+| `category` | `article`, `pdf` or `rss` (an item of a feed). |
+| `tag` | The name of a tag. |
+| `feed_id` | The items of this feed. |
+| `folder` | The items of all feeds in this folder. |
+| `seen` | `true` or `false`. |
+| `q` | Words to search for, in the title, the author and the text. |
+| `filter` | A query, see "Filters". |
+| `sort` | `saved` (the newest first), `oldest`, `updated`, `opened`, `highlighted`, `longest`, `shortest`, `continue` (only what you are reading) or `relevance`. Without it: `relevance` for a search, else `saved`. With `q`, every other order works too, on the documents that match. `relevance` puts the best of the newest 2,000 matches first and older matches after them, by date. Without `q` it is the same as `saved`. |
+| `limit` | How many documents, from 1 to 1,000. Without it: 200. |
+| `offset` | How many to leave out at the start. |
+
+An unknown `location` or `category` gives an empty list, and an unknown `sort` is ignored. An unknown field in `filter` is an error.
+
+The answer does not say how many there are in all. To read page by page, ask for one more than you need: if it comes, there is a next page. With pages of 50, ask for `limit=51&offset=0`, use the first 50, and go on with `limit=51&offset=50`.
+
+```bash
+curl 'https://margin.example.com/api/v1/documents?location=later&sort=oldest&limit=51' \
+  -H 'Authorization: Bearer margin_0000example'
+```
+
+```json
+[
+  {
+    "id": "00000000-0000-4000-8000-000000000001",
+    "url": "https://example.com/harbour",
+    "title": "The old harbour",
+    "author": null,
+    "site_name": "example.com",
+    "excerpt": "The old harbour was quiet in the morning.",
+    "image_url": null,
+    "word_count": 228,
+    "category": "article",
+    "location": "later",
+    "seen": true,
+    "reading_progress": 0.25,
+    "furthest_progress": 0.6,
+    "note": null,
+    "feed_id": null,
+    "published_at": null,
+    "edited_fields": [],
+    "saved_at": "2026-12-26T11:44:05.008Z",
+    "updated_at": "2026-12-26T12:09:22.753Z",
+    "last_opened_at": "2026-12-26T12:31:28.176Z",
+    "deleted_at": null,
+    "tags": ["work"],
+    "highlight_count": 1,
+    "status": "ready",
+    "error": null,
+    "full_text": null,
+    "pdf_text": null,
+    "text_size": null,
+    "rev": 1042,
+    "content_rev": 1017
+  }
+]
+```
+
+- `status` is `processing` while the server reads the page, then `ready`, or `failed` with the reason in `error`.
+- `reading_progress` is where you are and `furthest_progress` how far you read, both from 0 to 1.
+- `full_text` of a feed item says if the full page replaced the text of the feed: `pending`, `done`, `kept` or `failed`. It is null if nobody asked for it.
+- `pdf_text` of a PDF says if its text is there: `done`, `truncated`, `none` (a scan) or `failed`. It is null while it is not made.
+- `rev`, `content_rev`, `text_size` and `edited_fields` are for the apps of Margin. They may change or go away.
+
+### `GET /api/v1/documents/{id}`
+
+One document, with two more fields. `content_html` is the text as clean HTML. `images` lists the images that the server has a copy of: the address in the HTML, the hash for the address below, and the size in bytes.
+
+```bash
+curl https://margin.example.com/api/v1/documents/00000000-0000-4000-8000-000000000001 \
+  -H 'Authorization: Bearer margin_0000example'
+```
+
+This is only a part of the answer. The other fields are the same as in a list.
+
+```json
+{
+  "id": "00000000-0000-4000-8000-000000000001",
+  "title": "The old harbour",
+  "content_html": "<div><p>The old harbour was quiet in the morning.</p></div>",
+  "images": [{ "url": "https://example.com/map.png", "hash": "0000000000000000000000000000000000000000000000000000000000000000", "size": 20480 }]
+}
+```
+
+### `GET /api/v1/documents/{id}/file`
+
+The PDF of a document, as `application/pdf`. A document without a file gives 404.
+
+```bash
+curl -o paper.pdf https://margin.example.com/api/v1/documents/00000000-0000-4000-8000-000000000002/file \
+  -H 'Authorization: Bearer margin_0000example'
+```
+
+### `GET /api/v1/documents/{id}/images/{hash}`
+
+The copy of an image of a document. The hash is in `images` of the document.
+
+### `GET /api/v1/documents/{id}/highlights`
+
+The highlights of a document, in the order of the text.
+
+```json
+[
+  {
+    "id": "00000000-0000-4000-8000-000000000003",
+    "doc_id": "00000000-0000-4000-8000-000000000001",
+    "text": "harbour",
+    "note": "Where is this?",
+    "color": "yellow",
+    "tags": ["idea"],
+    "start_offset": 8,
+    "end_offset": 15,
+    "page": null,
+    "text_page": null,
+    "image": null,
+    "review": null,
+    "created_at": "2026-12-26T12:09:22.753Z",
+    "updated_at": "2026-12-26T12:09:55.187Z"
+  }
+]
+```
+
+- The offsets count the characters (UTF-16 code units) in the text of `content_html`, without its tags. With `page`, they count those of that page of the PDF.
+- `text_page` is the page where a highlight in the text of a PDF begins.
+- `image` is the address of a highlighted image. `text` is then its description.
+- `review` says how often the daily review shows it: `often`, `rarely` or `never`. Null is normal.
+
+### `GET /api/v1/highlights`
+
+The newest 500 highlights of the library, without those in the Trash. Each one also has `doc_title`. A highlight of an image has `image_hash`, which is null if there is no copy of the image.
+
+| Parameter | |
+| --- | --- |
+| `tag` | Only highlights with this tag. |
+| `review` | `often`, `rarely` or `never`: only highlights with this value. |
+
+There are no pages here. For all highlights of a large library, list the documents with `filter=highlights__gt:0` and ask for the highlights of each one.
+
+### `GET /api/v1/highlights/tags`
+
+The tags of highlights, each with the number of highlights.
+
+```json
+[{ "name": "idea", "count": 21 }]
+```
+
+### `GET /api/v1/tags`
+
+The tags of documents, each with the number of documents.
+
+```json
+[{ "name": "work", "count": 12 }]
+```
+
+### `GET /api/v1/views`
+
+Your filtered views, in the order of the sidebar. For the documents of a view, send its `query` as `filter` and its `sort` as `sort` to the list of documents.
+
+```json
+[
+  {
+    "id": "00000000-0000-4000-8000-000000000004",
+    "name": "Quick reads",
+    "query": "feed:false AND words__gt:0 AND words__lt:1200",
+    "icon": "☕",
+    "pinned": true,
+    "on_home": true,
+    "show_count": false,
+    "count": null,
+    "split": "none",
+    "sort": "saved"
+  }
+]
+```
+
+`count` is the number of documents, if the view shows it, else null. `split`, `on_home` and `show_count` are for the apps of Margin. They may change or go away.
+
+### `GET /api/v1/feeds`
+
+Your feeds, by title. `unseen` is the number of items in the Feed that you have not seen.
+
+```json
+[
+  {
+    "id": "00000000-0000-4000-8000-000000000005",
+    "url": "https://example.com/feed.xml",
+    "title": "Example",
+    "site_url": "https://example.com/",
+    "folder": null,
+    "last_fetched_at": "2026-12-26T13:08:41.571Z",
+    "last_error": null,
+    "unseen": 3
+  }
+]
+```
+
+## Filters
+
+`filter` takes the language of filtered views, for example `tag:work AND words__lt:1500`. The screen "Filtered views" in Margin lists all fields and operators, and you can try a query in the search there. In an address, the query must be encoded. curl does that:
+
+```bash
+curl -G https://margin.example.com/api/v1/documents \
+  --data-urlencode 'filter=(location:later OR location:shortlist) AND saved__gt:2w' \
+  -H 'Authorization: Bearer margin_0000example'
+```
+
+A query can have at most 4,000 characters, and parentheses and `NOT` can be at most 64 deep inside each other. Else the answer is 400.
+
+## Errors
+
+An error has a status and, in most cases, a text for people:
+
+```json
+{ "error": "not found" }
+```
+
+| Status | |
+| --- | --- |
+| 400 | Something in the request is wrong. The text says what. |
+| 401 | The token is missing, wrong or revoked, or its scope is not enough. The answer does not say which. "Your session has ended" means the same for a token. Test it with the route for the token above. |
+| 404 | There is no such thing in your library, or the server does not know this address. |
+| 405 | The address does not have this method. |
+| 413 | The body is too large. The limit is 2 MB. |
+| 414 | The address is too long, for example because of `filter`. |
+| 415, 422 | The body is not JSON, or a field is missing or has the wrong type. |
+| 429 | Too many links with this token. The text says when to try again. |
+| 500, 503 | The server has a problem. Try again later. |
+
+A parameter or a body that the server cannot read at all (400, 413, 415, 422) gets plain text, and 405 and 414 have no text. So look at the status first.
+
+## What is not here
+
+A token does not open these. They need a session, which only a sign-in gives:
+
+- Changes: moving, tagging, editing and deleting documents, highlights, views and feeds, and uploads of files or HTML.
+- The account, its sessions and tokens, the settings, and the administration of the server. A token must not be able to make another token or lock you out.
+- The exports. They work with a link that opens without a token, and a token should not make a second key.
+- The sync, the stream of changes, the counts, the Daily Digest and the daily review. They are made for the apps of Margin. The digest and the review also store what they choose.
+
+## What stays the same
+
+The routes in this document do not change in a way that breaks a client: no route, parameter or field goes away or gets another meaning under `/api/v1`. The exceptions are the few fields that this document calls "for the apps of Margin". New ones can come. A change that breaks something gets a new number.
+
+Everything else under `/api` is for the apps of Margin and can change with each version, also if you find it in the code.
+
+The API was at `/api` before, without a number. Those addresses still work, for older apps and Shortcuts. Use `/api/v1` for anything new.

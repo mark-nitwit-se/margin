@@ -236,6 +236,17 @@ pub async fn open_database() -> anyhow::Result<PgPool> {
     Ok(pool)
 }
 
+/// Everything that the server answers: the API, and the files of the web app if there are any.
+fn app(state: &AppState, files: Option<axum::Router>) -> axum::Router {
+    // The headers that a request asks for are named in the answer: `*` does not cover `Authorization` in every browser.
+    let cors = CorsLayer::new().allow_origin(Any).allow_methods(Any).allow_headers(tower_http::cors::AllowHeaders::mirror_request());
+    let app = web::unknown_api(api::routes(state).0).layer(cors).with_state(state.clone());
+    match files {
+        Some(files) => app.fallback_service(files),
+        None => app,
+    }
+}
+
 async fn serve() -> anyhow::Result<()> {
     let data_dir = data_dir();
     let bind = bind_address();
@@ -315,13 +326,11 @@ async fn serve() -> anyhow::Result<()> {
         }
     });
 
-    // The headers that a request asks for are named in the answer: `*` does not cover `Authorization` in every browser.
-    let cors = CorsLayer::new().allow_origin(Any).allow_methods(Any).allow_headers(tower_http::cors::AllowHeaders::mirror_request());
-    let mut app = web::unknown_api(api::routes(&state).0).layer(cors).with_state(state.clone());
-    if let Some(files) = web::files(std::path::Path::new(&web_dir)) {
-        app = app.fallback_service(files);
+    let files = web::files(std::path::Path::new(&web_dir));
+    if files.is_some() {
         tracing::info!("serving the web app from {web_dir}");
     }
+    let app = app(&state, files);
 
     if accounts::setup_required(&state.db).await? {
         state.auth.announce_setup();

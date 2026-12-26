@@ -188,7 +188,7 @@ impl TestServer {
         let res = app.oneshot(req).await.unwrap();
         let status = res.status().as_u16();
         // This one has no end. Its first piece says enough.
-        let bytes = if path.starts_with("/api/events") {
+        let bytes = if path.starts_with("/api/events") || path.starts_with("/api/v1/events") {
             use futures_util::StreamExt;
             res.into_body().into_data_stream().next().await.transpose().unwrap().unwrap_or_default()
         } else {

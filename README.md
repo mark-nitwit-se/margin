@@ -86,7 +86,7 @@ docker compose exec app margin-server list-users                       # if you 
 docker compose exec app margin-server reset-password you@example.com
 ```
 
-It prints a new password and signs out all your devices. API tokens keep working. Sign in with it, then choose your own password in Settings. If the account is turned off, add `--enable`. Without Docker: `cargo run -p margin-server reset-password you@example.com`.
+It prints a new password and signs out all your devices. API tokens that only add links keep working, and those that can read are deleted. Sign in with it, then choose your own password in Settings. If the account is turned off, add `--enable`. Without Docker: `cargo run -p margin-server reset-password you@example.com`.
 
 ### Update from a version without accounts
 
@@ -187,7 +187,7 @@ The extension in `extension/` saves the page in the current tab as the browser s
 
 A Shortcut in the share sheet sends the address of a page to your server. The phone must reach the server: use its public address with HTTPS, or your home network or a VPN.
 
-First make a key for it. In Margin, go to Settings, Account, API tokens and choose "New token". Copy the token, because Margin shows it only once. You can revoke it in the same place.
+First make a key for it. In Margin, go to Settings, Account, API tokens and choose "New token". Leave it at "Add only", which is all that a Shortcut needs. Copy the token, because Margin shows it only once. You can revoke it in the same place.
 
 The token is in the Shortcut as plain text, so it can do very little. With it, someone can:
 
@@ -195,13 +195,13 @@ The token is in the Shortcut as plain text, so it can do very little. With it, s
 - in that way, make your server read a page at a public address
 - see the name that you gave the token
 
-Nothing else. A token cannot read, change or delete what is in your library, and it does not say if a link was there already.
+Nothing else. Such a token cannot read, change or delete what is in your library, and it does not say if a link was there already.
 
 Then build the Shortcut on the phone. The names can differ a little between versions of iOS.
 
 1. Open the Shortcuts app and make a new shortcut. Name it "Save to Margin".
 2. Open its details (the "i" button) and turn on "Show in Share Sheet". The shortcut now starts with "Receive ... input from Share Sheet". Choose URLs only.
-3. Add the action "Get Contents of URL". As the URL, type `https://your-server/api/documents`.
+3. Add the action "Get Contents of URL". As the URL, type `https://your-server/api/v1/documents`. A Shortcut with the older address `/api/documents` keeps working.
 4. Open the options of that action (the arrow) and set:
    - Method: `POST`
    - Headers: `Authorization` with the value `Bearer <token>` (the word Bearer, a space, then your token), and `Content-Type` with the value `application/json`
@@ -220,13 +220,17 @@ If a proxy with its own sign-in page is in front of the server, such as Cloudfla
 The same from a script:
 
 ```bash
-curl -X POST https://your-server/api/documents \
+curl -X POST https://your-server/api/v1/documents \
   -H 'Authorization: Bearer <token>' \
   -H 'Content-Type: application/json' \
   -d '{"url": "https://example.com/article"}'
 ```
 
-`location` (`inbox`, `later`, `shortlist` or `archive`) and `tags` (a list of names) are optional fields. To test a token without saving anything, send `GET /api/token` with the same `Authorization` header: the answer has the name of the token.
+`location` (`inbox`, `later`, `shortlist` or `archive`) and `tags` (a list of names) are optional fields. To test a token without saving anything, send `GET /api/v1/token` with the same `Authorization` header: the answer has the name of the token and what it can do.
+
+## Use the API
+
+A script or an app of your own can save links with an API token, and read your library if you make the token with "Read and add". [docs/API.md](docs/API.md) has all routes with examples, and says what stays the same between versions.
 
 ## Read offline
 
@@ -242,7 +246,7 @@ The web app can start without a connection only if the address of your server st
 
 - Many users on one server: invitations, administrators and members, password reset links, open registration, a list of signed-in devices
 - A Chrome extension that saves the page as the browser shows it
-- API tokens, to save links from an iPhone Shortcut or a script
+- API tokens, to save links from an iPhone Shortcut or a script, or to read the library ([docs/API.md](docs/API.md))
 - Save links (clean article text), upload PDFs, subscribe to RSS and Atom feeds
 - Library locations with three configurations: Triage, Shortlist, Classic
 - Feed with seen and unseen states, and folders for feeds

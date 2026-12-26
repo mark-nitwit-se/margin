@@ -3,8 +3,8 @@
 //! The list of routes comes from the router itself. A new route that `case` does not know makes the tests fail, so
 //! nobody can forget to think about it.
 
-use crate::api::{self, Access, Route};
-use crate::auth::{self, UserId};
+use crate::api::{self, Access, Route, PREFIXES};
+use crate::auth::{self, Scope, UserId};
 use crate::testdb::{Send, TestDb, TestServer};
 use crate::{blobs, db, feeds, jobs, net};
 use serde_json::{json, Value};
@@ -32,7 +32,7 @@ struct Person {
     feed: String,
     import: i64,
     session: String,
-    /// An API token, and its id.
+    /// An API token that can read, and its id.
     api_token: (String, String),
 }
 
@@ -72,7 +72,7 @@ async fn person(s: &TestServer, name: &str, role: &str) -> Person {
     let highlight = json!({ "text": format!("{mark} words"), "note": mark, "tags": ["shared", mark], "start_offset": 0, "end_offset": 3 });
     let highlight = made(s.json(t, "POST", &format!("/api/documents/{ready}/highlights"), highlight).await);
     let view = made(s.json(t, "POST", "/api/views", json!({ "name": mark, "query": "tag:shared", "show_count": true })).await);
-    let (_, key) = s.json(t, "POST", "/api/account/tokens", json!({ "name": mark })).await;
+    let (_, key) = s.json(t, "POST", "/api/account/tokens", json!({ "name": mark, "scope": "read" })).await;
     let api_token = (key["token"].as_str().unwrap().to_string(), key["id"].as_str().unwrap().to_string());
     s.json(t, "PUT", "/api/settings", json!({ "font": mark })).await;
     let import: Value = serde_json::from_str(&s.send(t, "POST", "/api/import", import_file(&mark)).await.1).unwrap();
@@ -183,33 +183,33 @@ fn case(route: &Route, target: &Person) -> Case {
     let post = |v: Value| vec![(String::new(), Send::Json(v))];
     let of = |ids: &[&String]| ids.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     match (route.method.as_str(), route.path) {
-        ("POST", "/api/auth/sign-out") => Whole(plain(), false),
-        ("GET", "/api/me") => Whole(plain(), false),
-        ("PATCH", "/api/me") => Whole(post(json!({ "name": "New", "id": t.id.as_str(), "email": "x@example.com", "role": "admin" })), false),
-        ("POST", "/api/me/password") => Whole(post(json!({ "current_password": PASSWORD, "new_password": "another password", "id": t.id.as_str() })), false),
-        ("POST", "/api/me/delete") => Whole(post(json!({ "password": PASSWORD, "id": t.id.as_str() })), false),
-        ("GET", "/api/me/sessions") => Whole(plain(), false),
-        ("POST", "/api/me/sessions/end-others") => Whole(plain(), false),
-        ("DELETE", "/api/me/sessions/{id}") => Id(of(&[&t.session]), Send::Nothing),
-        ("GET", "/api/account/tokens") => Whole(plain(), true),
-        ("POST", "/api/account/tokens") => Whole(post(json!({ "name": "x", "id": t.api_token.1, "user_id": t.id.as_str() })), false),
-        ("DELETE", "/api/account/tokens/{id}") => Id(of(&[&t.api_token.1]), Send::Nothing),
-        // Here with a session. What an API token reaches is in `api_token_tests.rs`.
-        ("GET", "/api/token") => Whole(plain(), false),
+        ("POST", "/auth/sign-out") => Whole(plain(), false),
+        ("GET", "/me") => Whole(plain(), false),
+        ("PATCH", "/me") => Whole(post(json!({ "name": "New", "id": t.id.as_str(), "email": "x@example.com", "role": "admin" })), false),
+        ("POST", "/me/password") => Whole(post(json!({ "current_password": PASSWORD, "new_password": "another password", "id": t.id.as_str() })), false),
+        ("POST", "/me/delete") => Whole(post(json!({ "password": PASSWORD, "id": t.id.as_str() })), false),
+        ("GET", "/me/sessions") => Whole(plain(), false),
+        ("POST", "/me/sessions/end-others") => Whole(plain(), false),
+        ("DELETE", "/me/sessions/{id}") => Id(of(&[&t.session]), Send::Nothing),
+        ("GET", "/account/tokens") => Whole(plain(), true),
+        ("POST", "/account/tokens") => Whole(post(json!({ "name": "x", "id": t.api_token.1, "user_id": t.id.as_str() })), false),
+        ("DELETE", "/account/tokens/{id}") => Id(of(&[&t.api_token.1]), Send::Nothing),
+        // Here with a session. What an API token opens is in `api_token_tests.rs`.
+        ("GET", "/token") => Whole(plain(), false),
 
-        ("GET", "/api/counts") => Whole(plain(), false),
+        ("GET", "/counts") => Whole(plain(), false),
         // Both people have a digest of today already, see `person`. The one of the next day is a new selection.
-        ("GET", "/api/digest") => {
+        ("GET", "/digest") => {
             let day = |days| (chrono::Utc::now().date_naive() + chrono::Days::new(days)).to_string();
             Whole([0, 1].map(|n| (format!("?day={}&user_id={}", day(n), t.id.as_str()), Send::Nothing)).to_vec(), true)
         }
         // As for the digest.
-        ("GET", "/api/review") => {
+        ("GET", "/review") => {
             let day = |days| (chrono::Utc::now().date_naive() + chrono::Days::new(days)).to_string();
             Whole([0, 1].map(|n| (format!("?day={}&user_id={}", day(n), t.id.as_str()), Send::Nothing)).to_vec(), true)
         }
-        ("POST", "/api/review/{id}") => Id(of(&[&t.highlight]), Send::Json(json!({ "day": chrono::Utc::now().date_naive().to_string(), "action": "done" }))),
-        ("GET", "/api/documents") => {
+        ("POST", "/review/{id}") => Id(of(&[&t.highlight]), Send::Json(json!({ "day": chrono::Utc::now().date_naive().to_string(), "action": "done" }))),
+        ("GET", "/documents") => {
             let mut all = vec![];
             for q in [
                 String::new(),
@@ -242,14 +242,14 @@ fn case(route: &Route, target: &Person) -> Case {
             Whole(all, true)
         }
         // The address that the other user has saved already. It makes a new document, and does not find theirs.
-        ("POST", "/api/documents") => Whole(
+        ("POST", "/documents") => Whole(
             ["ready", "ready/?utm_source=x#top"]
                 .iter()
                 .flat_map(|path| post(json!({ "url": format!("https://{}.example.com/{path}", t.mark), "user_id": t.id.as_str() })))
                 .collect(),
             false,
         ),
-        ("POST", "/api/documents/html") => Whole(
+        ("POST", "/documents/html") => Whole(
             // Also one that failed: the HTML must not become the text of their document.
             ["ready", "failed"]
                 .iter()
@@ -257,9 +257,9 @@ fn case(route: &Route, target: &Person) -> Case {
                 .collect(),
             false,
         ),
-        ("POST", "/api/documents/upload") => Whole(vec![(String::new(), Send::Form(vec![("file", Some("../../x.pdf"), "%PDF x".into()), ("user_id", None, t.id.as_str().into())]))], false),
+        ("POST", "/documents/upload") => Whole(vec![(String::new(), Send::Form(vec![("file", Some("../../x.pdf"), "%PDF x".into()), ("user_id", None, t.id.as_str().into())]))], false),
         // Lists that name things of the other user, and their ids. That it works for the own library is in `bulk_tests.rs`.
-        ("POST", "/api/documents/bulk") => {
+        ("POST", "/documents/bulk") => {
             let mut all = vec![];
             for select in [
                 json!({ "ids": t.docs() }),
@@ -283,77 +283,77 @@ fn case(route: &Route, target: &Person) -> Case {
             }
             Whole(all, false)
         }
-        ("POST", "/api/documents/bulk-move") => Whole(
+        ("POST", "/documents/bulk-move") => Whole(
             ["inbox", "feed", "later"].iter().map(|from| (String::new(), Send::Json(json!({ "from": from, "to": "archive" })))).collect(),
             false,
         ),
-        ("GET", "/api/documents/{id}") => Id(t.docs(), Send::Nothing),
-        ("PATCH", "/api/documents/{id}") => Id(
+        ("GET", "/documents/{id}") => Id(t.docs(), Send::Nothing),
+        ("PATCH", "/documents/{id}") => Id(
             t.docs(),
             Send::Json(json!({
                 "location": "archive", "title": "Mine", "author": "Me", "site_name": "Mine", "excerpt": "Mine", "image_url": "https://x.example.com/a.png",
                 "published_at": "2026-01-05", "as_found": ["excerpt"], "note": "n", "tags": ["mine"], "bump": true, "seen": true
             })),
         ),
-        ("DELETE", "/api/documents/{id}") => {
+        ("DELETE", "/documents/{id}") => {
             Id(t.docs().into_iter().flat_map(|d| [d.clone(), format!("{d}?permanent=true")]).collect(), Send::Nothing)
         }
-        ("POST", "/api/documents/{id}/restore") => Id(t.docs(), Send::Nothing),
-        ("POST", "/api/documents/{id}/retry") => Id(of(&[&t.failed]), Send::Nothing),
-        ("POST", "/api/documents/{id}/pdf-text") => Id(t.docs(), Send::Nothing),
-        ("POST", "/api/documents/{id}/full-text") => Id(t.docs().into_iter().flat_map(|d| [d.clone(), format!("{d}?retry=true")]).collect(), Send::Nothing),
-        ("GET", "/api/documents/{id}/file") => Id(of(&[&t.pdf]), Send::Nothing),
+        ("POST", "/documents/{id}/restore") => Id(t.docs(), Send::Nothing),
+        ("POST", "/documents/{id}/retry") => Id(of(&[&t.failed]), Send::Nothing),
+        ("POST", "/documents/{id}/pdf-text") => Id(t.docs(), Send::Nothing),
+        ("POST", "/documents/{id}/full-text") => Id(t.docs().into_iter().flat_map(|d| [d.clone(), format!("{d}?retry=true")]).collect(), Send::Nothing),
+        ("GET", "/documents/{id}/file") => Id(of(&[&t.pdf]), Send::Nothing),
         // Whoever asks has the same image in a document of their own.
-        ("GET", "/api/documents/{id}/images/{hash}") => Id(of(&[&t.ready]), Send::Nothing),
-        ("GET", "/api/documents/{id}/highlights") => Id(t.docs(), Send::Nothing),
-        ("POST", "/api/documents/{id}/highlights") => Id(t.docs(), Send::Json(json!({ "text": "x", "start_offset": 0, "end_offset": 1 }))),
-        ("GET", "/api/highlights") => Whole(["".into(), "?tag=shared".into(), format!("?tag={}", t.mark)].map(|q: String| (q, Send::Nothing)).to_vec(), true),
-        ("GET", "/api/highlights/tags") => Whole(plain(), true),
-        ("PATCH", "/api/highlights/{id}") => Id(of(&[&t.highlight]), Send::Json(json!({ "note": "n", "color": "red", "tags": ["x"], "review": "never", "text": "x", "start_offset": 1, "end_offset": 2 }))),
-        ("DELETE", "/api/highlights/{id}") => Id(of(&[&t.highlight]), Send::Nothing),
-        ("GET", "/api/tags") => Whole(plain(), true),
-        ("GET", "/api/views") => Whole(plain(), true),
-        ("POST", "/api/views") => Whole(
+        ("GET", "/documents/{id}/images/{hash}") => Id(of(&[&t.ready]), Send::Nothing),
+        ("GET", "/documents/{id}/highlights") => Id(t.docs(), Send::Nothing),
+        ("POST", "/documents/{id}/highlights") => Id(t.docs(), Send::Json(json!({ "text": "x", "start_offset": 0, "end_offset": 1 }))),
+        ("GET", "/highlights") => Whole(["".into(), "?tag=shared".into(), format!("?tag={}", t.mark)].map(|q: String| (q, Send::Nothing)).to_vec(), true),
+        ("GET", "/highlights/tags") => Whole(plain(), true),
+        ("PATCH", "/highlights/{id}") => Id(of(&[&t.highlight]), Send::Json(json!({ "note": "n", "color": "red", "tags": ["x"], "review": "never", "text": "x", "start_offset": 1, "end_offset": 2 }))),
+        ("DELETE", "/highlights/{id}") => Id(of(&[&t.highlight]), Send::Nothing),
+        ("GET", "/tags") => Whole(plain(), true),
+        ("GET", "/views") => Whole(plain(), true),
+        ("POST", "/views") => Whole(
             post(json!({ "name": "V", "query": "tag:shared OR NOT tag:shared", "show_count": true, "id": t.view, "user_id": t.id.as_str() })),
             false,
         ),
         // The id is skipped. That the order of the user who asks stays too is in `the_order_of_views`.
-        ("POST", "/api/views/order") => Whole(post(json!({ "ids": [t.view], "user_id": t.id.as_str() })), false),
-        ("PATCH", "/api/views/{id}") => Id(of(&[&t.view]), Send::Json(json!({ "name": "V", "query": "tag:x", "pinned": false }))),
-        ("DELETE", "/api/views/{id}") => Id(of(&[&t.view]), Send::Nothing),
-        ("GET", "/api/feeds") => Whole(plain(), true),
+        ("POST", "/views/order") => Whole(post(json!({ "ids": [t.view], "user_id": t.id.as_str() })), false),
+        ("PATCH", "/views/{id}") => Id(of(&[&t.view]), Send::Json(json!({ "name": "V", "query": "tag:x", "pinned": false }))),
+        ("DELETE", "/views/{id}") => Id(of(&[&t.view]), Send::Nothing),
+        ("GET", "/feeds") => Whole(plain(), true),
         // This one is tried with a real feed in `background_work_stays_with_its_user`. Here the site does not exist.
-        ("POST", "/api/feeds") => Whole(post(json!({ "url": "http://127.0.0.1:1/rss", "folder": "x" })), false),
-        ("POST", "/api/feeds/refresh") => Whole(plain(), false),
-        ("POST", "/api/feeds/rename-folder") => Whole(post(json!({ "from": t.mark, "to": "Mine", "user_id": t.id.as_str() })), false),
-        ("PATCH", "/api/feeds/{id}") => Id(of(&[&t.feed]), Send::Json(json!({ "title": "Mine", "folder": "Mine" }))),
-        ("DELETE", "/api/feeds/{id}") => Id(of(&[&t.feed]), Send::Nothing),
-        ("POST", "/api/feed/mark-seen") => {
+        ("POST", "/feeds") => Whole(post(json!({ "url": "http://127.0.0.1:1/rss", "folder": "x" })), false),
+        ("POST", "/feeds/refresh") => Whole(plain(), false),
+        ("POST", "/feeds/rename-folder") => Whole(post(json!({ "from": t.mark, "to": "Mine", "user_id": t.id.as_str() })), false),
+        ("PATCH", "/feeds/{id}") => Id(of(&[&t.feed]), Send::Json(json!({ "title": "Mine", "folder": "Mine" }))),
+        ("DELETE", "/feeds/{id}") => Id(of(&[&t.feed]), Send::Nothing),
+        ("POST", "/feed/mark-seen") => {
             Whole([json!({}), json!({ "feed_id": t.feed }), json!({ "folder": t.mark })].map(|v| (String::new(), Send::Json(v))).to_vec(), false)
         }
         // `person` has an article that these count and queue. Which ones they take is in `images_tests.rs`.
-        ("GET", "/api/images/missing") => Whole(plain(), false),
-        ("POST", "/api/images/missing") => Whole(plain(), false),
+        ("GET", "/images/missing") => Whole(plain(), false),
+        ("POST", "/images/missing") => Whole(plain(), false),
         // The whole library, and the deletions too. A made-up page cannot name a user.
-        ("GET", "/api/sync") => Whole(
+        ("GET", "/sync") => Whole(
             ["".into(), "?limit=2".into(), "?since=0".into(), format!("?user_id={}", t.id.as_str()), "?next=0.99999999999999.0.0.".into(), format!("?next=.99999999999999.4.0.{}", t.ready), format!("?since=1&next=.1.4.0.{}", t.ready)]
                 .map(|q: String| (q, Send::Nothing))
                 .to_vec(),
             true,
         ),
         // Only the number of the own last change. Whose changes it tells is in `events_tests.rs`.
-        ("GET", "/api/events") => Whole(vec![(format!("?user_id={}", t.id.as_str()), Send::Nothing)], false),
-        ("POST", "/api/sync/content") => Whole(post(json!({ "ids": t.docs(), "user_id": t.id.as_str() })), false),
-        ("GET", "/api/settings") => Whole(plain(), true),
-        ("PUT", "/api/settings") => Whole(post(json!({ "font": "x", "user_id": t.id.as_str() })), false),
-        ("POST", "/api/trash/empty") => Whole(plain(), false),
-        ("POST", "/api/import") => Whole(vec![(String::new(), import_file(&t.mark))], false),
-        ("GET", "/api/imports") => Whole(plain(), true),
-        ("POST", "/api/imports/{id}/retry-failed") => Id(vec![t.import.to_string()], Send::Nothing),
-        ("DELETE", "/api/imports/{id}/failed") => Id(vec![t.import.to_string()], Send::Nothing),
+        ("GET", "/events") => Whole(vec![(format!("?user_id={}", t.id.as_str()), Send::Nothing)], false),
+        ("POST", "/sync/content") => Whole(post(json!({ "ids": t.docs(), "user_id": t.id.as_str() })), false),
+        ("GET", "/settings") => Whole(plain(), true),
+        ("PUT", "/settings") => Whole(post(json!({ "font": "x", "user_id": t.id.as_str() })), false),
+        ("POST", "/trash/empty") => Whole(plain(), false),
+        ("POST", "/import") => Whole(vec![(String::new(), import_file(&t.mark))], false),
+        ("GET", "/imports") => Whole(plain(), true),
+        ("POST", "/imports/{id}/retry-failed") => Id(vec![t.import.to_string()], Send::Nothing),
+        ("DELETE", "/imports/{id}/failed") => Id(vec![t.import.to_string()], Send::Nothing),
         // Numbers only. The files themselves are in `exports_tests.rs`: a ticket has no place for the id of someone else.
-        ("GET", "/api/exports") => Whole(vec![(format!("?user_id={}", t.id.as_str()), Send::Nothing)], false),
-        ("POST", "/api/exports") => Whole(
+        ("GET", "/exports") => Whole(vec![(format!("?user_id={}", t.id.as_str()), Send::Nothing)], false),
+        ("POST", "/exports") => Whole(
             ["documents", "feeds", "highlights", "files"].iter().flat_map(|what| post(json!({ "what": what, "user_id": t.id.as_str() }))).collect(),
             false,
         ),
@@ -361,10 +361,11 @@ fn case(route: &Route, target: &Person) -> Case {
     }
 }
 
-fn path_with(route: &Route, id: &str) -> String {
+/// The path of a route in the API at `prefix`.
+fn path_with(prefix: &str, route: &Route, id: &str) -> String {
     // `<id>?permanent=true` keeps its query at the end.
     let (id, query) = id.split_once('?').map_or((id, String::new()), |(id, q)| (id, format!("?{q}")));
-    route.path.replace("{id}", id).replace("{hash}", IMAGE_HASH) + &query
+    format!("{prefix}{}{query}", route.path.replace("{id}", id).replace("{hash}", IMAGE_HASH))
 }
 
 /// An id in the same form that nothing has.
@@ -378,37 +379,43 @@ async fn try_all_routes(role: &str) {
     let s = TestServer::new(TestDb::new().await);
     let routes = api::routes(&s.state).1;
     let mut tried = 0;
-    for (n, route) in routes.iter().filter(|r| matches!(r.access, Access::User | Access::UserOrToken)).enumerate() {
-        let name = format!("{} {}", route.method, route.path);
+    let of_users = || routes.iter().filter(|r| matches!(r.access, Access::User | Access::UserOrToken(_)));
+    for (n, (prefix, route)) in PREFIXES.iter().flat_map(|p| of_users().map(move |r| (*p, r))).enumerate() {
+        let name = format!("{} {prefix}{}", route.method, route.path);
         // Two new users for each route, so that no route depends on what another one did.
         let alice = person(&s, &format!("alice{n}x"), "member").await;
         let bob = person(&s, &format!("bob{n}x"), role).await;
         let before = everything(&s, &alice.id).await;
         assert!(before.contains(&alice.mark) && before.len() > 3000);
         let method = route.method.as_str();
+        // A route that shows the library to an API token shows it that of its owner only.
+        let reads = route.access == Access::UserOrToken(Scope::Read);
+        let keys = |p: &Person| [Some(p.token.clone()), reads.then(|| p.api_token.0.clone())].into_iter().flatten().collect::<Vec<_>>();
         match case(route, &alice) {
             Case::Id(ids, body) => {
                 assert!(route.path.contains("{id}"), "{name}");
-                for id in &ids {
-                    let theirs = s.send(Some(&bob.token), method, &path_with(route, id), body.clone()).await;
-                    let nothing = s.send(Some(&bob.token), method, &path_with(route, &nothing_like(id)), body.clone()).await;
+                for (id, key) in ids.iter().flat_map(|id| keys(&bob).into_iter().map(move |key| (id, key))) {
+                    let theirs = s.send(Some(&key), method, &path_with(prefix, route, id), body.clone()).await;
+                    let nothing = s.send(Some(&key), method, &path_with(prefix, route, &nothing_like(id)), body.clone()).await;
                     assert_eq!(theirs, (404, r#"{"error":"not found"}"#.to_string()), "{name} with {id}");
                     assert_eq!(theirs, nothing, "{name}: the answer must not show that the id exists");
                     assert_eq!(everything(&s, &alice.id).await, before, "{name} changed the library of another user");
                 }
                 // The same request is good for the user who has these things, so the 404 above comes from the check.
-                let mut good = 0;
-                for id in &ids {
-                    good += (s.send(Some(&alice.token), method, &path_with(route, id), body.clone()).await.0 == 200) as usize;
+                for key in keys(&alice) {
+                    let mut good = 0;
+                    for id in &ids {
+                        good += (s.send(Some(&key), method, &path_with(prefix, route, id), body.clone()).await.0 == 200) as usize;
+                    }
+                    assert!(good > 0, "{name} never works, so this test shows nothing");
                 }
-                assert!(good > 0, "{name} never works, so this test shows nothing");
             }
             Case::Whole(requests, shows) => {
                 assert!(!route.path.contains("{id}"), "{name}");
                 let mut own = 0;
-                for (query, body) in requests {
-                    let path = format!("{}{query}", route.path);
-                    let (status, text) = s.send(Some(&bob.token), method, &path, body.clone()).await;
+                for ((query, body), key) in requests.iter().flat_map(|r| keys(&bob).into_iter().map(move |key| (r, key))) {
+                    let path = format!("{prefix}{}{query}", route.path);
+                    let (status, text) = s.send(Some(&key), method, &path, body.clone()).await;
                     assert!(matches!(status, 200 | 400 | 404), "{name}{query}: {status} {text}");
                     // An answer can repeat what the request said, but never an id.
                     let said = matches!(&body, Send::Json(v) if v.to_string().contains(&alice.mark)) || matches!(&body, Send::Form(f) if f.iter().any(|x| x.2.contains(&alice.mark)));
@@ -417,17 +424,18 @@ async fn try_all_routes(role: &str) {
                     }
                     assert_eq!(everything(&s, &alice.id).await, before, "{name}{query} changed the library of another user");
                     own += text.contains(&bob.mark) as usize;
-                    if route.path == "/api/import" {
+                    if route.path == "/import" {
                         let v: Value = serde_json::from_str(&text).unwrap();
                         assert_eq!((&v["links"], &v["existing_links"]), (&json!(2), &json!(0)), "the links of another user are not known here");
                     }
                 }
-                assert!(!shows || own > 0, "{name} shows nothing at all, so this test shows nothing");
+                assert!(!shows || own >= keys(&bob).len(), "{name} shows nothing at all, so this test shows nothing");
             }
         }
         tried += 1;
     }
-    assert!(tried > 40, "only {tried} routes");
+    assert_eq!(tried, 2 * of_users().count());
+    assert!(tried > 80, "only {tried} routes");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -454,29 +462,30 @@ async fn every_other_route_needs_a_session() {
     assert_eq!(
         names(Access::Public),
         [
-            "GET /api/exports/download",
-            "GET /api/health",
-            "GET /api/status",
-            "POST /api/auth/accept-invite",
-            "POST /api/auth/link",
-            "POST /api/auth/register",
-            "POST /api/auth/reset-password",
-            "POST /api/auth/sign-in",
-            "POST /api/setup",
+            "GET ",
+            "GET /exports/download",
+            "GET /health",
+            "GET /status",
+            "POST /auth/accept-invite",
+            "POST /auth/link",
+            "POST /auth/register",
+            "POST /auth/reset-password",
+            "POST /auth/sign-in",
+            "POST /setup",
         ]
     );
     assert_eq!(
         names(Access::Admin),
         [
-            "DELETE /api/admin/invites/{id}",
-            "DELETE /api/admin/users/{id}",
-            "GET /api/admin/invites",
-            "GET /api/admin/settings",
-            "GET /api/admin/users",
-            "PATCH /api/admin/settings",
-            "PATCH /api/admin/users/{id}",
-            "POST /api/admin/invites",
-            "POST /api/admin/users/{id}/reset-link",
+            "DELETE /admin/invites/{id}",
+            "DELETE /admin/users/{id}",
+            "GET /admin/invites",
+            "GET /admin/settings",
+            "GET /admin/users",
+            "PATCH /admin/settings",
+            "PATCH /admin/users/{id}",
+            "POST /admin/invites",
+            "POST /admin/users/{id}/reset-link",
         ]
     );
 
@@ -490,9 +499,9 @@ async fn every_other_route_needs_a_session() {
     let hash: String = auth::hash_token(&alice.token).iter().map(|b| format!("{b:02x}")).collect();
     let before = everything(&s, &alice.id).await;
     let mut tried = 0;
-    for route in routes.iter().filter(|r| r.access != Access::Public) {
+    for (prefix, route) in PREFIXES.iter().flat_map(|p| routes.iter().map(move |r| (*p, r))).filter(|(_, r)| r.access != Access::Public) {
         let id = if route.path.contains("/imports/") { alice.import.to_string() } else { alice.ready.clone() };
-        let path = path_with(route, &id);
+        let path = path_with(prefix, route, &id);
         let bodies = [Send::Nothing, Send::Json(json!({ "name": "x", "role": "member", "url": "https://x.example.com" }))];
         for body in bodies {
             for token in [None, Some(""), Some("wrong"), Some("setup-token"), Some(old.as_str()), Some(gone.token.as_str()), Some(hash.as_str())] {
@@ -500,14 +509,14 @@ async fn every_other_route_needs_a_session() {
                 assert_eq!(status, 401, "{} {path} with {token:?}: {text}", route.method);
             }
             if route.access == Access::Admin {
-                let path = path_with(route, alice.id.as_str());
+                let path = path_with(prefix, route, alice.id.as_str());
                 let (status, text) = s.send(Some(&member.token), route.method.as_str(), &path, body.clone()).await;
                 assert_eq!(status, 403, "{} {path}: {text}", route.method);
             }
         }
         tried += 1;
     }
-    assert_eq!(tried, routes.len() - 9);
+    assert_eq!(tried, 2 * (routes.len() - 10));
     assert_eq!(everything(&s, &alice.id).await, before);
     // The token is only good in the header.
     assert_eq!(s.send(None, "GET", &format!("/api/me?token={}", alice.token), Send::Nothing).await.0, 401);

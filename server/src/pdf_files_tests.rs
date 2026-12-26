@@ -97,6 +97,32 @@ impl Setup {
 }
 
 #[tokio::test]
+async fn a_file_goes_out_in_pieces() {
+    use futures_util::StreamExt;
+    let t = setup().await;
+    // Longer than some pieces, and not a whole number of them.
+    let mut bytes = b"%PDF-1.4\n".to_vec();
+    bytes.extend((0..300_001u32).map(|i| (i % 251) as u8));
+    let doc = t.upload(&t.a, &bytes).await;
+    let id = doc["id"].as_str().unwrap();
+    let (_, made) = t.s.json(Some(&t.a), "POST", "/api/account/tokens", json!({ "name": "Script", "scope": "read" })).await;
+    for token in [t.a.as_str(), made["token"].as_str().unwrap()] {
+        let ask = |method: &str| {
+            let req = axum::http::Request::builder().method(method).uri(format!("/api/v1/documents/{id}/file")).header("authorization", format!("Bearer {token}"));
+            tower::ServiceExt::oneshot(api::routes(&t.s.state).0.with_state(t.s.state.clone()), req.body(Body::empty()).unwrap())
+        };
+        let res = ask("GET").await.unwrap();
+        assert_eq!(res.status(), 200);
+        assert_eq!((&res.headers()["content-type"], &res.headers()["content-length"]), (&"application/pdf".parse().unwrap(), &bytes.len().to_string().parse().unwrap()));
+        let pieces: Vec<_> = res.into_body().into_data_stream().map(|p| p.unwrap()).collect().await;
+        assert!(pieces.len() > 3 && pieces.iter().all(|p| p.len() <= 64 * 1024), "{} pieces", pieces.len());
+        assert!(pieces.concat() == bytes);
+        let head = ask("HEAD").await.unwrap();
+        assert_eq!((head.status().as_u16(), head.headers()["content-length"].to_str().unwrap()), (200, bytes.len().to_string().as_str()));
+    }
+}
+
+#[tokio::test]
 async fn content_that_arrives_in_pieces() {
     let t = setup().await;
     let state = &t.s.state;

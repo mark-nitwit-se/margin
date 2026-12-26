@@ -11,7 +11,7 @@ import { pull } from '../src/lib/syncrules.ts';
 
 const headers = { Authorization: `Bearer ${readFileSync(process.env.MARGIN_TOKEN_FILE, 'utf8').trim()}` };
 async function get(path, params = {}) {
-  const res = await fetch(`${process.env.MARGIN_URL}/api${path}?${new URLSearchParams(Object.entries(params).filter(([, v]) => v !== undefined))}`, { headers });
+  const res = await fetch(`${process.env.MARGIN_URL}/api/v1${path}?${new URLSearchParams(Object.entries(params).filter(([, v]) => v !== undefined))}`, { headers });
   if (!res.ok) throw new Error(`${path}: ${res.status} ${(await res.json()).error}`);
   return res.json();
 }

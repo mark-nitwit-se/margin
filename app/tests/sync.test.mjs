@@ -452,7 +452,9 @@ test('which answers are those of a server', () => {
   assert.equal(isNoAnswer(503, margin), false, 'the database is busy');
   for (const status of [500, 502, 503, 504, 521, 530]) assert.equal(isNoAnswer(status, null), true, `${status}`);
   for (const status of [502, 504, 520, 522, 530]) assert.equal(isNoAnswer(status, 'text'), true, `${status}`);
-  for (const status of [400, 404, 409, 413]) assert.equal(isNoAnswer(status, null), false, `${status}`);
+  for (const status of [400, 409, 413]) assert.equal(isNoAnswer(status, null), false, `${status}`);
+  assert.equal(isNoAnswer(404, null), true, 'a proxy that lost the server');
+  assert.equal(isNoAnswer(404, 'not found'), false);
   for (const status of [401, 403, 429]) {
     assert.equal(isNoAnswer(status, null), true, `${status}: the login of a proxy`);
     assert.equal(isNoAnswer(status, 'Sign in again.'), false, `${status}`);

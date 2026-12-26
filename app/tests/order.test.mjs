@@ -60,8 +60,8 @@ function setUp() {
   const s = { wire, up: true, copy: new Copy() };
   s.reach = new Reach({ away: false, offline: false, stranger: false });
   const fetcher = async (url, init = {}) => {
-    const path = url.replace('http://server', '');
-    if (path === '/api/health') {
+    const path = url.replace('http://server/api/v1', '');
+    if (path === '/health') {
       if (s.up === 'hangs') return new Promise((_, no) => init.signal.addEventListener('abort', () => no(new Error('aborted'))));
       if (!s.up) throw new TypeError('Failed to fetch');
       return Response.json({ name: 'margin-server' });

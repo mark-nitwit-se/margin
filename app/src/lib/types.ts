@@ -314,10 +314,15 @@ export interface Device {
   last_used_at: string;
 }
 
-/** A key for a Shortcut or a script, which can only add links. */
+/** `add` saves links, and nothing else. `read` also reads the library. */
+export type TokenScope = 'add' | 'read';
+
+/** A key for a Shortcut or a script. */
 export interface ApiToken {
   id: string;
   name: string;
+  /** What it opens. A server from before there were scopes does not say it: its tokens only add. */
+  scope?: TokenScope;
   /** The last characters of the token. */
   hint: string;
   created_at: string;

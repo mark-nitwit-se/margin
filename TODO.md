@@ -24,7 +24,6 @@ BookOrbit is the model for how the project is packaged and run, as well as for t
   - [ ] **Full text search offline,** with the results of the server. Today it looks in titles, authors, sites, summaries, notes and tags.
   - [ ] **The Daily Digest offline,** and the filters `import:` and `published:`. A sync does not have the columns `import_id` and `published_time`, nor the digest.
   - [ ] **Every read from the copy,** also online, so that lists and documents show without a wait. Needs the search first.
-- [ ] **API version.** Put the API under `/api/v1` and state what is stable, before the extension, the command line tool and mobile apps depend on it.
 
 ### Getting content in
 
@@ -61,9 +60,8 @@ BookOrbit is the model for how the project is packaged and run, as well as for t
 
 ### Sharing and integrations
 
-- [ ] **Documented public API.** The API exists; it has no reference and no stability promise.
-- [ ] **API tokens that can read.** A read scope that the user chooses, for scripts and exports. Today a token can only add links.
 - [ ] **Command line tool** for save, list and export.
+- [ ] **Exports with an API token.** Closed to tokens today, because a ticket is a second key. A script can read the documents and highlights one by one. `GET /api/v1/highlights` gives the newest 500 and has no pages.
 - [ ] **Sync of highlights to note tools.** Settings has a ZIP with one Markdown file for each document, which Obsidian can read. Left: keep a folder up to date by itself, and export only what is new.
 - [ ] **Send to Kindle.**
 - [ ] **Public link** to an annotated article, and a shared bundle of a view.
@@ -95,6 +93,7 @@ No agent has heard a voice: the browser of an agent has voices, but no sound. Al
 
 No agent can see the app window, so a person must check these.
 
+- [ ] The app works with a server from before `/api/v1` (it asks there once, then uses `/api`) and with a new one. An agent tested this only in a browser, with a small proxy that answered 404 for `/api/v1`.
 - [ ] The app connects to a server, signs in and loads the library (requests go through the Tauri HTTP plugin). An invitation link works in the server address field.
 - [ ] PDF text selection and highlights in the macOS WebKit engine. All tests so far were in Chromium.
 - [ ] The handles and the frame of an image in the macOS WebKit engine, in Safari and in Firefox: the words change colour while a handle moves (the CSS Custom Highlight API), `Alt` with the mouse goes by characters, and Escape gives the old range back. On paper the frame of an image shows, and not in "Print without annotations".
@@ -175,6 +174,8 @@ The phone layout was only seen in a browser pane of 375 and 320 px that emulates
 
 ### Server
 
+- [ ] An app or extension that is newer than its server does not recognise a server from before 27b3bf2: with the web app, that one answers an unknown address with the page and not with a 404. Update the server.
+- [ ] A parameter or a body that the server cannot read gives plain text (400, 413, 415, 422), not JSON with `error`. `docs/API.md` says so.
 - [ ] A page from the extension that is moved to the Trash before its job ran loses its HTML. After a restore, the server fetches the page from the web.
 - [ ] Cover images in lists (`image_url`) still load from the original site. Copies need thumbnails.
 - [ ] Only the `src` of an image is copied, not the variants in `srcset` and `<source>`.

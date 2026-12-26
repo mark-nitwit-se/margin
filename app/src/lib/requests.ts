@@ -4,9 +4,25 @@ import { NEEDS_CONNECTION, type Answerer, type Reach } from './reach.ts';
 
 /**
  * How a request goes to the server: with which session, what its failure says about the connection, and when the copy on this
- * device answers in its place. `api.ts` has the routes. There is nothing of a browser here but `fetch`, which comes from
+ * device answers in its place. `api.ts` has the routes, and every path here is one of a route: this file alone knows where the API
+ * is on the server. There is nothing of a browser here but `fetch`, which comes from
  * outside, so that `node --test` can run it.
  */
+
+/** Where the API is on the server. */
+export const API = '/api/v1';
+/** Where it is on a server from before there were versions. A desktop app can be newer than its server. */
+export const OLD_API = '/api';
+
+/** What came back from the health check at one of the two addresses. */
+export interface Health {
+  status: number;
+  /** Margin itself said that it is well. */
+  margin: boolean;
+}
+
+/** True if the server is one from before there were versions: it does not know the new address, and is well at the old one. */
+export const isOldServer = (now: Health, before: Health) => now.status === 404 && before.margin;
 
 export class ApiError extends Error {
   /** 0: no answer. */
@@ -66,7 +82,9 @@ interface Received {
 }
 
 export class Requests {
-  base = '';
+  private server = '';
+  /** The start of all paths. An old server keeps `OLD_API` until the app starts again or goes to another server. */
+  private prefix = API;
   /** The token of the session. Empty when nobody is signed in. */
   token = '';
   /** The server does not know the session any more: it ended, or an admin turned the account off. */
@@ -93,22 +111,62 @@ export class Requests {
     reach.probe = (signal) => this.whoIsThere(signal);
   }
 
+  /** The address of the server. */
+  get base(): string {
+    return this.server;
+  }
+  set base(server: string) {
+    if (server !== this.server) this.prefix = API;
+    this.server = server;
+  }
+
+  private async health(base: string, prefix: string, signal?: AbortSignal | null): Promise<Health> {
+    // A redirect goes to the login page of a proxy. Margin has none here.
+    const res = await (await this.fetcher)(`${base}${prefix}/health`, { signal, cache: 'no-store', redirect: 'manual' });
+    const { name } = (await res.json().catch(() => null)) ?? {};
+    return { status: res.status, margin: res.ok && name === 'margin-server' };
+  }
+
   private async whoIsThere(signal: AbortSignal): Promise<Answerer> {
     try {
-      // A redirect goes to the login page of a proxy. Margin has none here.
-      const res = await (await this.fetcher)(`${this.base}/api/health`, { signal, cache: 'no-store', redirect: 'manual' });
-      const { name } = (await res.json().catch(() => null)) ?? {};
-      if (res.ok && name === 'margin-server') return 'margin';
-      return res.status >= 500 ? 'nobody' : 'stranger';
+      const { base, prefix } = this;
+      const now = await this.health(base, prefix, signal);
+      if (now.margin || (await this.isOld(base, prefix, now, signal))) return 'margin';
+      return now.status >= 500 ? 'nobody' : 'stranger';
     } catch {
       return 'nobody';
     }
   }
 
+  /** Looks for an old server at the other address, and remembers it. `now` is the health check at `prefix`. */
+  private async isOld(base: string, prefix: string, now: Health, signal?: AbortSignal | null): Promise<boolean> {
+    if (prefix === OLD_API) return false;
+    if (now.status !== 404 || !isOldServer(now, await this.health(base, OLD_API, signal))) return false;
+    if (base === this.server) this.prefix = OLD_API;
+    return true;
+  }
+
+  /**
+   * Sends a request to where the API of this server is. An old server knows no path with a version and does nothing for it, so the
+   * request goes there once more. Every other 404 costs one more small request, and nothing else does. If Margin is at neither address,
+   * the 404 comes from something in front of it, or from another program, so there was no answer. If Margin is there, its own 404
+   * counts and one without its error does not: `isNoAnswer` has that rule.
+   */
+  private async ask(path: string, init: RequestInit): Promise<Response> {
+    const { base, prefix } = this;
+    const fetch = await this.fetcher;
+    const res = await fetch(base + prefix + path, init);
+    if (res.status !== 404 || prefix === OLD_API) return res;
+    const now = await this.health(base, prefix, init.signal);
+    if (now.margin) return res;
+    if (!(await this.isOld(base, prefix, now, init.signal))) throw noAnswer();
+    return fetch(base + OLD_API + path, init);
+  }
+
   /** Sends a request and takes the whole answer. */
   private async fetch(path: string, init: RequestInit, sent: string): Promise<Received> {
     // The sync asks in the background.
-    const own = !path.startsWith('/api/sync');
+    const own = !path.startsWith('/sync');
     if (own) this.active++;
     try {
       const { res, body } = await this.exchange(path, init, sent, (res) => this.receive(res));
@@ -134,7 +192,7 @@ export class Requests {
     let body: T;
     let problem: Uint8Array | undefined;
     try {
-      res = await (await this.fetcher)(this.base + path, init);
+      res = await this.ask(path, init);
       if (res.ok) body = await take(res);
       else problem = await this.receive(res);
     } catch {

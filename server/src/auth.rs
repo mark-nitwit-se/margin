@@ -5,7 +5,8 @@
 //! hashed with argon2id. No password and no token ever goes to the log.
 //!
 //! An API token is a key that a user makes for a phone Shortcut or a script. It is not a session: only the routes with
-//! `Access::UserOrToken` look at API tokens at all. For every other route it is a token that nobody knows.
+//! `Access::UserOrToken` look at API tokens at all. For every other route it is a token that nobody knows. The same is true for
+//! a route that needs a wider scope than the token has.
 
 use crate::error::AppError;
 use crate::{db, AppState};
@@ -76,6 +77,37 @@ pub struct Caller {
 pub struct ApiToken {
     pub id: String,
     pub name: String,
+    pub scope: Scope,
+}
+
+/// What an API token opens. The user chooses it when the token is made, and it never changes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Scope {
+    /// Saves links, and nothing else.
+    Add,
+    /// The same, and reads the library.
+    Read,
+}
+
+impl Scope {
+    pub const ALL: [Scope; 2] = [Scope::Add, Scope::Read];
+
+    /// The name in the database and in the API.
+    pub fn id(self) -> &'static str {
+        match self {
+            Scope::Add => "add",
+            Scope::Read => "read",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Scope> {
+        Scope::ALL.into_iter().find(|s| s.id() == id)
+    }
+
+    /// True if a token with this scope opens a route that needs `needed`.
+    fn covers(self, needed: Scope) -> bool {
+        self == Scope::Read || needed == Scope::Add
+    }
 }
 
 /// The gate for the routes of users. Without a session, the request ends here, before its body is read.
@@ -95,14 +127,20 @@ pub async fn require_admin(State(state): State<AppState>, mut req: Request, next
     Ok(next.run(req).await)
 }
 
-/// The gate for the few routes that an API token opens too.
-pub async fn require_user_or_token(State(state): State<AppState>, mut req: Request, next: Next) -> Result<Response, AppError> {
-    let found = if bearer(req.headers()).is_some_and(|t| t.starts_with(API_TOKEN_PREFIX)) {
-        authenticate_api_token(&state, req.headers()).await
+/// The gate for the few routes that an API token with the scope `needed` opens too.
+pub async fn require_user_or_token(State((state, needed)): State<(AppState, Scope)>, mut req: Request, next: Next) -> Result<Response, AppError> {
+    let with_token = bearer(req.headers()).is_some_and(|t| t.starts_with(API_TOKEN_PREFIX));
+    let found = if with_token {
+        authenticate_api_token(&state, req.headers(), needed).await
     } else {
         authenticate(&state, req.headers()).await.map(|user| Caller { id: user.id, api_token: None })
     };
-    let caller = found.inspect_err(|_| tracing::warn!("refused on {} {}: {}", req.method(), req.uri().path(), shape(req.headers())))?;
+    let caller = found.inspect_err(|_| {
+        // The apps ask for the library all the time, and a session that has ended is nothing to look into.
+        if with_token || needed == Scope::Add {
+            tracing::warn!("refused on {} {}: {}", req.method(), req.uri().path(), shape(req.headers()));
+        }
+    })?;
     req.extensions_mut().insert(caller);
     Ok(next.run(req).await)
 }
@@ -268,26 +306,32 @@ pub async fn session_is_good(db: &sqlx::PgPool, user: &UserId, session: &str) ->
         .await
 }
 
-/// Finds the user of an API token, for the routes that a token opens. Every failure gives the same answer.
-async fn authenticate_api_token(state: &AppState, headers: &HeaderMap) -> Result<Caller, AppError> {
-    // Only the prefix decides who gets this text, and everyone knows the prefix.
-    let bad_token = || AppError::unauthorized("This API token does not work. Make a new one in Settings.");
+/// Finds the user of an API token, for the routes that a token with the scope `needed` opens. Every failure gives the same
+/// answer, also a scope that is not enough: it must not show that the token is real.
+async fn authenticate_api_token(state: &AppState, headers: &HeaderMap, needed: Scope) -> Result<Caller, AppError> {
+    let bad_token = || match needed {
+        // Only the prefix decides who gets this text, and everyone knows the prefix.
+        Scope::Add => AppError::unauthorized("This API token does not work. Make a new one in Settings."),
+        // As on every route that is closed to the token.
+        Scope::Read => signed_out(),
+    };
     let token = bearer(headers).ok_or_else(bad_token)?;
     let now = db::now();
     let mut conn = state.db.acquire().await?;
-    let row: Option<(String, String, Option<DateTime<Utc>>, UserId)> = sqlx::query_as(
-        "SELECT t.id, t.name, t.last_used_at, u.id FROM api_tokens t JOIN users u ON u.id = t.user_id
+    let row: Option<(String, String, String, Option<DateTime<Utc>>, UserId)> = sqlx::query_as(
+        "SELECT t.id, t.name, t.scope, t.last_used_at, u.id FROM api_tokens t JOIN users u ON u.id = t.user_id
          WHERE t.token_hash = $1 AND u.disabled_at IS NULL AND u.email IS NOT NULL",
     )
     .bind(hash_token(token))
     .fetch_optional(&mut *conn)
     .await?;
-    let (token_id, name, last_used, id) = row.ok_or_else(bad_token)?;
+    let (token_id, name, scope, last_used, id) = row.ok_or_else(bad_token)?;
+    let scope = Scope::from_id(&scope).filter(|s| s.covers(needed)).ok_or_else(bad_token)?;
     if last_used.is_none_or(|t| now - t > Duration::minutes(TOUCH_MINUTES)) {
         sqlx::query("UPDATE api_tokens SET last_used_at = $1 WHERE id = $2 AND user_id = $3").bind(now).bind(&token_id).bind(&id).execute(&mut *conn).await?;
         sqlx::query("UPDATE users SET last_active_at = $1 WHERE id = $2").bind(now).bind(&id).execute(&mut *conn).await?;
     }
-    Ok(Caller { id, api_token: Some(ApiToken { id: token_id, name }) })
+    Ok(Caller { id, api_token: Some(ApiToken { id: token_id, name, scope }) })
 }
 
 /// Makes a session and returns its token. This is the only time that the token is known.
@@ -543,6 +587,18 @@ mod tests {
         assert!(check_new_password(&"x".repeat(1001)).is_err());
         let random = random_password();
         assert!(random.len() == 23 && check_new_password(&random).is_ok() && random != random_password());
+    }
+
+    #[test]
+    fn what_a_scope_opens() {
+        use Scope::{Add, Read};
+        assert_eq!((Scope::from_id("add"), Scope::from_id("read")), (Some(Add), Some(Read)));
+        // The gate refuses a token with a scope that it does not know.
+        for id in ["", "ADD", "Read", " read", "write", "admin", "add,read"] {
+            assert_eq!(Scope::from_id(id), None, "{id}");
+        }
+        assert!(Scope::ALL.iter().all(|s| Scope::from_id(s.id()) == Some(*s)));
+        assert_eq!([(Add, Add), (Read, Add), (Read, Read), (Add, Read)].map(|(has, needed)| has.covers(needed)), [true, true, true, false]);
     }
 
     #[test]

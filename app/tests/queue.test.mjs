@@ -219,7 +219,7 @@ class Server {
   rows = () => structuredClone(library([...this.documents.values()], [...this.highlights.values()]));
   handle({ method, path, body }) {
     this.log.push(`${method} ${path}`);
-    const [, kind, id, more] = /^\/api\/(documents|highlights)\/([^/]+)(?:\/(\w+))?$/.exec(path);
+    const [, kind, id, more] = /^\/(documents|highlights)\/([^/]+)(?:\/(\w+))?$/.exec(path);
     if (id === 'bulk') {
       for (const d of body.select.ids.map((x) => this.documents.get(x))) if (d && d.deleted_at === null) d.seen = body.action.seen;
       return;
@@ -282,7 +282,7 @@ test('sends the oldest first, one at a time, and keeps what was sent until the n
     running--;
   };
   assert.deepEqual(await run(store, send), { sent: 5, refused: 0 });
-  assert.deepEqual(s.log, ['POST /api/documents/b/restore', 'POST /api/documents/a/highlights', 'DELETE /api/highlights/h', 'PATCH /api/documents/c', 'DELETE /api/documents/c']);
+  assert.deepEqual(s.log, ['POST /documents/b/restore', 'POST /documents/a/highlights', 'DELETE /highlights/h', 'PATCH /documents/c', 'DELETE /documents/c']);
   assert.deepEqual([store.entries.length, waiting(store.entries).length], [5, 0]);
   // They are not sent again.
   assert.deepEqual(await run(store, send), { sent: 0, refused: 0 });
