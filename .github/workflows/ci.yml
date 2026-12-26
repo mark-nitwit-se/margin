@@ -1,0 +1,77 @@
+# Tests and type checks for each push to master and each pull request.
+# It does not build the image: see image.yml.
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+# A new push to the same branch stops the run of the old one.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        # The same image as in docker-compose.yml and docker-compose.dev.yml.
+        image: postgres:18-trixie
+        env:
+          POSTGRES_USER: margin
+          POSTGRES_PASSWORD: margin
+          POSTGRES_DB: margin
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U margin -d margin"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    env:
+      CARGO_TERM_COLOR: always
+      # Less debug information builds faster and makes the cache smaller. A panic still names its line.
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      # The tests make this database themselves.
+      MARGIN_TEST_DATABASE_URL: postgres://margin:margin@127.0.0.1:5432/margin_test
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # The app first: it takes less than a minute, so a mistake there shows early.
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Install pnpm
+        # The same version as in the Dockerfile.
+        run: npm install -g pnpm@10.34.10
+      - name: Install the packages of the app
+        working-directory: app
+        run: pnpm install --frozen-lockfile
+      - name: Check the types
+        working-directory: app
+        run: pnpm exec svelte-check --tsconfig ./tsconfig.json --threshold error
+      - name: Test the app
+        working-directory: app
+        run: pnpm test
+      - name: Build the app
+        working-directory: app
+        run: pnpm build
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # Pull requests read the cache of master and do not add their own.
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+      - name: Test the server
+        run: cargo test -p margin-server --locked

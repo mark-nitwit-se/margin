@@ -14,7 +14,7 @@ Decide and do these before more features. Each one gets more expensive as the co
 
 BookOrbit is the model for how the project is packaged and run, as well as for the look. When a question comes up about deployment, setup, accounts or settings, check how BookOrbit does it first (`github.com/bookorbit/bookorbit`).
 
-- [ ] **The rest of the Docker setup.** Secrets from files (`*_FILE`) and `APP_URL`, as BookOrbit has them, when something needs them. A published image for amd64 and arm64, so that nobody has to build it. A guide for a reverse proxy.
+- [ ] **The rest of the Docker setup.** Secrets from files (`*_FILE`) and `APP_URL`, as BookOrbit has them, when something needs them. A guide for a reverse proxy.
 - [ ] **Where the public server runs.** Open. A container host with managed Postgres (Fly.io, Railway, a VM). Vercel can host the static web UI and a sign-up site, not the server.
 - [ ] **More for accounts.** Email (invitations, password reset, confirming an address), magic links, OIDC, two-factor sign-in, a change of email address, limits and quotas per user, and an export of all data of a user. Needed before a public server: email and quotas.
 - [ ] **Offline sync.** The server part and reading offline are done (see `docs/DECISIONS.md`). Left:
@@ -283,9 +283,8 @@ The phone layout was only seen in a browser pane of 375 and 320 px that emulates
 
 - [ ] Choose the final name. "Margin" is a working name.
 - [ ] Confirm the licence. The Cargo files say `AGPL-3.0-or-later`; there is no LICENSE file yet.
-- [ ] Two tests in `accounts_tests.rs` (invitation, reset link) fail now and then when the clock of the Docker machine is some milliseconds behind: they compare a time of the server with `now()` of the database.
 - [ ] UI tests. The server has unit tests; the UI has none.
 - [ ] `app/src/lib/home.ts` (the ordering rules of Home) and `app/src/lib/shortcuts.ts` (the keys) are pure functions without tests. They are the first candidates when the UI gets a test runner.
-- [ ] CI: build, test and type check on each push. The remote exists now (GitHub, private).
+- [ ] Publish the image for real, so that nobody has to build it. `.github/workflows/image.yml` builds it for amd64 and arm64, by hand or for a tag `v*`, and has not run yet. Left: a first run, the visibility of the package (public cannot be undone), `docker-compose.yml` with the published image as its default, a signature, and a release process (version numbers, notes, and tests that passed before a tag publishes).
 - [ ] The commit author address in the history is the owner's work address. Decide before the repository becomes public.
 - [ ] An administrator can still take over another administrator in two steps: make them a member, then make a reset link. The other one sees it (signed out, no longer an administrator). To close it, a reset would have to start with the user, or the next sign-in should say that an administrator reset the password.

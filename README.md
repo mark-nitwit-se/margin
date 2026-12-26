@@ -145,6 +145,27 @@ Settings are environment variables:
 | `MARGIN_SEARCH_CONFIG` | `simple` | PostgreSQL text search configuration. A language such as `english` also finds other forms of a word. |
 | `MARGIN_PDF_TIMEOUT_SECS` | `60` | Time limit to read the text of one uploaded PDF. After it, the reader stops and the PDF stays readable without search text. |
 
+### Checks on GitHub
+
+`.github/workflows/ci.yml` runs on each push to `master` and on each pull request: the server tests with PostgreSQL, and the type check, the tests and the build of the app. It does not build the Docker image.
+
+### Publish the image
+
+`.github/workflows/image.yml` builds the image for amd64 and arm64. It never runs on a plain push.
+
+- **By hand** (Actions, Image, Run workflow) it only builds, to show that both platforms work. With "publish" ticked, it also puts the image on `ghcr.io`, with the short commit as its tag.
+- **A tag that starts with `v`**, such as `v1.0.0`, builds and publishes the image with that tag and as `latest`. A tag with a hyphen, such as `v1.0.0-rc1`, does not become `latest`.
+
+After the first time, look at who can see the package: on GitHub, open the package, then Package settings, Change visibility. An image that others can use must be public. **A public package cannot be made private again.**
+
+Then nobody has to build the image. The setting is one line in `.env`:
+
+```
+APP_IMAGE=ghcr.io/<owner>/<repository>:latest
+```
+
+To start or update such an installation: `docker compose pull`, then `docker compose up -d`, without `--build`.
+
 ## Run the app
 
 ```bash

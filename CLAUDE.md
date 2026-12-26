@@ -102,6 +102,8 @@ cd app && pnpm tauri build --bundles app         # target/release/bundle/macos/M
 
 `.claude/launch.json` defines `margin-server` and `margin-app` for the preview tools, and `scratch-server` and `scratch-site` for tests (see "How to test"). Restart the server after a Rust change; Vite reloads the UI by itself. With no `DATABASE_URL` and no `POSTGRES_*` variable, the server uses the development database (`docker-compose.dev.yml`).
 
+GitHub runs the server tests, `svelte-check`, `pnpm test` and `pnpm build` on each push (`.github/workflows/ci.yml`). `image.yml` builds the image for amd64 and arm64, only by hand or for a tag `v*`. Never push such a tag or start that workflow without the owner: it can publish the image. The versions of pnpm, Node and Postgres are in these files too: change them together with `Dockerfile` and the Compose files.
+
 On this machine a hook blocks type checks, tests and builds unless the Bash timeout is 600000. Run them one at a time, never in parallel.
 
 ## How to test
