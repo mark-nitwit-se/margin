@@ -38,6 +38,7 @@ A self-hosted read-later app in the style of Readwise Reader: save links, PDFs a
 | `server/src/blobs.rs` | Files (PDFs and images) stored once by the hash of their content, the sweep that deletes unused ones, and the move of old PDFs from `files` |
 | `server/src/images.rs` | The `fetch_images` job: copies the images of an article |
 | `server/src/jobs.rs` | Background job queue and its one worker (page fetch, `read_html` for a page that a client sent, PDF text extraction, `import_content`, `fetch_images`) |
+| `server/src/exports.rs` | The exports (CSV, OPML, two ZIPs), written while the client reads them, and the tickets that download them |
 | `server/src/digest.rs` | The Daily Digest: the rule of the selection, and its route |
 | `server/src/full_text.rs` | The full page of a feed item (job `fetch_full_text`), asked for when a user opens the item or moves it to the library |
 | `server/src/pdf.rs` | PDF text and title extraction. Runs in a child process (`margin-server extract-pdf`). |
@@ -98,7 +99,8 @@ On this machine a hook blocks type checks, tests and builds unless the Bash time
 - **Lists load in pages.** `GET /api/documents` takes `limit` and `offset`, and the client asks for one row more than it shows to know if there are more. Every sort ends with the id, so that the pages fit together: keep that in a new sort. A bulk action ignores both. In the UI, only `loadDocs` and `loadMore` fill `app.docs`, and `loaded` says which list that is: the view can be another one already. A refresh (`loadDocs(true)`) loads as many rows as there were.
 - **Fetching an address from a user** goes through `state.http` (`net::Fetcher`), never through a client of its own. It checks each redirect and the address that it connects to.
 - **API tokens** (`api_tokens`, made in Settings) are not sessions. They open two routes: `POST /api/documents` and `GET /api/token`. A save with a token answers the same for a new address and an existing one, and leaves an existing document as it is (`Again::Leave`). Tokens have no end, and a new password does not revoke them. Turning the user off deletes them.
-- **Never log** a password, a token or a link with a token in it.
+- **Downloads go by ticket.** A browser cannot send the session with a download, so `POST /api/exports` gives an address with a ticket: for one export of one user, once, and only when it starts within 60 seconds. `export_tickets` has only the hash. A new export goes through this too: add it to `What` in `exports.rs`, stream it in batches, and have `user_id` in each query. In the UI: `api.exportUrl`, then `download` in `util.ts`. The format of the Markdown is in `exports.rs` and in `notebookMarkdown` (`highlight.ts`): change both.
+- **Never log** a password, a token, or a link with a token or a ticket in it.
 - **Database.** `state.db` is a connection pool, and requests run at the same time. Put changes that belong together in one transaction. When you read a row and then change it, lock it first (`FOR NO KEY UPDATE`, see `lock_doc`). A statement that changes many documents takes `db::lock(.., ManyDocuments)`, and adding links takes `AddLinks`. Lock a document before its job.
 - **SQL** uses `sqlx::query` with `$1` parameters, never the `query!` macros: a build must not need a database.
 - **Schema changes** are a new numbered file in `server/migrations/`. Never edit a file that is committed.

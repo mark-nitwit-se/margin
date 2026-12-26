@@ -4,7 +4,7 @@
 //! links and feeds out, with no database and no network, so that each format can be tested on its own.
 //! A row that cannot be read is counted and skipped. One bad row never fails the whole file.
 
-use crate::address;
+use crate::{address, exports};
 use chrono::{DateTime, NaiveDate, NaiveDateTime, TimeZone, Utc};
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
@@ -20,7 +20,7 @@ pub const MAX_CONTENT: u64 = if cfg!(test) { 256 * 1024 } else { 2 * 1024 * 1024
 pub const MAX_CONTENT_ENTRIES: usize = 50_000;
 
 pub const SUPPORTED: &str =
-    "OPML (feeds), Pocket (ZIP, CSV or HTML), Instapaper CSV, Raindrop.io CSV, Readwise Reader CSV, a CSV with a url column, browser bookmarks (HTML), or a text file with one link per line";
+    "OPML (feeds), a CSV export of Margin, Pocket (ZIP, CSV or HTML), Instapaper CSV, Raindrop.io CSV, Readwise Reader CSV, a CSV with a url column, browser bookmarks (HTML), or a text file with one link per line";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Format {
@@ -29,6 +29,8 @@ pub enum Format {
     Instapaper,
     Raindrop,
     Readwise,
+    /// The CSV of `exports.rs`.
+    Margin,
     Csv,
     Bookmarks,
     Text,
@@ -42,6 +44,7 @@ impl Format {
             Format::Instapaper => "instapaper",
             Format::Raindrop => "raindrop",
             Format::Readwise => "readwise",
+            Format::Margin => "margin",
             Format::Csv => "csv",
             Format::Bookmarks => "bookmarks",
             Format::Text => "text",
@@ -55,6 +58,7 @@ impl Format {
             Format::Instapaper => "Instapaper",
             Format::Raindrop => "Raindrop.io",
             Format::Readwise => "Readwise Reader",
+            Format::Margin => "Margin",
             Format::Csv => "CSV",
             Format::Bookmarks => "Browser bookmarks",
             Format::Text => "List of links",
@@ -188,6 +192,10 @@ fn unknown() -> String {
 }
 
 fn parse_text(text: &str, filename: &str, out: &mut Parsed, seen: &mut HashSet<String>) -> Result<Format, String> {
+    // First, because a title or a note near the start can have any text in it, such as `<opml`.
+    if is_margin_csv(text) {
+        return parse_csv(text, out, seen).ok_or_else(unknown);
+    }
     let head: String = text.chars().take(4096).collect::<String>().to_lowercase();
     let name = filename.to_lowercase();
     if head.contains("<opml") || (name.ends_with(".opml") && head.contains("<outline")) {
@@ -333,14 +341,31 @@ impl Cols {
     fn has(&self, name: &str) -> bool {
         self.names.iter().any(|h| h == name)
     }
+    /// True for the CSV that Margin exports: it has all of its columns.
+    fn is_margin(&self) -> bool {
+        exports::COLUMNS.iter().all(|c| self.has(&norm_header(c)))
+    }
 }
 
 fn get<'a>(rec: &'a csv::StringRecord, i: Option<usize>) -> &'a str {
     i.and_then(|i| rec.get(i)).map(str::trim).unwrap_or("")
 }
 
+/// The same for a cell with text. Margin puts a mark before a text that a spreadsheet would run as a formula. In the file
+/// of another app, such a mark belongs to the text.
+fn get_text(rec: &csv::StringRecord, i: Option<usize>, format: Format) -> String {
+    if format == Format::Margin { exports::read_text_cell(get(rec, i)) } else { get(rec, i).to_string() }
+}
+
 fn opt(s: &str) -> Option<String> {
     Some(s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+/// True if the first line is the header of the CSV that Margin exports.
+fn is_margin_csv(text: &str) -> bool {
+    let first = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
+    let names = [',', ';', '\t'].map(|separator| Cols { names: first.split(separator).map(|name| norm_header(name.trim().trim_matches('"'))).collect() });
+    names.iter().any(Cols::is_margin)
 }
 
 /// Reads a CSV file with a column of addresses. Returns `None` when the text is not such a file.
@@ -351,7 +376,9 @@ fn parse_csv(text: &str, out: &mut Parsed, seen: &mut HashSet<String>) -> Option
     let cols = Cols { names: rdr.headers().ok()?.iter().map(norm_header).collect() };
     let url = cols.find(&["url", "link", "href", "address", "uri"])?;
 
-    let format = if cols.has("time added") && cols.has("title") && (cols.has("status") || cols.has("tags")) {
+    let format = if cols.is_margin() {
+        Format::Margin
+    } else if cols.has("time added") && cols.has("title") && (cols.has("status") || cols.has("tags")) {
         Format::Pocket
     } else if cols.has("selection") && cols.has("folder") {
         Format::Instapaper
@@ -372,9 +399,11 @@ fn parse_csv(text: &str, out: &mut Parsed, seen: &mut HashSet<String>) -> Option
     let selection = cols.find(&["selection"]);
     let folder = cols.find(&["folder"]);
     let favorite = cols.find(&["favorite", "starred", "favourite"]);
-    // Only Readwise Reader has these. The same words in another file can mean something else.
-    let own = |name: &str| if format == Format::Readwise { cols.find(&[name]) } else { None };
-    let (source_id, progress, seen_flag) = (own("id"), own("reading progress"), own("seen"));
+    // Only Readwise Reader and Margin have these. The same words in another file can mean something else.
+    let own = |name: &str, known: &[Format]| if known.contains(&format) { cols.find(&[name]) } else { None };
+    let (progress, seen_flag) = (own("reading progress", &[Format::Readwise, Format::Margin]), own("seen", &[Format::Readwise, Format::Margin]));
+    // The id leads to the content ZIP, which only Readwise Reader has.
+    let source_id = own("id", &[Format::Readwise]);
 
     for rec in rdr.records() {
         let Ok(rec) = rec else {
@@ -384,10 +413,14 @@ fn parse_csv(text: &str, out: &mut Parsed, seen: &mut HashSet<String>) -> Option
         if rec.iter().all(|f| f.trim().is_empty()) {
             continue;
         }
-        let raw_url = get(&rec, Some(url)).to_string();
-        let mut row_tags: Vec<String> = split_tags(get(&rec, tags), if format == Format::Pocket { "|" } else { ",|;" });
+        let raw_url = get_text(&rec, Some(url), format);
+        let mut row_tags: Vec<String> = match format {
+            Format::Margin => exports::read_tags_cell(&get_text(&rec, tags, format)),
+            Format::Pocket => split_tags(get(&rec, tags), "|"),
+            _ => split_tags(get(&rec, tags), ",|;"),
+        };
         let mut row_place = Place::Unread;
-        let mut row_note = opt(get(&rec, note));
+        let mut row_note = opt(&get_text(&rec, note, format));
         let mut skip = false;
         match format {
             Format::Pocket => {
@@ -412,7 +445,7 @@ fn parse_csv(text: &str, out: &mut Parsed, seen: &mut HashSet<String>) -> Option
                     row_tags.push("favorite".into());
                 }
             }
-            Format::Readwise | Format::Csv => {
+            Format::Readwise | Format::Margin | Format::Csv => {
                 match place_of(get(&rec, place)) {
                     Some(p) => row_place = p,
                     None => skip = true,
@@ -431,7 +464,7 @@ fn parse_csv(text: &str, out: &mut Parsed, seen: &mut HashSet<String>) -> Option
             out.ignored += 1;
             continue;
         }
-        let row_title = opt(get(&rec, title));
+        let row_title = opt(&get_text(&rec, title, format));
         let row_date = parse_date(get(&rec, date));
         let row_image = opt(get(&rec, image));
         let row_id = opt(get(&rec, source_id));

@@ -66,12 +66,18 @@ export function byPosition(a: Highlight, b: Highlight) {
   return (a.page ?? 0) - (b.page ?? 0) || a.start_offset - b.start_offset;
 }
 
+/**
+ * The Notebook of a document as Markdown. The server has the same rule for the export of all highlights:
+ * `notebook_markdown` in `server/src/exports.rs`. Change both together.
+ */
 export function notebookMarkdown(title: string, url: string | null, note: string | null, highlights: Highlight[]): string {
   let out = `# ${title}\n\n`;
   if (url) out += `Source: ${url}\n\n`;
   if (note) out += `${note}\n\n`;
   for (const h of highlights) {
-    out += `> ${h.text}${h.page ? ` (p. ${h.page})` : ''}\n\n`;
+    // The mark goes before every line, or the quote ends at the first line break.
+    const lines = `${h.text}${h.page ? ` (p. ${h.page})` : ''}`.replace(/\r\n?/g, '\n').split('\n');
+    out += `${lines.map((line) => (line ? `> ${line}` : '>')).join('\n')}\n\n`;
     if (h.note) out += `${h.note}\n\n`;
     if (h.tags.length) out += `${h.tags.map((t) => `#${t}`).join(' ')}\n\n`;
   }

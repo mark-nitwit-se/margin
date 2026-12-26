@@ -140,6 +140,7 @@ async fn everything(s: &TestServer, user: &UserId) -> String {
         "SELECT to_jsonb(t) FROM digests t WHERE user_id = $1 ORDER BY day",
         "SELECT to_jsonb(t) FROM sessions t WHERE user_id = $1 ORDER BY id",
         "SELECT to_jsonb(t) FROM api_tokens t WHERE user_id = $1 ORDER BY id",
+        "SELECT to_jsonb(t) FROM export_tickets t WHERE user_id = $1 ORDER BY token_hash",
         "SELECT to_jsonb(t) FROM account_links t WHERE user_id = $1 OR created_by = $1 ORDER BY id",
     ] {
         let rows: Vec<Value> = sqlx::query_scalar(sql).bind(user).fetch_all(&s.db.pool).await.unwrap_or_else(|e| panic!("{sql}: {e}"));
@@ -324,6 +325,12 @@ fn case(route: &Route, target: &Person) -> Case {
         ("GET", "/api/imports") => Whole(plain(), true),
         ("POST", "/api/imports/{id}/retry-failed") => Id(vec![t.import.to_string()], Send::Nothing),
         ("DELETE", "/api/imports/{id}/failed") => Id(vec![t.import.to_string()], Send::Nothing),
+        // Numbers only. The files themselves are in `exports_tests.rs`: a ticket has no place for the id of someone else.
+        ("GET", "/api/exports") => Whole(vec![(format!("?user_id={}", t.id.as_str()), Send::Nothing)], false),
+        ("POST", "/api/exports") => Whole(
+            ["documents", "feeds", "highlights", "files"].iter().flat_map(|what| post(json!({ "what": what, "user_id": t.id.as_str() }))).collect(),
+            false,
+        ),
         (method, path) => panic!("{method} {path} is not in the isolation tests. Say in `case` how to try it."),
     }
 }
@@ -421,6 +428,7 @@ async fn every_other_route_needs_a_session() {
     assert_eq!(
         names(Access::Public),
         [
+            "GET /api/exports/download",
             "GET /api/health",
             "GET /api/status",
             "POST /api/auth/accept-invite",
@@ -473,7 +481,7 @@ async fn every_other_route_needs_a_session() {
         }
         tried += 1;
     }
-    assert_eq!(tried, routes.len() - 8);
+    assert_eq!(tried, routes.len() - 9);
     assert_eq!(everything(&s, &alice.id).await, before);
     // The token is only good in the header.
     assert_eq!(s.send(None, "GET", &format!("/api/me?token={}", alice.token), Send::Nothing).await.0, 401);

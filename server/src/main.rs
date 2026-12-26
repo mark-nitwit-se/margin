@@ -9,6 +9,7 @@ mod convert;
 mod db;
 mod digest;
 mod error;
+mod exports;
 mod feeds;
 mod filter;
 mod full_text;
@@ -26,6 +27,8 @@ mod api_token_tests;
 mod bulk_tests;
 #[cfg(test)]
 mod content_tests;
+#[cfg(test)]
+mod exports_tests;
 #[cfg(test)]
 mod full_text_tests;
 #[cfg(test)]

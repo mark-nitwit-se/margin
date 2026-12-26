@@ -120,6 +120,20 @@ export interface SavedView {
 
 export type Counts = Partial<Record<Location | 'feed_unseen' | 'trash' | 'processing' | 'feeds_pending', number>>;
 
+export type ExportKind = 'documents' | 'feeds' | 'highlights' | 'files';
+
+/** What each export has in it now. */
+export interface ExportCounts {
+  documents: number;
+  feeds: number;
+  highlights: number;
+  /** The documents with a highlight or a note. */
+  highlight_documents: number;
+  files: number;
+  /** In bytes. */
+  files_size: number;
+}
+
 /** What an import adds. A dry run returns it without `import_id`. */
 export interface ImportSummary {
   format: string;
@@ -280,5 +294,5 @@ export type View =
   | { kind: 'trash' }
   | { kind: 'feeds' }
   /** `section` is a part of the tab to scroll to: 'images' on General, 'tokens' on Account. */
-  | { kind: 'settings'; tab?: SettingsTab; section?: 'images' | 'tokens' }
+  | { kind: 'settings'; tab?: SettingsTab; section?: 'export' | 'images' | 'tokens' }
   | { kind: 'import' };

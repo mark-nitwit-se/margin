@@ -347,14 +347,25 @@ async fn set_password(tx: &mut PgConnection, user: &UserId, hash: &str, keep_ses
 }
 
 async fn end_sessions(conn: &mut PgConnection, user: &UserId, keep: Option<&str>) -> sqlx::Result<u64> {
-    let done = sqlx::query("DELETE FROM sessions WHERE user_id = $1 AND ($2::text IS NULL OR id != $2)").bind(user).bind(keep).execute(conn).await?;
+    let done = sqlx::query("DELETE FROM sessions WHERE user_id = $1 AND ($2::text IS NULL OR id != $2)").bind(user).bind(keep).execute(&mut *conn).await?;
+    delete_tickets(conn, user).await?;
     Ok(done.rows_affected())
+}
+
+/// Deletes the tickets for downloads, which open a file without a session. A ticket does not say which session made it, so
+/// all of them go. This comes after the sessions, in the same transaction: see `exports::create`.
+async fn delete_tickets(conn: &mut PgConnection, user: &UserId) -> sqlx::Result<()> {
+    sqlx::query("DELETE FROM export_tickets WHERE user_id = $1").bind(user).execute(conn).await?;
+    Ok(())
 }
 
 // ---------------------------------------------------------------- the user's own account
 
 pub async fn sign_out(State(state): State<AppState>, user: User) -> ApiResult<Json<Value>> {
-    sqlx::query("DELETE FROM sessions WHERE id = $1 AND user_id = $2").bind(&user.session).bind(&user.id).execute(&state.db).await?;
+    let mut tx = state.db.begin().await?;
+    sqlx::query("DELETE FROM sessions WHERE id = $1 AND user_id = $2").bind(&user.session).bind(&user.id).execute(&mut *tx).await?;
+    delete_tickets(&mut tx, &user.id).await?;
+    tx.commit().await?;
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -419,15 +430,20 @@ pub async fn list_sessions(State(state): State<AppState>, user: User) -> ApiResu
 }
 
 pub async fn end_session(State(state): State<AppState>, user: User, Path(id): Path<String>) -> ApiResult<Json<Value>> {
-    let done = sqlx::query("DELETE FROM sessions WHERE id = $1 AND user_id = $2").bind(&id).bind(&user.id).execute(&state.db).await?;
+    let mut tx = state.db.begin().await?;
+    let done = sqlx::query("DELETE FROM sessions WHERE id = $1 AND user_id = $2").bind(&id).bind(&user.id).execute(&mut *tx).await?;
     if done.rows_affected() == 0 {
         return Err(AppError::not_found());
     }
+    delete_tickets(&mut tx, &user.id).await?;
+    tx.commit().await?;
     Ok(Json(json!({ "ok": true })))
 }
 
 pub async fn end_other_sessions(State(state): State<AppState>, user: User) -> ApiResult<Json<Value>> {
-    let ended = end_sessions(&mut *state.db.acquire().await?, &user.id, Some(&user.session)).await?;
+    let mut tx = state.db.begin().await?;
+    let ended = end_sessions(&mut tx, &user.id, Some(&user.session)).await?;
+    tx.commit().await?;
     Ok(Json(json!({ "ended": ended })))
 }
 

@@ -7,6 +7,7 @@
   import { FileUp, ListFilter, RotateCw, Trash2 } from '@lucide/svelte';
 
   const sources: [string, string][] = [
+    ['Margin', 'Settings, then Export: the documents as CSV and the feeds as OPML. Margin reads the pages from the web again.'],
     ['Pocket', 'The ZIP file from the Pocket export, a CSV file from it, or an older ril_export.html.'],
     ['Instapaper', 'Settings, then Export: download the CSV file.'],
     ['Raindrop.io', 'Settings, then Export: choose CSV.'],
@@ -164,7 +165,7 @@
   <header>
     <div class="eyebrow screen-title">Library</div>
     <h1 class="screen-title">Import</h1>
-    <p>Bring your saved links and feed subscriptions from another app. Margin adds them at once and reads the pages in the background.</p>
+    <p>Bring your saved links and feed subscriptions from another app. Margin adds them at once and reads the pages in the background. <button class="link" onclick={() => app.navigate({ kind: 'settings', section: 'export' })}>Export is in Settings.</button></p>
   </header>
   <div class="body">
     {#if !file}
@@ -354,6 +355,12 @@
     color: var(--muted);
     line-height: 1.6;
     max-width: 760px;
+  }
+  .link {
+    color: var(--accent);
+  }
+  .link:hover {
+    text-decoration: underline;
   }
   .body {
     flex: 1;

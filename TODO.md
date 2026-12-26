@@ -55,11 +55,10 @@ BookOrbit is the model for how the project is packaged and run, as well as for t
 
 ### Sharing and integrations
 
-- [ ] **Exports.** Documents as CSV, feeds as OPML, uploaded files as a ZIP, all highlights as Markdown.
 - [ ] **Documented public API.** The API exists; it has no reference and no stability promise.
 - [ ] **API tokens that can read.** A read scope that the user chooses, for scripts and exports. Today a token can only add links.
 - [ ] **Command line tool** for save, list and export.
-- [ ] **Export of highlights to note tools.** Obsidian first, because it is plain Markdown files.
+- [ ] **Sync of highlights to note tools.** Settings has a ZIP with one Markdown file for each document, which Obsidian can read. Left: keep a folder up to date by itself, and export only what is new.
 - [ ] **Send to Kindle.**
 - [ ] **Public link** to an annotated article, and a shared bundle of a view.
 
@@ -97,6 +96,7 @@ No agent can see the app window, so a person must check these.
 - [ ] A long list (more than 200 documents) loads on while you scroll with a trackpad and while `J` is held down, and does not jump.
 - [ ] `Shift+J` and `Shift+K` open the next and the previous document in the reader.
 - [ ] In light and sepia, the ring of a button after Tab shows in the macOS WebKit engine.
+- [ ] "Download" in Settings, Export opens the system browser, and the browser saves the file (each of the four).
 
 ### To check by hand in Chrome
 
@@ -120,6 +120,7 @@ The phone layout was only seen in a browser pane of 375 and 320 px that emulates
 - [ ] The menu: open it, scroll it, and close it with a tap beside it. The screen behind it must not scroll.
 - [ ] The Shortcut from "Save from an iPhone" in the README works from Safari on the owner's iPhone. Not tried: sharing from another app.
 - [ ] Scroll a list, the pinned views and a wide table with a finger, and zoom in with two fingers.
+- [ ] "Download" in Settings, Export: where Safari puts the file, and that it does not ask for the address twice (a link works once, so the second time gives an error).
 - [ ] Scroll fast through a list of more than 200 documents with a finger: it loads on and does not jump.
 - [ ] "Next document" and "Previous document" in the "More" menu of the reader, and "Bump to top", "Toggle seen" and "Edit metadata" in the menu of a row.
 
@@ -158,6 +159,11 @@ The phone layout was only seen in a browser pane of 375 and 320 px that emulates
 - [ ] An import with two rows for one page (also with other tracking parameters or another fragment) keeps the first row only. The tags and the note of the second row are lost.
 - [ ] A search with more than 2,000 matches ranks only the newest 2,000 (`api::RANKED`). The older ones follow by date, so an old document with the word in its title can be far down.
 - [ ] In languages with combining vowel signs, such as Hindi, a word of the title does not count more than a word of the text in a search. It is still found.
+- [ ] An import of Margin's own CSV reads each page from the web again, so an edited title is lost, and the author and the publication date are not taken. Rows without an address (uploaded PDFs) are skipped, and highlights have no import.
+- [ ] Articles and their images have no export. Only PDFs are in the ZIP of uploaded files.
+- [ ] No limit on how many downloads of exports one user has running at the same time. Only the tickets that are not used have a limit.
+- [ ] A download of an export that is running goes on after the user is turned off or signs out.
+- [ ] An export that breaks off has to start from the beginning. The size of a ZIP is not known before, so the browser shows no progress in percent.
 - [ ] `http` and `https`, and an address with and without `www.`, are still two documents.
 - [ ] Copies of one page from before the address key stay two documents. Nothing finds or merges them.
 

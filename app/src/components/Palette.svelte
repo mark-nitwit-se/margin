@@ -36,6 +36,7 @@
     { label: 'Go to Trash', run: () => app.navigate({ kind: 'trash' }) },
     { label: 'Manage feeds', run: () => app.navigate({ kind: 'feeds' }) },
     { label: 'Import from another app', run: () => app.openImport() },
+    { label: 'Export…', run: () => app.navigate({ kind: 'settings', section: 'export' }) },
     { label: 'Copy images of older articles', run: () => app.navigate({ kind: 'settings', section: 'images' }) },
     { label: 'Open Settings', run: () => app.navigate({ kind: 'settings' }) },
     { label: `Your account (${app.user?.name})`, run: () => app.navigate({ kind: 'settings', tab: 'account' }) },

@@ -2,6 +2,7 @@
   import { app, MODES } from '../lib/state.svelte';
   import type { LibraryMode, SettingsTab } from '../lib/types';
   import AccountSettings from './AccountSettings.svelte';
+  import ExportSettings from './ExportSettings.svelte';
   import ImageCopies from './ImageCopies.svelte';
   import KeyboardSettings from './KeyboardSettings.svelte';
   import PeopleSettings from './PeopleSettings.svelte';
@@ -72,6 +73,8 @@
       <p>Bring your saved links and feeds from Pocket, Instapaper, Raindrop.io, Readwise Reader, a feed reader or a CSV file.</p>
       <div><button class="btn" onclick={() => app.openImport()}>Import from another app</button></div>
     </section>
+
+    <ExportSettings />
 
     <ImageCopies />
 

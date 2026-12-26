@@ -1,5 +1,5 @@
 import type {
-  AccountLink, ApiToken, Counts, Device, Digest, Doc, Feed, FullText, Highlight, ImportRecord, ImportSummary, Invite, Location, NewLink, Person, Role, SavedView, ServerStatus, Settings, SignedIn, Tag, User,
+  AccountLink, ApiToken, Counts, Device, Digest, Doc, ExportCounts, ExportKind, Feed, FullText, Highlight, ImportRecord, ImportSummary, Invite, Location, NewLink, Person, Role, SavedView, ServerStatus, Settings, SignedIn, Tag, User,
 } from './types';
 
 export const isTauri = '__TAURI_INTERNALS__' in window;
@@ -243,6 +243,12 @@ export const api = {
   imports: () => req<ImportRecord[]>('GET', '/api/imports'),
   retryImportFailed: (id: number) => req<{ retried: number }>('POST', `/api/imports/${id}/retry-failed`),
   deleteImportFailed: (id: number) => req<{ deleted: number }>('DELETE', `/api/imports/${id}/failed`),
+  exports: () => req<ExportCounts>('GET', '/api/exports'),
+  /** The address of a download. It works once, and only for a minute. Give it to `download` in util.ts at once, and keep it nowhere. */
+  exportUrl: async (what: ExportKind) => {
+    const server = base;
+    return server + (await req<{ url: string }>('POST', '/api/exports', { what })).url;
+  },
   /** How many articles have images without copies, and how many wait for their copies already. */
   missingImages: () => req<{ documents: number; running: number }>('GET', '/api/images/missing'),
   copyMissingImages: () => req<{ queued: number }>('POST', '/api/images/missing'),

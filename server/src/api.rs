@@ -7,7 +7,7 @@
 use crate::auth::{self, Caller, User, UserId};
 use crate::error::{ApiResult, AppError};
 use crate::filter::{push, Arg};
-use crate::{accounts, address, blobs, bulk, content, db, digest, feeds, filter, full_text, import, jobs, parser, AppState};
+use crate::{accounts, address, blobs, bulk, content, db, digest, exports, feeds, filter, full_text, import, jobs, parser, AppState};
 use axum::body::Body;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, State};
@@ -173,7 +173,11 @@ pub fn routes(state: &AppState) -> (Router<AppState>, Vec<Route>) {
         .add_with_limit(User, POST, "/api/import", import_file, MAX_IMPORT)
         .add(User, GET, "/api/imports", list_imports)
         .add(User, POST, "/api/imports/{id}/retry-failed", retry_import_failed)
-        .add(User, DELETE, "/api/imports/{id}/failed", delete_import_failed);
+        .add(User, DELETE, "/api/imports/{id}/failed", delete_import_failed)
+        .add(User, GET, "/api/exports", exports::counts)
+        .add(User, POST, "/api/exports", exports::create)
+        // The ticket in the address says whose export it is.
+        .add(Public, GET, "/api/exports/download", exports::download);
     (all.router, all.list)
 }
 
@@ -2035,6 +2039,7 @@ async fn list_imports(State(state): State<AppState>, user: User) -> ApiResult<Js
             "instapaper" => "Instapaper",
             "raindrop" => "Raindrop.io",
             "readwise" => "Readwise Reader",
+            "margin" => "Margin",
             "bookmarks" => "Browser bookmarks",
             "text" => "List of links",
             _ => "CSV",

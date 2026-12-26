@@ -102,6 +102,17 @@ docker compose restart app
 
 If the server has more than one user, add `--user <email>` after the file. Without Docker: `cargo run -p margin-server import-sqlite path/to/margin.db`. The old file is only read.
 
+### Take your library with you
+
+Settings, General, Export has four downloads for each person:
+
+- **Documents** as CSV, with tags, notes, location and progress. Without the Feed and the Trash.
+- **Feeds** as OPML, with folders.
+- **Highlights** and notes as a ZIP file with one Markdown file for each document.
+- **Uploaded files** as a ZIP file with the PDFs.
+
+The Import screen of Margin reads the CSV and the OPML. It reads each page from the web again. The export has no article text and no images, so it is not a backup: use the script above for that.
+
 ## Run it for development
 
 ```bash
@@ -202,4 +213,5 @@ curl -X POST https://your-server/api/documents \
 - Document tags, document notes, favourites, full text search, Trash, undo
 - Filtered views: saved queries such as `tag:favorite AND words__lt:1500`, pinned to the sidebar or to Home. The app has a query reference on the Views screen.
 - A layout for phones in the web UI
+- Exports: documents as CSV, feeds as OPML, highlights as Markdown, uploaded files as a ZIP
 - Command palette and single-key shortcuts (press `?` in the app), which can be changed in Settings

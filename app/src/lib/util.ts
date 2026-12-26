@@ -75,6 +75,20 @@ export function openExternal(url: string) {
   else window.open(url, '_blank', 'noopener');
 }
 
+/**
+ * Downloads a file from an address that needs no session (see `api.exportUrl`). The browser writes it to the disk as it
+ * arrives, so its size does not matter. The app has no downloads of its own, so it gives the address to the browser of the system.
+ */
+export async function download(url: string) {
+  if ('__TAURI_INTERNALS__' in window) return (await import('@tauri-apps/plugin-opener')).openUrl(url);
+  const a = document.createElement('a');
+  a.href = url;
+  // With this, a page from the same server stays also when the answer is an error.
+  a.download = '';
+  a.rel = 'noreferrer';
+  a.click();
+}
+
 /** The key of the command palette, as the keyboard of this system has it. */
 export const PALETTE_KEY = /Mac|iPhone|iPad/.test(navigator.userAgent) ? '⌘K' : 'Ctrl+K';
 

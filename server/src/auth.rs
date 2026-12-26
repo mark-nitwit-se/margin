@@ -166,7 +166,7 @@ pub const SESSION_DAYS: i64 = 90;
 /// The time of the last use is not written for each request.
 const TOUCH_MINUTES: i64 = 5;
 
-fn signed_out() -> AppError {
+pub fn signed_out() -> AppError {
     AppError::unauthorized("Your session has ended. Sign in again.")
 }
 
@@ -292,11 +292,12 @@ pub async fn start_session(conn: &mut PgConnection, user: &UserId, device: &str)
     Ok(token)
 }
 
-/// Removes sessions and links that are over. API tokens have no end, so they stay.
+/// Removes sessions, links and download tickets that are over. API tokens have no end, so they stay.
 pub async fn prune(conn: &mut PgConnection) -> sqlx::Result<()> {
     let now = db::now();
     sqlx::query("DELETE FROM sessions WHERE expires_at <= $1").bind(now).execute(&mut *conn).await?;
-    sqlx::query("DELETE FROM account_links WHERE expires_at <= $1").bind(now).execute(conn).await?;
+    sqlx::query("DELETE FROM account_links WHERE expires_at <= $1").bind(now).execute(&mut *conn).await?;
+    sqlx::query("DELETE FROM export_tickets WHERE expires_at <= $1").bind(now).execute(conn).await?;
     Ok(())
 }
 
