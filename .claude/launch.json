@@ -2,6 +2,8 @@
   "version": "0.0.1",
   "configurations": [
     { "name": "margin-server", "runtimeExecutable": "cargo", "runtimeArgs": ["run", "-p", "margin-server"], "port": 7878 },
-    { "name": "margin-app", "runtimeExecutable": "pnpm", "runtimeArgs": ["--dir", "app", "dev"], "port": 5173 }
+    { "name": "margin-app", "runtimeExecutable": "pnpm", "runtimeArgs": ["--dir", "app", "dev"], "port": 5173 },
+    { "name": "scratch-server", "runtimeExecutable": "env", "runtimeArgs": ["DATABASE_URL=postgres://margin:margin@127.0.0.1:54329/margin_scratch", "MARGIN_BIND=127.0.0.1:7879", "MARGIN_DATA_DIR=target/scratch/data", "MARGIN_SETUP_TOKEN=scratch-setup-token", "MARGIN_ALLOW_PRIVATE_FETCH=true", "cargo", "run", "-p", "margin-server"], "port": 7879 },
+    { "name": "scratch-site", "runtimeExecutable": "sh", "runtimeArgs": ["-c", "mkdir -p target/scratch/site && exec python3 -m http.server 8765 --bind 127.0.0.1 --directory target/scratch/site"], "port": 8765 }
   ]
 }

@@ -1,0 +1,7 @@
+# On a Mac, link with the compiler of Apple. A `cc` from Nix or Homebrew that comes first in the PATH does not find
+# the libraries of the system (the build stops with "library not found for -liconv").
+[target.aarch64-apple-darwin]
+linker = "/usr/bin/cc"
+
+[target.x86_64-apple-darwin]
+linker = "/usr/bin/cc"

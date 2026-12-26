@@ -58,15 +58,15 @@ cd app && pnpm exec svelte-check --tsconfig ./tsconfig.json   # type check (0 er
 cd app && pnpm tauri build --bundles app         # target/release/bundle/macos/Margin.app
 ```
 
-`.claude/launch.json` defines `margin-server` and `margin-app` for the preview tools. Restart the server after a Rust change; Vite reloads the UI by itself. With no `DATABASE_URL` and no `POSTGRES_*` variable, the server uses the development database (`docker-compose.dev.yml`).
+`.claude/launch.json` defines `margin-server` and `margin-app` for the preview tools, and `scratch-server` and `scratch-site` for tests (see "How to test"). Restart the server after a Rust change; Vite reloads the UI by itself. With no `DATABASE_URL` and no `POSTGRES_*` variable, the server uses the development database (`docker-compose.dev.yml`).
 
 On this machine a hook blocks type checks, tests and builds unless the Bash timeout is 600000. Run them one at a time, never in parallel.
 
 ## How to test
 
 - **Server tests** need the dev Postgres. Each test gets a schema of its own (`testdb.rs`), so they run in parallel and leave nothing.
-- **A feature test by hand** goes on a scratch database, not on the dev library: `CREATE DATABASE margin_scratch` in the dev Postgres container, a server on another port (`DATABASE_URL`, `MARGIN_BIND`, `MARGIN_DATA_DIR` in the scratchpad, `MARGIN_SETUP_TOKEN`), then drop the database and stop the server.
-- **Pages to save in a test** come from a small local HTTP server that you start and stop. This needs `MARGIN_ALLOW_PRIVATE_FETCH=true`. Do not fetch real sites in bulk.
+- **A feature test by hand** goes on a scratch database, not on the dev library: `CREATE DATABASE margin_scratch` in the dev Postgres container, then start `scratch-server` from `.claude/launch.json` with the preview tools. It listens on 127.0.0.1:7879, keeps its files in `target/scratch/data`, and its setup token is `scratch-setup-token`. Afterwards stop the server, drop the database and remove `target/scratch`.
+- **Pages to save in a test** come from a small local HTTP server that you start and stop: `scratch-site` in `.claude/launch.json` serves `target/scratch/site` on 127.0.0.1:8765. This needs `MARGIN_ALLOW_PRIVATE_FETCH=true`, which `scratch-server` sets. Do not fetch real sites in bulk.
 - **The first account.** A server with no users needs the setup. Without `MARGIN_SETUP_TOKEN` it prints a new token in its log at each start.
 - **The UI** is checked in the Browser pane: against the Vite dev server on 5173, or against the built UI that the server serves (build the UI in `app/`, then open the server's own port).
 - **A container test** uses its own project and image: `docker compose -p margin-test`, the image tag `margin:test`, a `.env` and a data folder in the scratchpad, and a free port. Never the tag `margin:local` or the project `margin`.
