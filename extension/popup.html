@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Margin</title>
+    <link rel="stylesheet" href="popup.css" />
+    <script type="module" src="popup.js"></script>
+  </head>
+  <body>
+    <form id="sign-in" hidden>
+      <h1>Sign in to Margin</h1>
+      <p id="notice" role="status" hidden></p>
+      <label>
+        <span>Server address</span>
+        <input id="server" placeholder="https://margin.example.com" autocomplete="url" spellcheck="false" autocapitalize="off" required />
+      </label>
+      <p id="insecure" class="hint" hidden>This address is not encrypted. Others on the network can read your password.</p>
+      <label>
+        <span>Email address</span>
+        <input id="email" type="email" autocomplete="username" spellcheck="false" autocapitalize="off" required />
+      </label>
+      <label>
+        <span>Password</span>
+        <input id="password" type="password" autocomplete="current-password" required />
+      </label>
+      <p id="sign-in-error" class="error" role="alert" hidden></p>
+      <button id="submit" class="btn primary">Sign in</button>
+    </form>
+
+    <main id="page" hidden>
+      <p id="state" role="status"></p>
+      <h1 id="title" class="title" hidden></h1>
+      <p id="error" class="error" role="alert" hidden></p>
+      <button id="again" type="button" class="btn" hidden>Try again</button>
+      <div id="move" role="group" aria-label="Move to" hidden>
+        <button type="button" class="btn" data-location="inbox">Inbox</button>
+        <button type="button" class="btn" data-location="later">Later</button>
+        <button type="button" class="btn" data-location="archive">Archive</button>
+      </div>
+      <footer>
+        <a id="open" target="_blank" rel="noopener noreferrer">Open in Margin</a>
+        <button id="sign-out" type="button">Sign out</button>
+      </footer>
+    </main>
+  </body>
+</html>

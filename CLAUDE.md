@@ -35,7 +35,7 @@ A self-hosted read-later app in the style of Readwise Reader: save links, PDFs a
 | `server/src/content.rs` | The content ZIP of a Readwise Reader import: storing, reading and deleting it |
 | `server/src/blobs.rs` | Files (PDFs and images) stored once by the hash of their content, the sweep that deletes unused ones, and the move of old PDFs from `files` |
 | `server/src/images.rs` | The `fetch_images` job: copies the images of an article |
-| `server/src/jobs.rs` | Background job queue and its one worker (page fetch, PDF text extraction, `import_content`, `fetch_images`) |
+| `server/src/jobs.rs` | Background job queue and its one worker (page fetch, `read_html` for a page that a client sent, PDF text extraction, `import_content`, `fetch_images`) |
 | `server/src/full_text.rs` | The full page of a feed item (job `fetch_full_text`), asked for when a user opens the item or moves it to the library |
 | `server/src/pdf.rs` | PDF text and title extraction. Runs in a child process (`margin-server extract-pdf`). |
 | `server/src/auth.rs` | Who asks: sessions, tokens, password hashes, limits on attempts, and the gates in front of the routes |
@@ -51,6 +51,7 @@ A self-hosted read-later app in the style of Readwise Reader: save links, PDFs a
 | `app/src/lib/images.ts` | Puts the stored copies of images in an article |
 | `app/src/components/` | Screens and widgets. `Reader.svelte` is the reading view. |
 | `app/src-tauri/` | Tauri 2 shell. Thin: plugins only, no app logic. |
+| `extension/` | Chrome extension (Manifest V3, plain JavaScript, no build). `api.js` is the only file that calls the server, `browser.js` the only one that uses `chrome.*`. `popup.html?stub=1` shows the popup in a normal tab. |
 
 ## Commands
 
@@ -89,7 +90,7 @@ On this machine a hook blocks type checks, tests and builds unless the Bash time
 - **Schema changes** are a new numbered file in `server/migrations/`. Never edit a file that is committed.
 - **Text from outside** goes through `db::clean` before it is stored: PostgreSQL cannot store the NUL character.
 - **Search.** `db::index_doc` keeps `document_search` current. Call it (or `reindex_doc`) in the same transaction when a title, author or text changes.
-- **Slow work goes through the job queue.** A request handler inserts a placeholder document with status `processing`, calls `jobs::enqueue` for the user in the same transaction, wakes the worker after the commit (`state.jobs.notify_one()`), and returns. One worker runs one job at a time. Do not fetch pages or parse files in a handler. Jobs have a priority: a hand save is 0, its images are 2, imported feeds are 5, imported links are 10, their images are 12, and a lower number runs first. Users take turns inside the same priority.
+- **Slow work goes through the job queue.** A request handler inserts a placeholder document with status `processing`, calls `jobs::enqueue` for the user in the same transaction, wakes the worker after the commit (`state.jobs.notify_one()`), and returns. One worker runs one job at a time. Do not fetch pages or parse files in a handler. HTML that a client sends (`POST /api/documents/html`) waits in `supplied_html` until its `read_html` job ends. Jobs have a priority: a hand save is 0, its images are 2, imported feeds are 5, imported links are 10, their images are 12, and a lower number runs first. Users take turns inside the same priority.
 - **Documents** have one `location` (`inbox`, `later`, `shortlist`, `archive`, `feed`) and a `category` (`article`, `pdf`, `rss`). Delete is soft (`deleted_at`) until the Trash is emptied.
 - **A saved document is never parsed again.** Highlights depend on this: an article highlight is a pair of character offsets into the text content of the stored HTML. The one exception: the text of a feed item is replaced by its full page at most once, and only while the document has no highlights (`full_text.rs`). A client that shows the text of the feed says so with `feed_text` when it sends a highlight or the progress.
 - **Images of an article** are copied by a `fetch_images` job. The stored HTML does not change: `document_images` has the copy for each address, and the reader swaps the copies in (`images.ts`). A failed image never makes a document `failed`. Items in the Feed get their images when they move to the library.

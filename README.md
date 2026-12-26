@@ -11,6 +11,7 @@ Margin is a self-hosted read-later app. Save articles, PDFs and RSS feeds to a s
 | `server/` | The Rust server (axum + PostgreSQL). It fetches and cleans pages, polls feeds, and stores everything. |
 | `app/` | The UI (Svelte + TypeScript). |
 | `app/src-tauri/` | The Tauri 2 shell that packages the UI as a desktop app. |
+| `extension/` | The Chrome extension that saves the page you are looking at. |
 
 ## Run it on your own server
 
@@ -138,9 +139,14 @@ On first start, type the server address or paste an invitation link. Then sign i
 
 To work on the UI in a browser, run `pnpm dev` and open http://localhost:5173.
 
+## Save from Chrome
+
+The extension in `extension/` saves the page in the current tab as the browser shows it, also when the page is behind a login. Load the folder in Chrome (`chrome://extensions`, Developer mode, Load unpacked), click the icon and sign in to your server. After that, a click or `Alt+Shift+S` saves the page. See `extension/README.md`.
+
 ## What works
 
 - Many users on one server: invitations, administrators and members, password reset links, open registration, a list of signed-in devices
+- A Chrome extension that saves the page as the browser shows it
 - Save links (clean article text), upload PDFs, subscribe to RSS and Atom feeds
 - Library locations with three configurations: Triage, Shortlist, Classic
 - Feed with seen and unseen states

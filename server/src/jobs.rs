@@ -23,6 +23,9 @@ use sqlx::{AssertSqlSafe, PgConnection};
 use std::time::Duration as StdDuration;
 
 pub const FETCH_ARTICLE: &str = "fetch_article";
+/// Reads a page that a client sent as HTML, such as the browser extension. It never fetches the page. The HTML waits in
+/// `supplied_html` until the job ends.
+pub const READ_HTML: &str = "read_html";
 pub const EXTRACT_PDF: &str = "extract_pdf";
 /// Fetches one feed and stores its newest entries. Used for subscriptions that come from an import.
 pub const REFRESH_FEED: &str = "refresh_feed";
@@ -104,6 +107,19 @@ pub async fn enqueue_with(
     .bind(user)
     .fetch_one(conn)
     .await
+}
+
+/// Adds a `read_html` job for a document, with the HTML that it reads. The job deletes the HTML when it ends.
+pub async fn enqueue_html(conn: &mut PgConnection, user: &UserId, doc_id: &str, html: &str, payload: Option<&Value>, now: DateTime<Utc>) -> sqlx::Result<()> {
+    let job = enqueue(&mut *conn, user, READ_HTML, doc_id, payload, now).await?;
+    sqlx::query("INSERT INTO supplied_html (job_id, html) VALUES ($1, $2)").bind(job).bind(html).execute(conn).await?;
+    Ok(())
+}
+
+/// Deletes the HTML of a `read_html` job that has ended. Other jobs have none.
+async fn drop_html(conn: &mut PgConnection, job: i64) -> sqlx::Result<()> {
+    sqlx::query("DELETE FROM supplied_html WHERE job_id = $1").bind(job).execute(conn).await?;
+    Ok(())
 }
 
 /// Adds a `fetch_article` job with low priority for each document, in this order.
@@ -216,9 +232,9 @@ pub async fn complete(conn: &mut PgConnection, id: i64, note: Option<&str>, now:
         .bind(note)
         .bind(now)
         .bind(id)
-        .execute(conn)
+        .execute(&mut *conn)
         .await?;
-    Ok(())
+    drop_html(conn, id).await
 }
 
 /// Puts a job back in the queue because the server stops. The run does not count as an attempt.
@@ -262,8 +278,9 @@ pub async fn fail(conn: &mut PgConnection, id: i64, error: &str, retryable: bool
             .bind(error)
             .bind(now)
             .bind(id)
-            .execute(conn)
+            .execute(&mut *conn)
             .await?;
+        drop_html(conn, id).await?;
         Ok(FailOutcome::Failed)
     }
 }
@@ -483,6 +500,7 @@ async fn finish_failure(conn: &mut PgConnection, job: &Job, msg: &str, retryable
 async fn run_job(state: &AppState, config: &Config, job: &Job) -> Outcome {
     match job.kind.as_str() {
         FETCH_ARTICLE => fetch_article(state, job).await,
+        READ_HTML => read_html(state, job).await,
         EXTRACT_PDF => extract_pdf(state, config, job).await,
         REFRESH_FEED => refresh_feed(state, job).await,
         IMPORT_CONTENT => import_content(state, job).await,
@@ -541,19 +559,27 @@ pub async fn read_page(state: &AppState, url: &str) -> Result<(String, parser::P
         let (msg, retry) = classify_fetch_error(&e);
         if retry { Outcome::Retry(msg) } else { Outcome::Fail(msg) }
     })?;
-    // Article extraction is CPU work. It runs off the async threads.
     let page_url = final_url.clone();
-    let no_article = || Outcome::Fail("Margin could not find an article on this page.".into());
-    match tokio::task::spawn_blocking(move || parser::parse_article(&html, &final_url)).await {
-        Ok(Ok(parsed)) => Ok((page_url, parsed)),
-        Ok(Err(e)) => {
-            tracing::warn!("could not parse {url}: {e:#}");
-            Err(no_article())
-        }
+    match find_article(html, final_url).await {
+        Ok(parsed) => Ok((page_url, parsed)),
         Err(e) => {
-            tracing::warn!("the article parser failed on {url}: {e}");
+            tracing::warn!("could not parse {url}: {e}");
             Err(no_article())
         }
+    }
+}
+
+fn no_article() -> Outcome {
+    Outcome::Fail("Margin could not find an article on this page.".into())
+}
+
+/// Finds the article in a page. `url` is the base of its relative addresses. The error is for the log.
+async fn find_article(html: String, url: String) -> Result<parser::Parsed, String> {
+    // Article extraction is CPU work. It runs off the async threads.
+    match tokio::task::spawn_blocking(move || parser::parse_article(&html, &url)).await {
+        Ok(Ok(parsed)) => Ok(parsed),
+        Ok(Err(e)) => Err(format!("{e:#}")),
+        Err(e) => Err(format!("the article parser failed: {e}")),
     }
 }
 
@@ -570,6 +596,38 @@ async fn fetch_article(state: &AppState, job: &Job) -> Outcome {
         Err(outcome) => return outcome,
     };
     match store_article(state, job, &url, &page_url, parsed).await {
+        Ok(note) => Outcome::Done(note),
+        Err(e) => Outcome::Retry(format!("Margin could not store the page ({e}).")),
+    }
+}
+
+/// The same as `fetch_article`, with the HTML that the client sent in the place of a request to the site.
+async fn read_html(state: &AppState, job: &Job) -> Outcome {
+    let work = async {
+        let Some((url, _)) = live_doc(state, job.doc()).await? else { return Ok(None) };
+        let html: Option<String> = sqlx::query_scalar("SELECT s.html FROM supplied_html s JOIN jobs j ON j.id = s.job_id WHERE j.id = $1 AND j.user_id = $2")
+            .bind(job.id)
+            .bind(&job.user_id)
+            .fetch_optional(&state.db)
+            .await?;
+        Ok::<_, sqlx::Error>(Some((url, html)))
+    };
+    let (url, html) = match work.await {
+        Ok(Some((Some(url), Some(html)))) => (url, html),
+        Ok(Some((None, _))) => return Outcome::Fail("This document has no address.".into()),
+        Ok(Some((_, None))) => return Outcome::Fail("The page that was sent to Margin is gone.".into()),
+        Ok(None) => return Outcome::Done(Some("the document was deleted".into())),
+        Err(e) => return Outcome::Retry(format!("Margin could not read its database ({e}).")),
+    };
+    let parsed = match find_article(html, url.clone()).await {
+        Ok(parsed) => parsed,
+        Err(e) => {
+            // Without the address: this page can be behind a login, and its address can have a token in it.
+            tracing::warn!("could not parse the supplied page of {}: {e}", job.doc());
+            return no_article();
+        }
+    };
+    match store_article(state, job, &url, &url, parsed).await {
         Ok(note) => Outcome::Done(note),
         Err(e) => Outcome::Retry(format!("Margin could not store the page ({e}).")),
     }

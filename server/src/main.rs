@@ -20,6 +20,8 @@ mod content_tests;
 #[cfg(test)]
 mod full_text_tests;
 #[cfg(test)]
+mod html_tests;
+#[cfg(test)]
 mod images_tests;
 #[cfg(test)]
 mod isolation_tests;
@@ -262,7 +264,8 @@ async fn serve() -> anyhow::Result<()> {
         }
     });
 
-    let cors = CorsLayer::new().allow_origin(Any).allow_methods(Any).allow_headers(Any);
+    // The headers that a request asks for are named in the answer: `*` does not cover `Authorization` in every browser.
+    let cors = CorsLayer::new().allow_origin(Any).allow_methods(Any).allow_headers(tower_http::cors::AllowHeaders::mirror_request());
     let mut app = api::routes(&state).0.layer(cors).with_state(state.clone());
     if std::path::Path::new(&web_dir).join("index.html").exists() {
         let index = ServeFile::new(std::path::Path::new(&web_dir).join("index.html"));

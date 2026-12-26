@@ -128,6 +128,7 @@ async fn everything(s: &TestServer, user: &UserId) -> String {
         "SELECT to_jsonb(t) FROM imports t WHERE user_id = $1 ORDER BY id",
         "SELECT to_jsonb(t) FROM views t WHERE user_id = $1 ORDER BY id",
         "SELECT to_jsonb(t) FROM jobs t WHERE user_id = $1 ORDER BY id",
+        "SELECT to_jsonb(t) FROM supplied_html t JOIN jobs j ON j.id = t.job_id WHERE j.user_id = $1 ORDER BY t.job_id",
         "SELECT to_jsonb(t) FROM user_settings t WHERE user_id = $1 ORDER BY key",
         "SELECT to_jsonb(t) FROM sessions t WHERE user_id = $1 ORDER BY id",
         "SELECT to_jsonb(t) FROM account_links t WHERE user_id = $1 OR created_by = $1 ORDER BY id",
@@ -206,6 +207,14 @@ fn case(route: &Route, target: &Person) -> Case {
         }
         // The address that the other user has saved already. It makes a new document, and does not find theirs.
         ("POST", "/api/documents") => Whole(post(json!({ "url": format!("https://{}.example.com/ready", t.mark), "user_id": t.id.as_str() })), false),
+        ("POST", "/api/documents/html") => Whole(
+            // Also one that failed: the HTML must not become the text of their document.
+            ["ready", "failed"]
+                .iter()
+                .map(|p| (String::new(), Send::Json(json!({ "url": format!("https://{}.example.com/{p}", t.mark), "html": "<p>x</p>", "user_id": t.id.as_str() }))))
+                .collect(),
+            false,
+        ),
         ("POST", "/api/documents/upload") => Whole(vec![(String::new(), Send::Form(vec![("file", Some("../../x.pdf"), "%PDF x".into()), ("user_id", None, t.id.as_str().into())]))], false),
         ("POST", "/api/documents/bulk-move") => Whole(
             ["inbox", "feed", "later"].iter().map(|from| (String::new(), Send::Json(json!({ "from": from, "to": "archive" })))).collect(),

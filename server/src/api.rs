@@ -9,9 +9,10 @@ use crate::error::{ApiResult, AppError};
 use crate::filter::{push, Arg};
 use crate::{accounts, blobs, content, db, feeds, filter, full_text, import, jobs, parser, AppState};
 use axum::body::Body;
+use axum::extract::rejection::JsonRejection;
 use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, State};
 use axum::handler::Handler;
-use axum::http::{header, Method};
+use axum::http::{header, Method, StatusCode};
 use axum::middleware::from_fn_with_state;
 use axum::response::Response;
 use axum::routing::{on, MethodFilter};
@@ -81,6 +82,11 @@ impl Routes<'_> {
 /// The largest request with a PDF.
 const MAX_UPLOAD: usize = 500 * 1024 * 1024;
 
+/// The largest page that a client can send as HTML.
+pub const MAX_HTML: usize = 10 * 1024 * 1024;
+/// The same page inside JSON, where quotes and line breaks take more space.
+const MAX_HTML_BODY: usize = 12 * 1024 * 1024;
+
 /// The API, and the list of its routes. Add a route here only, with `add`.
 pub fn routes(state: &AppState) -> (Router<AppState>, Vec<Route>) {
     use Access::{Admin, Public, User};
@@ -120,6 +126,7 @@ pub fn routes(state: &AppState) -> (Router<AppState>, Vec<Route>) {
         .add(User, GET, "/api/counts", counts)
         .add(User, GET, "/api/documents", list_documents)
         .add(User, POST, "/api/documents", save_document)
+        .add_with_limit(User, POST, "/api/documents/html", save_html, MAX_HTML_BODY)
         .add_with_limit(User, POST, "/api/documents/upload", upload_document, MAX_UPLOAD)
         .add(User, POST, "/api/documents/bulk-move", bulk_move)
         .add(User, GET, "/api/documents/{id}", get_document)
@@ -418,7 +425,57 @@ async fn save_document(State(state): State<AppState>, user: User, Json(body): Js
         url = format!("https://{url}");
     }
     url::Url::parse(&url).map_err(|_| AppError::bad_request("this is not a valid address"))?;
-    let location = body.location.unwrap_or_else(|| "inbox".into());
+    Ok(Json(save_page(&state, &user, &url, body.location, &body.tags, None).await?.doc))
+}
+
+#[derive(Deserialize)]
+struct SaveHtmlBody {
+    url: String,
+    html: String,
+    title: Option<String>,
+    location: Option<String>,
+}
+
+/// A page as the client shows it.
+struct SuppliedPage {
+    html: String,
+    title: Option<String>,
+}
+
+#[derive(Serialize)]
+struct Saved {
+    #[serde(flatten)]
+    doc: Doc,
+    /// The address is in the library already, and the page in the request was not used. False for a document that had
+    /// failed: it is read again from this page.
+    already_saved: bool,
+}
+
+/// Saves a page from its HTML, for pages that the server cannot read by itself: behind a login, or made by a script.
+async fn save_html(State(state): State<AppState>, user: User, body: Result<Json<SaveHtmlBody>, JsonRejection>) -> ApiResult<Json<Saved>> {
+    let too_large = || AppError::bad_request(format!("This page is too large. Margin accepts pages up to {} MB.", MAX_HTML / (1024 * 1024)));
+    let Json(body) = body.map_err(|e| match e.status() {
+        StatusCode::PAYLOAD_TOO_LARGE => too_large(),
+        _ => AppError::bad_request("The request must be JSON with a url and html."),
+    })?;
+    let url = db::clean(body.url).trim().to_string();
+    if !url::Url::parse(&url).is_ok_and(|u| matches!(u.scheme(), "http" | "https")) {
+        return Err(AppError::bad_request("This is not the address of a web page. It must start with http:// or https://."));
+    }
+    if body.html.len() > MAX_HTML {
+        return Err(too_large());
+    }
+    let html = db::clean(body.html);
+    if html.trim().is_empty() {
+        return Err(AppError::bad_request("This page is empty."));
+    }
+    let title = body.title.map(|t| db::clean(t).trim().to_string()).filter(|t| !t.is_empty());
+    Ok(Json(save_page(&state, &user, &url, body.location, &[], Some(SuppliedPage { html, title })).await?))
+}
+
+/// Adds a page to the library of the user, and the job that reads it: from the web, or from the HTML that the client sent.
+async fn save_page(state: &AppState, user: &User, url: &str, location: Option<String>, tags: &[String], page: Option<SuppliedPage>) -> ApiResult<Saved> {
+    let location = location.unwrap_or_else(|| "inbox".into());
     if !valid_location(&location) {
         return Err(AppError::bad_request("unknown location"));
     }
@@ -432,42 +489,55 @@ async fn save_document(State(state): State<AppState>, user: User, Json(body): Js
         "SELECT id, status, category FROM documents WHERE url = $1 AND user_id = $2 AND deleted_at IS NULL AND location != 'feed'
          ORDER BY saved_at DESC, id LIMIT 1 FOR NO KEY UPDATE",
     )
-    .bind(&url)
+    .bind(url)
     .bind(&user.id)
     .fetch_optional(&mut *tx)
     .await?;
     let now = db::now();
+    // A PDF (from an import) is read from its file, never from the HTML around it.
+    let already_saved = existing.as_ref().is_some_and(|(_, status, category)| status != "failed" || category == "pdf");
     let id = if let Some((id, status, category)) = existing {
         sqlx::query("UPDATE documents SET saved_at = $1, updated_at = $1 WHERE id = $2 AND user_id = $3").bind(now).bind(&id).bind(&user.id).execute(&mut *tx).await?;
         if status == "failed" {
             sqlx::query("UPDATE documents SET status = 'processing', error = NULL WHERE id = $1 AND user_id = $2").bind(&id).bind(&user.id).execute(&mut *tx).await?;
-            enqueue_for(&mut tx, &user.id, &id, &category).await?;
+            match page {
+                Some(page) if !already_saved => enqueue_supplied(&mut tx, &user.id, &id, url, page).await?,
+                _ => enqueue_for(&mut tx, &user.id, &id, &category).await?,
+            }
         }
         id
     } else {
-        // The page is fetched and read by a background job. The placeholder shows the address until then.
+        // A background job reads the page. The placeholder shows the address until then, or the title from the client.
         let id = uuid::Uuid::new_v4().to_string();
+        let title = page.as_ref().and_then(|p| p.title.as_deref()).unwrap_or(url);
         sqlx::query(
             "INSERT INTO documents (id, url, title, site_name, category, location, seen, status, saved_at, updated_at, user_id)
-             VALUES ($1, $2, $2, $3, 'article', $4, TRUE, 'processing', $5, $5, $6)",
+             VALUES ($1, $2, $7, $3, 'article', $4, TRUE, 'processing', $5, $5, $6)",
         )
         .bind(&id)
-        .bind(&url)
-        .bind(parser::host_of(&url))
+        .bind(url)
+        .bind(parser::host_of(url))
         .bind(location)
         .bind(now)
         .bind(&user.id)
+        .bind(title)
         .execute(&mut *tx)
         .await?;
-        set_tags(&mut tx, &id, &body.tags).await?;
-        db::index_doc(&mut tx, &id, &url, None, "").await?;
-        jobs::enqueue(&mut tx, &user.id, jobs::FETCH_ARTICLE, &id, None, now).await?;
+        set_tags(&mut tx, &id, tags).await?;
+        db::index_doc(&mut tx, &id, title, None, "").await?;
+        match &page {
+            // The title in the payload is provisional: the title that Margin finds in the page replaces it.
+            Some(page) => jobs::enqueue_html(&mut tx, &user.id, &id, &page.html, Some(&jobs::article_payload(title)), now).await?,
+            None => {
+                jobs::enqueue(&mut tx, &user.id, jobs::FETCH_ARTICLE, &id, None, now).await?;
+            }
+        }
         id
     };
     let doc = load_doc(&mut tx, &user.id, &id, false).await?;
     tx.commit().await?;
     state.jobs.notify_one();
-    Ok(Json(doc))
+    Ok(Saved { doc, already_saved })
 }
 
 /// The folder where older versions put the uploaded files of a user, in the data folder. The oldest files are in `files`
@@ -781,6 +851,20 @@ async fn enqueue_for(tx: &mut PgConnection, user: &UserId, id: &str, category: &
     };
     jobs::enqueue(tx, user, kind, id, payload.as_ref(), Utc::now()).await?;
     Ok(())
+}
+
+/// Adds the job that reads a failed document again from the HTML that the client sent. Wake the worker after the commit.
+async fn enqueue_supplied(tx: &mut PgConnection, user: &UserId, id: &str, url: &str, page: SuppliedPage) -> sqlx::Result<()> {
+    let (current, imported): (String, bool) =
+        sqlx::query_as("SELECT title, import_id IS NOT NULL FROM documents WHERE id = $1 AND user_id = $2").bind(id).bind(user).fetch_one(&mut *tx).await?;
+    // The address is no title, so the one from the client replaces it at once. A title that the user gave stays.
+    let title = page.title.filter(|t| current == url || *t == current);
+    if let Some(title) = title.as_ref().filter(|t| **t != current) {
+        sqlx::query("UPDATE documents SET title = $1 WHERE id = $2 AND user_id = $3").bind(title).bind(id).bind(user).execute(&mut *tx).await?;
+        db::reindex_doc(tx, id).await?;
+    }
+    let provisional = title.or_else(|| imported.then_some(current)).map(|t| jobs::article_payload(&t));
+    jobs::enqueue_html(tx, user, id, &page.html, provisional.as_ref(), Utc::now()).await
 }
 
 /// Runs the processing of a failed document again.
@@ -1715,7 +1799,7 @@ async fn delete_import_failed(State(state): State<AppState>, user: User, Path(id
 mod tests {
     use super::*;
     use crate::testdb::TestDb;
-    use axum::http::{Request, StatusCode};
+    use axum::http::Request;
     use tower::ServiceExt;
 
     struct Api {

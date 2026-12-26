@@ -23,11 +23,13 @@ BookOrbit is the model for how the project is packaged and run, as well as for t
 
 ### Next
 
-- [ ] **Browser extension (save).** Chrome first. Click the icon or press a shortcut to send the page, as the browser shows it, to the server. This is how paywalled and script-built pages get saved. Needs a new server endpoint that accepts HTML, and a sign-in in the extension.
 - [ ] **Bulk actions on a list.** Apply a move, a tag or a delete to each document in the current list or view (`Shift+B` in Reader). The pattern is filter first, then act.
 
 ### Getting content in
 
+- [ ] **Browser extension for Firefox and Safari.** Today it is Chrome only.
+- [ ] **Browser extension in the Chrome Web Store.** Today people load the folder by hand.
+- [ ] **Browser extension (save a selection).** Save the selected text as a highlight of the saved page.
 - [ ] **Browser extension (highlight on the live page).** A bar on the page with tags, a note and the location, and highlights that map back onto the saved copy.
 - [ ] **Email.** Two personal addresses, one that files into the Library and one into the Feed, for newsletters and forwarding. Newsletters keep the original layout as a second view.
 - [ ] **YouTube.** Save a video with its transcript, play it beside the synced transcript, and follow a channel as a feed.
@@ -97,8 +99,20 @@ No agent can see the app window, so a person must check these.
 - [ ] External links open in the system browser.
 - [ ] The window drag region and the traffic light buttons look right.
 
+### To check by hand in Chrome
+
+No agent has loaded the extension in a real Chrome. Its popup was tested in a normal page with a stub of `chrome.*`.
+
+- [ ] The extension loads from `extension/` without errors, and its icon shows.
+- [ ] Sign-in works, to a server on https and to one on plain http in the home network. The extension has no host permission, so this depends on the CORS headers of the server.
+- [ ] A page behind a login is saved with its full text.
+- [ ] `Alt+Shift+S` opens the popup and saves the page.
+- [ ] A very large page (some MB) is saved, and one over 10 MB gets the plain message. So do a `chrome://` page, the Web Store and a PDF.
+- [ ] "Open in Margin" opens a tab.
+
 ### Server
 
+- [ ] A page from the extension that is moved to the Trash before its job ran loses its HTML. After a restore, the server fetches the page from the web.
 - [ ] Cover images in lists (`image_url`) still load from the original site. Copies need thumbnails.
 - [ ] Only the `src` of an image is copied, not the variants in `srcset` and `<source>`.
 - [ ] A feed item that waits for its full article behind a bulk move (low priority) does not move up in the queue when someone opens it.
@@ -131,6 +145,7 @@ No agent can see the app window, so a person must check these.
 
 ### UI
 
+- [ ] A document has no address in the web UI, so "Open in Margin" in the extension opens the start page.
 - [ ] Svelte compiler warnings: `class:` and `{@const}` are deprecated. About 40 warnings. Migrate in one pass.
 - [ ] The reading progress of a PDF is not exactly stable across zoom levels.
 - [ ] A PDF selection that crosses a page which is not rendered skips that page.
@@ -146,6 +161,7 @@ No agent can see the app window, so a person must check these.
 
 - [ ] Choose the final name. "Margin" is a working name.
 - [ ] Confirm the licence. The Cargo files say `AGPL-3.0-or-later`; there is no LICENSE file yet.
+- [ ] Two tests in `accounts_tests.rs` (invitation, reset link) fail now and then when the clock of the Docker machine is some milliseconds behind: they compare a time of the server with `now()` of the database.
 - [ ] UI tests. The server has unit tests; the UI has none.
 - [ ] CI: build, test and type check on each push. The remote exists now (GitHub, private).
 - [ ] First real installation on the owner's Linux server (Intel NUC). The image was never built for amd64 or run on a Linux host.
