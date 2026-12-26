@@ -139,4 +139,4 @@ When the report comes back, do not trust it alone: run the tests, read the risky
 
 ## Git
 
-The remote `origin` is the private repository `mark-nitwit-se/margin` on GitHub. The branch is `master`. Commit locally. Push only when the owner asks. Never commit `.env`, `./data`, `./margin-data` or `./backups`; `.gitignore` covers them.
+The remote `origin` is the private repository `mark-nitwit-se/margin` on GitHub. The branch is `master`. Push to `origin` after each commit. Never commit `.env`, `./data`, `./margin-data` or `./backups`; `.gitignore` covers them.
