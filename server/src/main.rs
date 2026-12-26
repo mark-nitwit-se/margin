@@ -3,6 +3,7 @@ mod db;
 mod error;
 mod feeds;
 mod filter;
+mod jobs;
 mod parser;
 mod pdf;
 
@@ -23,6 +24,17 @@ pub struct AppState {
     pub http: reqwest::Client,
     pub data_dir: PathBuf,
     pub token: Option<String>,
+    /// Wakes the job worker when a job is added.
+    pub jobs: Arc<tokio::sync::Notify>,
+}
+
+impl AppState {
+    /// Adds a job for a document and wakes the worker.
+    pub fn enqueue(&self, conn: &Connection, kind: &str, doc_id: &str, payload: Option<&serde_json::Value>) -> rusqlite::Result<()> {
+        jobs::enqueue(conn, kind, doc_id, payload, chrono::Utc::now())?;
+        self.jobs.notify_one();
+        Ok(())
+    }
 }
 
 async fn auth(State(state): State<AppState>, req: Request, next: Next) -> Result<Response, StatusCode> {
@@ -42,8 +54,22 @@ async fn auth(State(state): State<AppState>, req: Request, next: Next) -> Result
     }
 }
 
+fn main() -> anyhow::Result<()> {
+    // `margin-server extract-pdf <path>` reads the text of one PDF and prints it as JSON. The job worker runs it
+    // in a child process. It must not start the server or write logs to stdout.
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("extract-pdf") {
+        let Some(path) = args.get(2) else {
+            eprintln!("usage: margin-server extract-pdf <file.pdf>");
+            std::process::exit(2);
+        };
+        std::process::exit(jobs::extract_pdf_cli(path));
+    }
+    serve()
+}
+
 #[tokio::main]
-async fn main() -> anyhow::Result<()> {
+async fn serve() -> anyhow::Result<()> {
     tracing_subscriber::fmt().init();
 
     let data_dir = PathBuf::from(std::env::var("MARGIN_DATA_DIR").unwrap_or_else(|_| "data".into()));
@@ -56,7 +82,16 @@ async fn main() -> anyhow::Result<()> {
         .user_agent(concat!("Mozilla/5.0 (compatible; Margin/", env!("CARGO_PKG_VERSION"), "; self-hosted read-later app)"))
         .timeout(Duration::from_secs(30))
         .build()?;
-    let state = AppState { db: Arc::new(Mutex::new(conn)), http, data_dir, token };
+    // Jobs that were running when the server stopped run again.
+    let reset = jobs::reset_running(&conn)?;
+    if reset > 0 {
+        tracing::info!("jobs: {reset} interrupted jobs are queued again");
+    }
+    jobs::prune(&conn, 30, chrono::Utc::now())?;
+    let state = AppState { db: Arc::new(Mutex::new(conn)), http, data_dir, token, jobs: Arc::new(tokio::sync::Notify::new()) };
+
+    // One worker runs the background jobs, one at a time.
+    tokio::spawn(jobs::run_worker(state.clone(), jobs::Config::from_env()));
 
     // Refresh the feeds in the background.
     let bg = state.clone();

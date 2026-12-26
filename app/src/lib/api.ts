@@ -82,6 +82,7 @@ export const api = {
   update: (id: string, patch: Partial<Doc> & { bump?: boolean }) => req<Doc>('PATCH', `/api/documents/${id}`, patch),
   remove: (id: string, permanent = false) => req<unknown>('DELETE', `/api/documents/${id}` + qs({ permanent: permanent || undefined })),
   restore: (id: string) => req<Doc>('POST', `/api/documents/${id}/restore`),
+  retry: (id: string) => req<Doc>('POST', `/api/documents/${id}/retry`),
   emptyTrash: () => req<unknown>('POST', '/api/trash/empty'),
   bulkMove: (from: string, to: string) => req<unknown>('POST', '/api/documents/bulk-move', { from, to }),
   async fileData(id: string) {

@@ -1,5 +1,5 @@
 use crate::error::{ApiResult, AppError};
-use crate::{db, feeds, filter, parser, pdf, AppState};
+use crate::{db, feeds, filter, jobs, parser, AppState};
 use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, State};
 use axum::http::header;
@@ -20,6 +20,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/documents/bulk-move", post(bulk_move))
         .route("/api/documents/{id}", get(get_document).patch(update_document).delete(delete_document))
         .route("/api/documents/{id}/restore", post(restore_document))
+        .route("/api/documents/{id}/retry", post(retry_document))
         .route("/api/documents/{id}/file", get(document_file))
         .route("/api/documents/{id}/highlights", get(list_doc_highlights).post(create_highlight))
         .route("/api/highlights", get(list_highlights))
@@ -65,6 +66,10 @@ pub struct Doc {
     deleted_at: Option<String>,
     tags: Vec<String>,
     highlight_count: i64,
+    /// processing | ready | failed
+    status: String,
+    /// Why the processing failed, in words for the user.
+    error: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     content_html: Option<String>,
 }
@@ -73,7 +78,8 @@ const SELECT_DOC: &str = "SELECT d.id, d.url, d.title, d.author, d.site_name, d.
     d.category, d.location, d.seen, d.reading_progress, d.note, d.feed_id, d.published_at, d.saved_at, d.updated_at,
     d.last_opened_at, d.deleted_at,
     (SELECT group_concat(name, char(31)) FROM doc_tags t WHERE t.doc_id = d.id),
-    (SELECT count(*) FROM highlights h WHERE h.doc_id = d.id)
+    (SELECT count(*) FROM highlights h WHERE h.doc_id = d.id),
+    d.status, d.error
     FROM documents d";
 
 fn row_to_doc(r: &Row) -> rusqlite::Result<Doc> {
@@ -102,6 +108,8 @@ fn row_to_doc(r: &Row) -> rusqlite::Result<Doc> {
         deleted_at: r.get(18)?,
         tags,
         highlight_count: r.get(20)?,
+        status: r.get(21)?,
+        error: r.get(22)?,
         content_html: None,
     })
 }
@@ -237,7 +245,13 @@ async fn counts(State(state): State<AppState>) -> ApiResult<Json<Value>> {
         |r| r.get(0),
     )?;
     let trash: i64 = conn.query_row("SELECT count(*) FROM documents WHERE deleted_at IS NOT NULL", [], |r| r.get(0))?;
+    let processing: i64 = conn.query_row(
+        "SELECT count(*) FROM documents WHERE deleted_at IS NULL AND status = 'processing'",
+        [],
+        |r| r.get(0),
+    )?;
     out.insert("feed_unseen".into(), json!(unseen));
+    out.insert("processing".into(), json!(processing));
     out.insert("trash".into(), json!(trash));
     Ok(Json(Value::Object(out)))
 }
@@ -293,50 +307,18 @@ async fn save_document(State(state): State<AppState>, Json(body): Json<SaveBody>
         }
     }
 
-    let fetched = parser::fetch_html(&state.http, &url).await;
-    let parsed = match &fetched {
-        Ok((final_url, html)) => parser::parse_article(html, final_url),
-        Err(e) => Err(anyhow::anyhow!("{e:#}")),
-    };
-    let parsed = parsed.unwrap_or_else(|e| {
-        tracing::warn!("could not parse {url}: {e:#}");
-        parser::Parsed {
-            title: url.clone(),
-            author: None,
-            site_name: parser::host_of(&url),
-            excerpt: Some(format!("Margin could not read this page ({e:#}).")),
-            image_url: None,
-            published_at: None,
-            content_html: String::new(),
-            content_text: String::new(),
-            word_count: 0,
-        }
-    });
-
+    // The page is fetched and read by a background job. The placeholder shows the address until then.
     let id = uuid::Uuid::new_v4().to_string();
     let now = db::now();
     let conn = state.db.lock().unwrap();
     conn.execute(
-        "INSERT INTO documents (id, url, title, author, site_name, excerpt, image_url, content_html, word_count,
-            category, location, seen, published_at, saved_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'article', ?10, 1, ?11, ?12, ?12)",
-        params![
-            id,
-            url,
-            parsed.title,
-            parsed.author,
-            parsed.site_name,
-            parsed.excerpt,
-            parsed.image_url,
-            parsed.content_html,
-            parsed.word_count,
-            location,
-            parsed.published_at,
-            now
-        ],
+        "INSERT INTO documents (id, url, title, site_name, category, location, seen, status, saved_at, updated_at)
+         VALUES (?1, ?2, ?2, ?3, 'article', ?4, 1, 'processing', ?5, ?5)",
+        params![id, url, parser::host_of(&url), location, now],
     )?;
     set_tags(&conn, &id, &body.tags)?;
-    db::index_doc(&conn, &id, &parsed.title, parsed.author.as_deref(), &parsed.content_text)?;
+    db::index_doc(&conn, &id, &url, None, "")?;
+    state.enqueue(&conn, jobs::FETCH_ARTICLE, &id, None)?;
     Ok(Json(load_doc(&conn, &id, false)?))
 }
 
@@ -353,36 +335,17 @@ async fn upload_document(State(state): State<AppState>, mut multipart: Multipart
         let id = uuid::Uuid::new_v4().to_string();
         let rel = format!("files/{id}.pdf");
         tokio::fs::write(state.data_dir.join(&rel), &bytes).await.map_err(|e| anyhow::anyhow!(e))?;
-        let mut title = filename.trim_end_matches(".pdf").trim_end_matches(".PDF").replace(['_', '-'], " ");
-        // Text extraction is CPU work and the parser can panic on odd files. It must never fail the upload.
-        let extracted = match tokio::task::spawn_blocking(move || pdf::extract(&bytes)).await {
-            Ok(Ok(t)) => Some(t),
-            Ok(Err(e)) => {
-                tracing::warn!("could not read the text of {filename}: {e:#}");
-                None
-            }
-            Err(e) => {
-                tracing::warn!("the PDF reader failed on {filename}: {e}");
-                None
-            }
-        };
-        let (body, word_count, excerpt) = match &extracted {
-            Some(t) => {
-                if let Some(t) = &t.title {
-                    title = t.clone();
-                }
-                (t.text.as_str(), t.word_count(), t.excerpt())
-            }
-            None => ("", 0, None),
-        };
+        let title = filename.trim_end_matches(".pdf").trim_end_matches(".PDF").replace(['_', '-'], " ");
+        // The text is read by a background job. The PDF can be read in the app before that.
         let now = db::now();
         let conn = state.db.lock().unwrap();
         conn.execute(
-            "INSERT INTO documents (id, title, excerpt, word_count, category, location, seen, file_path, saved_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, 'pdf', 'inbox', 1, ?5, ?6, ?6)",
-            params![id, title, excerpt, word_count, rel, now],
+            "INSERT INTO documents (id, title, category, location, seen, file_path, status, saved_at, updated_at)
+             VALUES (?1, ?2, 'pdf', 'inbox', 1, ?3, 'processing', ?4, ?4)",
+            params![id, title, rel, now],
         )?;
-        db::index_doc(&conn, &id, &title, None, body)?;
+        db::index_doc(&conn, &id, &title, None, "")?;
+        state.enqueue(&conn, jobs::EXTRACT_PDF, &id, Some(&jobs::pdf_payload(&title)))?;
         return Ok(Json(load_doc(&conn, &id, false)?));
     }
     Err(AppError::bad_request("the request has no file"))
@@ -516,6 +479,43 @@ async fn delete_document(
 async fn restore_document(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<Json<Doc>> {
     let conn = state.db.lock().unwrap();
     conn.execute("UPDATE documents SET deleted_at = NULL WHERE id = ?1", [&id])?;
+    // The worker skips documents in the Trash. A restored document that was still waiting gets a new job.
+    let (status, category): (String, String) =
+        conn.query_row("SELECT status, category FROM documents WHERE id = ?1", [&id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    if status == "processing" && !jobs::has_active_job(&conn, &id)? {
+        enqueue_for(&state, &conn, &id, &category)?;
+    }
+    Ok(Json(load_doc(&conn, &id, false)?))
+}
+
+fn enqueue_for(state: &AppState, conn: &Connection, id: &str, category: &str) -> rusqlite::Result<()> {
+    let kind = jobs::kind_for(category);
+    let payload = if kind == jobs::EXTRACT_PDF {
+        let title: String = conn.query_row("SELECT title FROM documents WHERE id = ?1", [id], |r| r.get(0))?;
+        Some(jobs::pdf_payload(&title))
+    } else {
+        None
+    };
+    state.enqueue(conn, kind, id, payload.as_ref())
+}
+
+/// Runs the processing of a failed document again.
+async fn retry_document(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<Json<Doc>> {
+    let conn = state.db.lock().unwrap();
+    let (status, category): (String, String) =
+        conn.query_row("SELECT status, category FROM documents WHERE id = ?1", [&id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    if status != "failed" {
+        return Err(AppError::bad_request(if status == "processing" {
+            "Margin is still reading this document"
+        } else {
+            "only a document that failed can be tried again"
+        }));
+    }
+    conn.execute(
+        "UPDATE documents SET status = 'processing', error = NULL, updated_at = ?1 WHERE id = ?2",
+        params![db::now(), id],
+    )?;
+    enqueue_for(&state, &conn, &id, &category)?;
     Ok(Json(load_doc(&conn, &id, false)?))
 }
 

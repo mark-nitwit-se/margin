@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { Doc } from '../lib/types';
   import { readingTime, relativeDate } from '../lib/util';
-  import { Highlighter } from '@lucide/svelte';
+  import { Highlighter, LoaderCircle, TriangleAlert } from '@lucide/svelte';
   import Cover from './Cover.svelte';
 
   let { doc, focused = false, onopen, onfocus }: { doc: Doc; focused?: boolean; onopen: () => void; onfocus?: () => void } = $props();
@@ -17,7 +17,11 @@
   <Cover {doc} />
   <div class="body">
     <div class="title">{doc.title}</div>
-    {#if doc.excerpt}<div class="excerpt">{doc.excerpt}</div>{/if}
+    {#if doc.status === 'processing'}
+      <div class="excerpt state"><LoaderCircle size={12} class="spin" /><span>{doc.category === 'pdf' ? 'Reading the text…' : 'Reading the page…'}</span></div>
+    {:else if doc.status === 'failed'}
+      <div class="excerpt state failed"><TriangleAlert size={12} /><span>{doc.error ?? 'Margin could not read this page.'}</span></div>
+    {:else if doc.excerpt}<div class="excerpt">{doc.excerpt}</div>{/if}
     <div class="meta">
       {#if doc.site_name}<span class="site">{doc.site_name}</span>{/if}
       {#if doc.author}<span>{doc.author}</span>{/if}
@@ -89,6 +93,35 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  .state {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--faint);
+  }
+  .state :global(svg) {
+    flex: none;
+  }
+  .state span {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .state :global(.spin) {
+    color: var(--accent);
+    animation: spin 1.1s linear infinite;
+  }
+  .state.failed {
+    color: var(--muted);
+  }
+  .state.failed :global(svg) {
+    color: var(--danger);
+  }
+  @keyframes spin {
+    to {
+      transform: rotate(360deg);
+    }
   }
   .meta {
     display: flex;

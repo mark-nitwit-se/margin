@@ -2,7 +2,7 @@
   import { app, isFilterQuery, LOCATION_LABEL } from '../lib/state.svelte';
   import type { Location } from '../lib/types';
   import { isTyping } from '../lib/util';
-  import { Archive, BookmarkPlus, CheckCheck, Clock, Hash, House, Inbox, Pin, RefreshCw, Star, Trash2, Undo2 } from '@lucide/svelte';
+  import { Archive, BookmarkPlus, CheckCheck, Clock, Hash, House, Inbox, Pin, RefreshCw, RotateCw, Star, Trash2, Undo2 } from '@lucide/svelte';
   import { api } from '../lib/api';
   import DocRow from './DocRow.svelte';
 
@@ -164,6 +164,9 @@
       case 'm':
         if (doc) app.toggleSeen(doc);
         break;
+      case 'r':
+        if (doc?.status === 'failed') app.retry(doc);
+        break;
       case '#':
       case 'd':
       case 'Backspace':
@@ -270,6 +273,9 @@
         <DocRow {doc} focused={i === app.focusIndex} onopen={() => app.open(doc)} onfocus={() => (app.focusIndex = i)} />
         {#if i === app.focusIndex}
           <div class="actions">
+            {#if doc.status === 'failed' && !doc.deleted_at}
+              <button class="icon-btn" title="Retry (R)" onclick={() => app.retry(doc)}><RotateCw size={15} /></button>
+            {/if}
             {#if doc.deleted_at}
               <button class="icon-btn" title="Restore" onclick={() => app.restore(doc)}><Undo2 size={15} /></button>
             {:else}

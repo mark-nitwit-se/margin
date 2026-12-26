@@ -1,4 +1,5 @@
 export type Location = 'inbox' | 'later' | 'shortlist' | 'archive' | 'feed';
+export type DocStatus = 'processing' | 'ready' | 'failed';
 export type LibraryMode = 'triage' | 'shortlist' | 'classic';
 
 export interface Doc {
@@ -23,6 +24,10 @@ export interface Doc {
   deleted_at: string | null;
   tags: string[];
   highlight_count: number;
+  /** `processing` while the server still fetches the page or reads the PDF. */
+  status: DocStatus;
+  /** Why the processing failed, in words for the user. */
+  error: string | null;
   content_html?: string;
 }
 
@@ -71,7 +76,7 @@ export interface SavedView {
   count: number | null;
 }
 
-export type Counts = Partial<Record<Location | 'feed_unseen' | 'trash', number>>;
+export type Counts = Partial<Record<Location | 'feed_unseen' | 'trash' | 'processing', number>>;
 
 export interface Settings {
   libraryMode: LibraryMode;

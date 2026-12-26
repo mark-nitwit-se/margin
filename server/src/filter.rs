@@ -205,6 +205,13 @@ impl Parser {
                 }
                 self.exact("d.location", op, v).ok_or_else(bad_op)
             }
+            "status" => {
+                let v = value.to_lowercase();
+                if !matches!(v.as_str(), "processing" | "ready" | "failed") {
+                    return Err(format!("\"{value}\" is not a status. Use processing, ready or failed"));
+                }
+                self.exact("d.status", op, v).ok_or_else(bad_op)
+            }
             "feed" | "seen" => {
                 let want = parse_bool(value).ok_or_else(|| format!("\"{field}\" must be true or false"))?;
                 let want = if op == "not" { !want } else if op == "eq" { want } else { return Err(bad_op()) };
@@ -389,6 +396,8 @@ mod tests {
             .unwrap();
         }
         conn.execute("INSERT INTO doc_tags VALUES ('a', 'favorite'), ('b', 'food')", []).unwrap();
+        conn.execute("UPDATE documents SET status = 'failed', error = 'not found' WHERE id = 'b'", []).unwrap();
+        conn.execute("UPDATE documents SET status = 'processing' WHERE id = 'd'", []).unwrap();
         conn
     }
 
@@ -422,11 +431,15 @@ mod tests {
         assert_eq!(ids(&conn, "domain:rust-lang.org"), "a");
         assert_eq!(ids(&conn, r#"title:"a paper""#), "d");
         assert_eq!(ids(&conn, "highlights__gt:0"), "");
+        assert_eq!(ids(&conn, "status:failed"), "b");
+        assert_eq!(ids(&conn, "status:Processing"), "d");
+        assert_eq!(ids(&conn, "status:ready"), "ac");
+        assert_eq!(ids(&conn, "status__not:ready"), "bd");
     }
 
     #[test]
     fn errors() {
-        for q in ["", "tag:", "(tag:a", "tag:a)", "AND tag:a", "tag:a OR", "colour:red", "words__gt:many", "title__gt:a", "location:nowhere", r#"title:"open"#] {
+        for q in ["", "tag:", "(tag:a", "tag:a)", "AND tag:a", "tag:a OR", "colour:red", "words__gt:many", "title__gt:a", "location:nowhere", "status:broken", "status__gt:ready", r#"title:"open"#] {
             assert!(compile(q).is_err(), "{q} must fail");
         }
     }

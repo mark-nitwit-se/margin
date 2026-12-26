@@ -26,6 +26,7 @@ Settings are environment variables:
 | `MARGIN_DATA_DIR` | `data` | Folder for the database and uploaded files |
 | `MARGIN_TOKEN` | not set | Access token. If set, the app must send it. Set it when the server is reachable from a network. |
 | `MARGIN_WEB_DIR` | `app/dist` | If this folder has a built UI, the server also serves it as a web app |
+| `MARGIN_PDF_TIMEOUT_SECS` | `60` | Time limit to read the text of one uploaded PDF. After it, the reader stops and the PDF stays readable without search text. |
 
 ## Run the app
 

@@ -18,6 +18,8 @@ A self-hosted read-later app in the style of Readwise Reader: save links, PDFs a
 | `server/src/db.rs` | Schema, migrations, seed data |
 | `server/src/parser.rs` | Page fetch, article extraction (dom_smoothie), HTML sanitising (ammonia) |
 | `server/src/feeds.rs` | RSS and Atom polling |
+| `server/src/jobs.rs` | Background job queue and its one worker (page fetch, PDF text extraction) |
+| `server/src/pdf.rs` | PDF text and title extraction. Runs in a child process (`margin-server extract-pdf`). |
 | `server/src/filter.rs` | Query language of filtered views, compiled to SQL |
 | `app/` | UI: Svelte 5 (runes) + TypeScript + Vite |
 | `app/src/lib/state.svelte.ts` | The one app state object (`app`): navigation, lists, actions, undo |
@@ -45,6 +47,7 @@ On this machine a hook blocks type checks, tests and builds unless the Bash time
 - **One user, one server.** Auth is an optional bearer token (`MARGIN_TOKEN`). There are no accounts.
 - **Database.** A single `Mutex<Connection>`. Never hold the lock across an `.await`. Do network and CPU work first, then lock.
 - **Schema changes.** The schema is `CREATE TABLE IF NOT EXISTS` in `db.rs`. Existing databases must keep working, so add a guarded `ALTER TABLE` for each new column.
+- **Slow work goes through the job queue.** A request handler inserts a placeholder document with status `processing`, calls `enqueue`, and returns. One worker runs one job at a time. Do not fetch pages or parse files in a handler.
 - **Documents** have one `location` (`inbox`, `later`, `shortlist`, `archive`, `feed`) and a `category` (`article`, `pdf`, `rss`). Delete is soft (`deleted_at`) until the Trash is emptied.
 - **A saved document is never parsed again.** Highlights depend on this: an article highlight is a pair of character offsets into the text content of the stored HTML.
 - **Stored HTML is always sanitised** with `parser::sanitize` before it goes in the database. The UI inserts it as raw HTML.

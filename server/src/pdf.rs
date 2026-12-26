@@ -20,8 +20,8 @@ impl PdfText {
     }
 }
 
-/// Reads the text of a PDF. This is CPU work and the parser can panic on unusual
-/// files: call it from `spawn_blocking` and treat a failed join as "no text".
+/// Reads the text of a PDF. This is CPU work and the parser can panic, loop or use a lot of memory on
+/// unusual files, so the server calls it only in a child process (`margin-server extract-pdf`, see jobs.rs).
 pub fn extract(bytes: &[u8]) -> anyhow::Result<PdfText> {
     let mut doc = Document::load_mem(bytes)?;
     if doc.is_encrypted() {

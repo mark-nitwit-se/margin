@@ -16,6 +16,7 @@
     ['words', 'The length of the text. words__lt:1200'],
     ['progress', 'Percentage read. progress__gt:0 AND progress__lt:98'],
     ['highlights', 'The number of highlights. highlights__gt:0'],
+    ['status', 'processing, ready or failed. status:failed, status__not:ready'],
     ['saved, updated, published, opened', 'A date (2026-01-31) or an age (3d, 2w, 6m, 1y). saved__gt:2w means saved in the last 2 weeks'],
   ];
   const examples = [

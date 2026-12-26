@@ -74,6 +74,9 @@ class AppState {
   private toastId = 0;
   private settingsTimer: ReturnType<typeof setTimeout> | undefined;
   private loadSeq = 0;
+  /** Polls the counts while the server processes documents. */
+  private pollTimer: ReturnType<typeof setTimeout> | undefined;
+  private processing = 0;
 
   get locations(): Location[] {
     return MODES[this.settings.libraryMode].locations;
@@ -130,6 +133,54 @@ class AppState {
   async refreshMeta() {
     try {
       [this.counts, this.tags, this.feeds, this.views] = await Promise.all([api.counts(), api.tags(), api.feeds(), api.views()]);
+      this.noteProcessing(this.counts.processing ?? 0);
+    } catch (e) {
+      this.error(e);
+    }
+  }
+
+  // ------------------------------------------------------------ background processing
+
+  /**
+   * Keeps the UI current while the server fetches pages and reads PDFs. The counts are polled about every
+   * 2 seconds, only while some documents are processing. When the number drops, the list reloads.
+   */
+  private noteProcessing(n: number): boolean {
+    const dropped = n < this.processing;
+    this.processing = n;
+    if (dropped) {
+      this.revision++;
+      this.loadDocs(true);
+    }
+    if (n > 0 && !this.pollTimer) this.pollTimer = setTimeout(() => this.poll(), 2000);
+    return dropped;
+  }
+
+  private async poll() {
+    this.pollTimer = undefined;
+    if (!this.connected) return;
+    try {
+      const counts = await api.counts();
+      this.counts = counts;
+      if (this.noteProcessing(counts.processing ?? 0)) {
+        [this.tags, this.views] = await Promise.all([api.tags(), api.views()]);
+      } else if (this.docs.some((d) => d.status === 'processing')) {
+        // The count can stay the same when one job ends as another document arrives.
+        this.loadDocs(true);
+      }
+    } catch {
+      // The server may be restarting. Try again a little later.
+      if (!this.pollTimer) this.pollTimer = setTimeout(() => this.poll(), 5000);
+    }
+  }
+
+  async retry(doc: Doc) {
+    try {
+      const updated = await api.retry(doc.id);
+      this.patchLocal(updated);
+      this.toast('Trying again');
+      this.refreshMeta();
+      return updated;
     } catch (e) {
       this.error(e);
     }

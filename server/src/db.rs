@@ -38,7 +38,9 @@ CREATE TABLE IF NOT EXISTS documents (
     saved_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     last_opened_at TEXT,
-    deleted_at TEXT
+    deleted_at TEXT,
+    status TEXT NOT NULL DEFAULT 'ready',
+    error TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_documents_location ON documents(location, saved_at);
 CREATE INDEX IF NOT EXISTS idx_documents_url ON documents(url);
@@ -83,6 +85,23 @@ CREATE TABLE IF NOT EXISTS views (
     created_at TEXT NOT NULL
 );
 
+-- Background work. See jobs.rs.
+CREATE TABLE IF NOT EXISTS jobs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL,
+    doc_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+    status TEXT NOT NULL DEFAULT 'queued',
+    attempts INTEGER NOT NULL DEFAULT 0,
+    error TEXT,
+    payload TEXT,
+    run_after TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    started_at TEXT,
+    finished_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_jobs_claim ON jobs(status, run_after, id);
+CREATE INDEX IF NOT EXISTS idx_jobs_doc ON jobs(doc_id);
+
 CREATE VIRTUAL TABLE IF NOT EXISTS docs_fts USING fts5(doc_id UNINDEXED, title, author, body);
 "#;
 
@@ -99,6 +118,12 @@ pub fn open(data_dir: &Path) -> Result<Connection> {
 fn migrate(conn: &Connection) -> Result<()> {
     if !has_column(conn, "highlights", "page")? {
         conn.execute("ALTER TABLE highlights ADD COLUMN page INTEGER", [])?;
+    }
+    if !has_column(conn, "documents", "status")? {
+        conn.execute("ALTER TABLE documents ADD COLUMN status TEXT NOT NULL DEFAULT 'ready'", [])?;
+    }
+    if !has_column(conn, "documents", "error")? {
+        conn.execute("ALTER TABLE documents ADD COLUMN error TEXT", [])?;
     }
     Ok(())
 }
@@ -152,7 +177,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn migrate_adds_page_to_an_old_highlights_table() {
+    fn migrate_adds_new_columns_to_old_tables() {
         let dir = std::env::temp_dir().join(format!("margin-test-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         {
@@ -161,16 +186,29 @@ mod tests {
             conn.execute_batch(
                 "CREATE TABLE highlights (id TEXT PRIMARY KEY, doc_id TEXT NOT NULL, text TEXT NOT NULL, note TEXT,
                     color TEXT NOT NULL DEFAULT 'yellow', tags TEXT NOT NULL DEFAULT '[]', start_offset INTEGER NOT NULL,
-                    end_offset INTEGER NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);",
+                    end_offset INTEGER NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+                 CREATE TABLE documents (id TEXT PRIMARY KEY, url TEXT, title TEXT NOT NULL, author TEXT, site_name TEXT,
+                    excerpt TEXT, image_url TEXT, content_html TEXT NOT NULL DEFAULT '', word_count INTEGER NOT NULL DEFAULT 0,
+                    category TEXT NOT NULL DEFAULT 'article', location TEXT NOT NULL DEFAULT 'inbox', seen INTEGER NOT NULL DEFAULT 0,
+                    reading_progress REAL NOT NULL DEFAULT 0, note TEXT, feed_id TEXT, file_path TEXT, published_at TEXT,
+                    saved_at TEXT NOT NULL, updated_at TEXT NOT NULL, last_opened_at TEXT, deleted_at TEXT);
+                 INSERT INTO documents (id, title, saved_at, updated_at) VALUES ('old', 'An old document', '2025-01-01', '2025-01-01');",
             )
             .unwrap();
         }
         let conn = open(&dir).unwrap();
         assert!(has_column(&conn, "highlights", "page").unwrap());
-        // Opening again must not try to add the column a second time.
+        assert!(has_column(&conn, "documents", "status").unwrap());
+        assert!(has_column(&conn, "documents", "error").unwrap());
+        // Documents from before the job queue are ready.
+        let (status, error): (String, Option<String>) =
+            conn.query_row("SELECT status, error FROM documents WHERE id = 'old'", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!((status.as_str(), error), ("ready", None));
+        // Opening again must not try to add the columns a second time.
         drop(conn);
         let conn = open(&dir).unwrap();
         assert!(has_column(&conn, "highlights", "page").unwrap());
+        assert!(has_column(&conn, "documents", "status").unwrap());
         std::fs::remove_dir_all(&dir).ok();
     }
 }

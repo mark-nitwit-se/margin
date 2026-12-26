@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, tick } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import { api } from '../lib/api';
   import { byPosition, elementOffsets, notebookMarkdown, paint, rangeOffsets } from '../lib/highlight';
   import type { PageAnchor } from '../lib/pdftext';
@@ -7,7 +7,8 @@
   import type { Doc, Highlight, Location } from '../lib/types';
   import { isTyping, openExternal, readingTime, relativeDate } from '../lib/util';
   import {
-    Archive, ArrowLeft, ALargeSmall, Clock, Copy, Download, ExternalLink, Inbox, Info, Minus, NotebookPen, Plus, Star, Trash2, Heart, ZoomIn, ZoomOut,
+    Archive, ArrowLeft, ALargeSmall, Clock, Copy, Download, ExternalLink, Inbox, Info, LoaderCircle, Minus, NotebookPen, Plus, RotateCw, Star, Trash2,
+    TriangleAlert, Heart, ZoomIn, ZoomOut,
   } from '@lucide/svelte';
   import TagEditor from './TagEditor.svelte';
   import PdfView from './PdfView.svelte';
@@ -63,6 +64,33 @@
   $effect(() => {
     localStorage.setItem('margin.panel', panel ?? '');
   });
+
+  // While the server still reads this document, check it each time the counts are polled.
+  $effect(() => {
+    void app.counts;
+    if (doc?.status !== 'processing') return;
+    untrack(() => checkStatus());
+  });
+
+  async function checkStatus() {
+    try {
+      const d = await api.doc(id);
+      if (!doc || d.status === doc.status) return;
+      if (d.category === 'pdf') {
+        // The PDF is already open. Only its details change.
+        doc = { ...doc, title: d.title, excerpt: d.excerpt, word_count: d.word_count, status: d.status, error: d.error };
+      } else {
+        doc = d;
+      }
+      app.patchLocal(d);
+    } catch {}
+  }
+
+  async function retry() {
+    if (!doc || doc.status !== 'failed') return;
+    const updated = await app.retry(doc);
+    if (updated) doc = { ...updated, content_html: doc.content_html };
+  }
 
   // Renders the article and paints the highlights again when either changes.
   $effect(() => {
@@ -318,6 +346,9 @@
       case 'o':
         if (doc.url) openExternal(doc.url);
         break;
+      case 'r':
+        retry();
+        break;
       case 'shift+h':
         {
           const on = !s.autoHighlight;
@@ -440,6 +471,9 @@
             {/each}
           </div>
         {/if}
+        {#if doc.status === 'failed' && !doc.deleted_at}
+          <button class="icon-btn retry" title="Retry (R)" onclick={retry}><RotateCw size={15} /></button>
+        {/if}
         <button class="icon-btn" class:fav={doc.tags.includes('favorite')} title="Favorite (F)" onclick={favorite}><Heart size={15} /></button>
         {#if doc.url}
           <button class="icon-btn" title="Open the original (O)" onclick={() => openExternal(doc!.url!)}><ExternalLink size={15} /></button>
@@ -506,6 +540,24 @@
           overlay={highlightPopover}
         />
       {/if}
+    {:else if doc?.status === 'processing'}
+      <div class="empty state">
+        <LoaderCircle size={22} class="spin" />
+        <strong>Margin is reading this page</strong>
+        <span>It opens here when it is ready.</span>
+        {#if doc.url}<span class="addr">{doc.url}</span>{/if}
+      </div>
+    {:else if doc?.status === 'failed'}
+      <div class="empty state">
+        <TriangleAlert size={22} class="warn" />
+        <strong>Margin could not read this page</strong>
+        <span>{doc.error ?? ''}</span>
+        <div class="state-actions">
+          {#if !doc.deleted_at}<button class="btn primary" onclick={retry}><RotateCw size={14} /> Retry</button>{/if}
+          {#if doc.url}<button class="btn" onclick={() => openExternal(doc!.url!)}><ExternalLink size={14} /> Open the original</button>{/if}
+        </div>
+        {#if doc.url}<span class="addr">{doc.url}</span>{/if}
+      </div>
     {:else if doc}
       <div class="scroll" bind:this={scrollEl} onscroll={onScroll}>
         <div class="page" style="max-width:{s.width}px; --rf:{fontFamily}; --rs:{s.fontSize}px; --rl:{s.lineHeight}">
@@ -1073,6 +1125,36 @@
   }
   .nb-note:focus {
     color: var(--text);
+  }
+  .icon-btn.retry {
+    color: var(--accent);
+  }
+  .state {
+    flex: 1;
+    align-content: center;
+  }
+  .state :global(.spin) {
+    color: var(--accent);
+    animation: spin 1.1s linear infinite;
+  }
+  .state :global(.warn) {
+    color: var(--danger);
+  }
+  .state-actions {
+    display: flex;
+    gap: 8px;
+    margin-top: 4px;
+  }
+  .addr {
+    max-width: 520px;
+    color: var(--faint);
+    font-size: 12px;
+    overflow-wrap: anywhere;
+  }
+  @keyframes spin {
+    to {
+      transform: rotate(360deg);
+    }
   }
   .empty.small {
     padding: 40px 6px;
