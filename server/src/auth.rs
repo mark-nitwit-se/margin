@@ -199,6 +199,15 @@ pub fn check_new_password(password: &str) -> Result<(), AppError> {
     Ok(())
 }
 
+/// A new password with 100 random bits, in groups so that a person can type it. It has no i, l, o or u.
+pub fn random_password() -> String {
+    const LETTERS: &[u8; 32] = b"0123456789abcdefghjkmnpqrstvwxyz";
+    let mut bytes = [0u8; 20];
+    getrandom::fill(&mut bytes).expect("the system gives random numbers");
+    let groups: Vec<String> = bytes.chunks(5).map(|g| g.iter().map(|b| LETTERS[(b % 32) as usize] as char).collect()).collect();
+    groups.join("-")
+}
+
 /// argon2id with the parameters that OWASP recommends, which are also the default of the library: 19 MiB, 2 passes.
 fn hash_now(password: &[u8]) -> String {
     let hash: PasswordHash = Argon2::default().hash_password(password).expect("the parameters of argon2 are valid");
@@ -391,6 +400,8 @@ mod tests {
         assert!(check_new_password("123456789").is_err());
         assert!(check_new_password("ééééé éééé").is_ok());
         assert!(check_new_password(&"x".repeat(1001)).is_err());
+        let random = random_password();
+        assert!(random.len() == 23 && check_new_password(&random).is_ok() && random != random_password());
     }
 
     #[test]

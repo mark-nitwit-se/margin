@@ -11,5 +11,7 @@ app/src-tauri/gen
 app/src-tauri/icons
 data
 margin-data
+backups
+backups.log
 *.md
 docker-compose*.yml

@@ -14,7 +14,7 @@ Decide and do these before more features. Each one gets more expensive as the co
 
 BookOrbit is the model for how the project is packaged and run, as well as for the look. When a question comes up about deployment, setup, accounts or settings, check how BookOrbit does it first (`github.com/bookorbit/bookorbit`).
 
-- [ ] **The rest of the Docker setup.** Secrets from files (`*_FILE`) and `APP_URL`, as BookOrbit has them, when something needs them. A published image for amd64 and arm64, so that nobody has to build it. A guide for a reverse proxy, and restoring a backup.
+- [ ] **The rest of the Docker setup.** Secrets from files (`*_FILE`) and `APP_URL`, as BookOrbit has them, when something needs them. A published image for amd64 and arm64, so that nobody has to build it. A guide for a reverse proxy.
 - [ ] **Where the public server runs.** Open. A container host with managed Postgres (Fly.io, Railway, a VM). Vercel can host the static web UI and a sign-up site, not the server.
 - [ ] **More for accounts.** Email (invitations, password reset, confirming an address), magic links, OIDC, two-factor sign-in, a change of email address, limits and quotas per user, and an export of all data of a user. Needed before a public server: email and quotas.
 - [ ] **Offline sync.** Each client keeps a local copy and does not ask the server for each read. Needs a local store on the device, change tracking on the server, a rule for conflicts, and a queue of local changes for when the connection returns.
@@ -105,7 +105,7 @@ No agent can see the app window, so a person must check these.
 - [ ] Only one server can use a database. A second one could take jobs safely, but at its start it also queues the running jobs of the first again (`jobs::reset_running`).
 - [ ] Search results are in the order of the list, not by relevance.
 - [ ] In documents of more than 16,000 words, a search for joined words such as `read-later` finds the words anywhere in the text.
-- [ ] The only administrator cannot get back in after they forget the password. Add a command such as `margin-server reset-link <email>`.
+- [ ] `scripts/backup.sh` and `scripts/restore.sh` were tested on macOS with Docker Desktop only. Try both once on a Linux server, and run `shellcheck`.
 - [ ] Registration and invitations say when an email address has an account already. That cannot change without email.
 - [ ] Ten wrong passwords block new sign-ins to that account for 15 minutes, so a stranger can keep someone from signing in. Sessions that exist still work.
 - [ ] The limits on wrong passwords are in memory. A restart clears them, and they do not work across several servers.

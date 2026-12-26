@@ -35,18 +35,49 @@ In the desktop app, the person pastes the link in the place of the server addres
 
 Margin sends no email. If someone forgets their password, an administrator makes a reset link for them in the same place. It works once, for 24 hours. An administrator can also turn an account off, delete it, or let anyone make an account (Open registration).
 
-If the only administrator forgets their password, there is no way back in through the app yet.
-
-Everything is in `./margin-data`: `app` has the uploaded files, `postgres` has the database. To back up while Margin runs:
-
-```bash
-docker compose exec -T postgres sh -c 'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"' > margin.sql
-cp -R margin-data/app margin-files
-```
-
 To update: `git pull`, then `docker compose up -d --build`.
 
 Margin speaks plain HTTP. Put a reverse proxy with HTTPS in front of it before you use it over the internet, and set `MARGIN_TRUST_PROXY=true`.
+
+### Backups
+
+Everything is in `./margin-data`: `app` has the uploaded files, `postgres` has the database. Do not copy the `postgres` folder while the database runs. Use the script, in the folder with `docker-compose.yml`:
+
+```bash
+./scripts/backup.sh                    # makes ./backups/margin-<UTC time>/ and keeps the 14 newest
+./scripts/backup.sh --keep 30 /mnt/nas/margin
+```
+
+Margin keeps running during a backup. For a backup each night at 03:15, add this line with `crontab -e`, as a user who can use Docker:
+
+```
+15 3 * * * cd /home/you/margin && ./scripts/backup.sh >> backups.log 2>&1
+```
+
+- **A copy on the same disk is not a backup.** Copy the `backups` folder to another machine too, for example with `rsync`.
+- **Keep a copy of `.env` somewhere safe, apart from the backups.** It has secrets, so a backup does not have it unless you add `--include-env`.
+- A backup has the whole library and is not encrypted. Only the user who made it can read it.
+
+To put a backup back:
+
+```bash
+./scripts/restore.sh backups/margin-20260131T031500Z
+```
+
+This replaces the library of all users with the one in the backup, and asks first. Margin stops for a moment. If something goes wrong before the new library is complete, the current one stays. It needs free space for a second copy of the library while it works. Passwords are those from the time of the backup. On a new machine, get the code, put your `.env` in place, run `docker compose up -d`, then restore. Use the same version of Margin or a newer one.
+
+The scripts are for the database in `docker-compose.yml`. With your own PostgreSQL, use its own tools.
+
+### Forgot your password
+
+An administrator can make a reset link for someone else in Settings, People. If you are the only administrator, run this on the server:
+
+```bash
+docker compose exec app margin-server list-users                       # if you forgot the email address
+docker compose exec app margin-server reset-password you@example.com
+```
+
+It prints a new password and signs out all your devices. Sign in with it, then choose your own password in Settings. If the account is turned off, add `--enable`. Without Docker: `cargo run -p margin-server reset-password you@example.com`.
 
 ### Update from a version without accounts
 

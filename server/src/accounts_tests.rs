@@ -314,6 +314,55 @@ async fn a_reset_link_sets_a_new_password() {
 }
 
 #[tokio::test]
+async fn the_command_line_resets_a_password() {
+    let s = TestServer::new(TestDb::new().await);
+    let pool = &s.db.pool;
+    assert_eq!(list_users_cli(pool).await.unwrap(), "This server has no users yet.");
+    let admin = s.setup().await;
+    let (id, member) = s.member(&admin, "b@example.com").await;
+    let password = |text: &str| text.lines().find_map(|l| l.strip_prefix("    ")).unwrap().to_string();
+    s.ok(Some(&admin), "POST", &format!("/api/admin/users/{id}/reset-link"), json!({})).await;
+
+    let e = reset_password_cli(pool, "nobody@example.com", true).await.unwrap_err().to_string();
+    assert!(e.starts_with("There is no user with the email address nobody@example.com."), "{e}");
+    // The owner of a server that is not set up has no address, and nothing finds it.
+    assert!(reset_password_cli(pool, "", true).await.is_err());
+    assert!(s.works(&member).await && s.works(&admin).await);
+
+    let text = reset_password_cli(pool, " B@Example.com ", false).await.unwrap();
+    assert!(!text.contains("turned off"), "{text}");
+    assert_eq!((s.signs_in("b@example.com", PASSWORD).await, s.signs_in("b@example.com", &password(&text)).await), (401, 200));
+    assert!(!s.works(&member).await && s.works(&admin).await);
+    assert_eq!(s.db.count("SELECT count(*) FROM account_links").await, 0);
+
+    // An account that is turned off stays off, unless the person asks.
+    s.db.run("UPDATE users SET disabled_at = now()").await;
+    let text = reset_password_cli(pool, "admin@example.com", false).await.unwrap();
+    assert!(text.contains("--enable"), "{text}");
+    assert_eq!(s.signs_in("admin@example.com", &password(&text)).await, 403);
+    let text = reset_password_cli(pool, "admin@example.com", true).await.unwrap();
+    assert!(text.contains("It is on again."), "{text}");
+    assert_eq!(s.signs_in("admin@example.com", &password(&text)).await, 200);
+    assert_eq!(s.db.count("SELECT count(*) FROM users WHERE role = 'admin' AND disabled_at IS NULL").await, 1);
+
+    s.db.run("UPDATE users SET name = E'M\\x1b[2J' WHERE role = 'member'").await;
+    let list = list_users_cli(pool).await.unwrap();
+    let words: Vec<Vec<&str>> = list.lines().map(|l| l.split_whitespace().collect()).collect();
+    assert_eq!(words, [["EMAIL", "NAME", "ROLE", "STATUS"], ["admin@example.com", "Ada", "admin", "on"], ["b@example.com", "M[2J", "member", "off"]]);
+}
+
+#[test]
+fn arguments_of_the_password_reset() {
+    let parse = |args: &[&str]| reset_arguments(&args.iter().map(|a| a.to_string()).collect::<Vec<_>>()).ok();
+    assert_eq!(parse(&["a@b.c"]), Some(("a@b.c".into(), false)));
+    assert_eq!(parse(&["--enable", "a@b.c"]), Some(("a@b.c".into(), true)));
+    assert_eq!(parse(&["a@b.c", "--enable"]), Some(("a@b.c".into(), true)));
+    for wrong in [&[] as &[&str], &["--enable"], &["a@b.c", "a password"], &["a@b.c", "--password"]] {
+        assert_eq!(parse(wrong), None);
+    }
+}
+
+#[tokio::test]
 async fn a_user_who_is_turned_off_is_out_at_once() {
     let s = TestServer::new(TestDb::new().await);
     let admin = s.setup().await;

@@ -682,6 +682,67 @@ pub async fn update_server_settings(State(state): State<AppState>, _: Admin, Jso
     Ok(Json(json!({ "registration_open": registration_open(&state).await? })))
 }
 
+// ---------------------------------------------------------------- the command line
+
+/// The arguments of `reset-password`: the email address, and if the account must be turned on.
+pub fn reset_arguments(args: &[String]) -> anyhow::Result<(String, bool)> {
+    let (flags, emails): (Vec<&str>, Vec<&str>) = args.iter().map(String::as_str).partition(|a| a.starts_with('-'));
+    match emails[..] {
+        [email] if flags.iter().all(|f| *f == "--enable") => Ok((email.into(), !flags.is_empty())),
+        _ => anyhow::bail!("usage: margin-server reset-password <email> [--enable]"),
+    }
+}
+
+/// `margin-server reset-password`: gives a user a new random password, and returns the text to print. It is for the
+/// person who runs the server, so it needs no session. The role stays as it is.
+pub async fn reset_password_cli(pool: &PgPool, email: &str, enable: bool) -> anyhow::Result<String> {
+    let email = normal_email(email);
+    let password = auth::random_password();
+    let hash = auth::Auth::new(None, false).hash_password(&password).await.map_err(|e| anyhow::anyhow!(e.1))?;
+    let mut tx = pool.begin().await?;
+    db::lock_server(&mut tx, ServerLock::Accounts).await?;
+    let user: Option<(UserId, bool)> =
+        sqlx::query_as("SELECT id, disabled_at IS NOT NULL FROM users WHERE email = $1 FOR NO KEY UPDATE").bind(&email).fetch_optional(&mut *tx).await?;
+    let Some((id, disabled)) = user else {
+        anyhow::bail!("There is no user with the email address {}. To see all users: margin-server list-users", printable(&email));
+    };
+    set_password(&mut tx, &id, &hash, None).await?;
+    if disabled && enable {
+        sqlx::query("UPDATE users SET disabled_at = NULL WHERE id = $1").bind(&id).execute(&mut *tx).await?;
+    }
+    tx.commit().await?;
+    let account = match (disabled, enable) {
+        (true, true) => "The account was turned off. It is on again.\n",
+        (true, false) => "This account is turned off, so nobody can sign in to it yet. To turn it on, run this command again with --enable.\nThat makes another new password.\n",
+        _ => "",
+    };
+    // The running server counts wrong passwords in its memory, which this command cannot reach.
+    Ok(format!(
+        "The new password of {email} is:\n\n    {password}\n\n{account}Sign in with it, then choose your own password in Settings. All devices of this user are signed out.\nIf Margin says that there were too many attempts, wait 15 minutes or restart the server.",
+    ))
+}
+
+/// `margin-server list-users`: the text to print.
+pub async fn list_users_cli(pool: &PgPool) -> anyhow::Result<String> {
+    let users: Vec<(String, String, String, bool)> =
+        sqlx::query_as("SELECT email, name, role, disabled_at IS NOT NULL FROM users WHERE email IS NOT NULL ORDER BY created_at, id").fetch_all(pool).await?;
+    if users.is_empty() {
+        return Ok("This server has no users yet.".into());
+    }
+    let head = ["EMAIL", "NAME", "ROLE", "STATUS"].map(String::from);
+    let rows = users.into_iter().map(|(email, name, role, disabled)| [printable(&email), printable(&name), role, if disabled { "off" } else { "on" }.into()]);
+    let rows: Vec<[String; 4]> = std::iter::once(head).chain(rows).collect();
+    let width = |i: usize| rows.iter().map(|r| r[i].chars().count()).max().unwrap_or(0);
+    let (email, name, role) = (width(0), width(1), width(2));
+    let lines: Vec<String> = rows.iter().map(|r| format!("{:email$}  {:name$}  {:role$}  {}", r[0], r[1], r[2], r[3])).collect();
+    Ok(lines.join("\n"))
+}
+
+/// Users choose their own names. A control character could change what the terminal of the administrator shows.
+fn printable(text: &str) -> String {
+    text.chars().filter(|c| !c.is_control()).collect()
+}
+
 #[cfg(test)]
 #[path = "accounts_tests.rs"]
 pub mod tests;

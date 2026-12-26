@@ -39,6 +39,7 @@ These are decided. The first three are built. `TODO.md` (Architecture) has the r
 | `server/src/net.rs` | The only HTTP client for addresses from users. It refuses private network addresses. |
 | `server/src/isolation_tests.rs` | Tries every route as another user |
 | `server/src/filter.rs` | Query language of filtered views, compiled to SQL |
+| `scripts/` | Backup and restore of a Compose installation (bash, also works with the 3.2 of macOS) |
 | `app/` | UI: Svelte 5 (runes) + TypeScript + Vite |
 | `app/src/lib/state.svelte.ts` | The one app state object (`app`): navigation, lists, actions, undo |
 | `app/src/lib/api.ts` | The only place that calls the server |

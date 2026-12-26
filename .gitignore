@@ -6,3 +6,5 @@ data/
 app/src-tauri/gen/
 .env
 margin-data/
+backups/
+backups.log

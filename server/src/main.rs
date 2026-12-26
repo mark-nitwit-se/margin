@@ -75,6 +75,9 @@ fn main() -> anyhow::Result<()> {
     if args.get(1).map(String::as_str) == Some("healthcheck") {
         std::process::exit(healthcheck());
     }
+    if let Some("reset-password" | "list-users") = args.get(1).map(String::as_str) {
+        std::process::exit(users_cli(&args[1..]));
+    }
     run(args)
 }
 
@@ -95,6 +98,30 @@ fn healthcheck() -> i32 {
         Ok(false) => 1,
         Err(e) => {
             eprintln!("the server does not answer on port {port}: {e}");
+            1
+        }
+    }
+}
+
+/// The commands for the person who runs the server. They print plain text, not a log, and work while the server runs.
+#[tokio::main]
+async fn users_cli(args: &[String]) -> i32 {
+    let work = async {
+        let reset = if args[0] == "reset-password" { Some(accounts::reset_arguments(&args[1..])?) } else { None };
+        // No migration: that is for the server, when it starts.
+        let pool = db::connect(db::options_from_env()?, Duration::from_secs(5)).await?;
+        match reset {
+            Some((email, enable)) => accounts::reset_password_cli(&pool, &email, enable).await,
+            None => accounts::list_users_cli(&pool).await,
+        }
+    };
+    match work.await {
+        Ok(text) => {
+            println!("{text}");
+            0
+        }
+        Err(e) => {
+            eprintln!("{e:#}");
             1
         }
     }
