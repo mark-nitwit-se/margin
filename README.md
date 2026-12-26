@@ -170,6 +170,11 @@ Then build the Shortcut on the phone. The names can differ a little between vers
 
 To save a page, tap Share in Safari or another app and choose "Save to Margin". The answer is `{"saved":true}`, also when the page was in your library before. In that case nothing changes: the page keeps its place, and a page that Margin could not read is not tried again. For that, save it in the app or choose Retry there. "This API token does not work" means that the token is wrong or revoked.
 
+When it does not work:
+
+- **"Your session has ended. Sign in again."** The header did not arrive. Most often the key has a space after `Authorization`, which the keyboard adds when you tap a suggestion, and iOS then leaves the header out without a word. Delete the space. The server log has a line for each refused request that says what the header looked like, without its value.
+- **"The network connection was lost."** The request did not reach the server. If the server is behind Cloudflare, turn off "HTTP/3 (with QUIC)" for the domain there.
+
 If a proxy with its own sign-in page is in front of the server, such as Cloudflare Access, the Shortcut cannot pass it without a rule for that.
 
 The same from a script:
