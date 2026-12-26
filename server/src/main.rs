@@ -5,6 +5,7 @@ mod blobs;
 mod content;
 mod convert;
 mod db;
+mod digest;
 mod error;
 mod feeds;
 mod filter;

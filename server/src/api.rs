@@ -7,7 +7,7 @@
 use crate::auth::{self, User, UserId};
 use crate::error::{ApiResult, AppError};
 use crate::filter::{push, Arg};
-use crate::{accounts, blobs, content, db, feeds, filter, full_text, import, jobs, parser, AppState};
+use crate::{accounts, blobs, content, db, digest, feeds, filter, full_text, import, jobs, parser, AppState};
 use axum::body::Body;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, State};
@@ -124,6 +124,7 @@ pub fn routes(state: &AppState) -> (Router<AppState>, Vec<Route>) {
         .add(Admin, GET, "/api/admin/settings", accounts::get_server_settings)
         .add(Admin, PATCH, "/api/admin/settings", accounts::update_server_settings)
         .add(User, GET, "/api/counts", counts)
+        .add(User, GET, "/api/digest", digest::get_digest)
         .add(User, GET, "/api/documents", list_documents)
         .add(User, POST, "/api/documents", save_document)
         .add_with_limit(User, POST, "/api/documents/html", save_html, MAX_HTML_BODY)
@@ -275,6 +276,13 @@ async fn load_doc(conn: &mut PgConnection, user: &UserId, id: &str, with_content
         doc.images = Some(images.fetch_all(conn).await?);
     }
     Ok(doc)
+}
+
+/// The documents of this user with these ids, in the order of the ids. Those that are deleted or not found are left out.
+pub async fn load_docs(conn: &mut PgConnection, user: &UserId, ids: &[String]) -> sqlx::Result<Vec<Doc>> {
+    let sql = format!("{SELECT_DOC} WHERE d.id = ANY($1) AND d.user_id = $2 AND d.deleted_at IS NULL ORDER BY array_position($1, d.id)");
+    let rows = sqlx::query(AssertSqlSafe(sql)).bind(ids).bind(user).fetch_all(conn).await?;
+    rows.iter().map(row_to_doc).collect()
 }
 
 /// The status and category of a document of this user. The document stays locked until the transaction ends, so that

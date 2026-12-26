@@ -494,6 +494,7 @@ async fn deleting_a_user_removes_their_rows_and_files() {
     std::fs::write(folder.join("older.pdf"), "x").unwrap();
     sqlx::query("INSERT INTO documents (user_id, id, title, file_path, saved_at, updated_at) VALUES ($1, 'old', '', 'files/old.pdf', now(), now())").bind(&id).execute(&s.db.pool).await.unwrap();
     sqlx::query("INSERT INTO feeds (user_id, id, url, title, created_at) VALUES ($1, 'f', 'https://f', '', now())").bind(&id).execute(&s.db.pool).await.unwrap();
+    sqlx::query("INSERT INTO digests (user_id, day, feed_ids, later_ids) VALUES ($1, '2026-01-31', '{}', '{old}')").bind(&id).execute(&s.db.pool).await.unwrap();
     db::measure_files(&s.db.pool, &s.state.data_dir).await.unwrap();
 
     let users = s.ok(Some(&admin), "GET", "/api/admin/users", json!(null)).await;
@@ -517,6 +518,7 @@ async fn deleting_a_user_removes_their_rows_and_files() {
         ("SELECT count(*) FROM sessions", 1),
         ("SELECT count(DISTINCT user_id) FROM user_settings", 0),
         ("SELECT count(*) FROM views", 0),
+        ("SELECT count(*) FROM digests", 0),
     ] {
         // The admin of this test has no views and settings: the server did not start in the ordinary way.
         assert_eq!(s.db.count(sql).await, n, "{sql}");

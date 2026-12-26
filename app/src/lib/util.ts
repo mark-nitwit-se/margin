@@ -25,6 +25,18 @@ export function relativeDate(iso: string | null): string {
   return new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: d > 300 ? 'numeric' : undefined });
 }
 
+/** The date of today where the user is, as 2026-01-31. */
+export function today(): string {
+  const d = new Date();
+  return [d.getFullYear(), d.getMonth() + 1, d.getDate()].map((n) => String(n).padStart(2, '0')).join('-');
+}
+
+/** A date such as 2026-01-31 in words. */
+export function dayInWords(day: string): string {
+  // Without a time, the browser would read it as UTC, and that can be the day before.
+  return new Date(`${day}T00:00`).toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' });
+}
+
 export function greeting(): string {
   const h = new Date().getHours();
   return h < 5 ? 'Good night' : h < 12 ? 'Good morning' : h < 18 ? 'Good afternoon' : 'Good evening';

@@ -1,5 +1,5 @@
 import type {
-  AccountLink, Counts, Device, Doc, Feed, FullText, Highlight, ImportRecord, ImportSummary, Invite, NewLink, Person, Role, SavedView, ServerStatus, Settings, SignedIn, Tag, User,
+  AccountLink, Counts, Device, Digest, Doc, Feed, FullText, Highlight, ImportRecord, ImportSummary, Invite, NewLink, Person, Role, SavedView, ServerStatus, Settings, SignedIn, Tag, User,
 } from './types';
 
 export const isTauri = '__TAURI_INTERNALS__' in window;
@@ -129,6 +129,8 @@ export const api = {
   saveServerSettings: (patch: { registration_open: boolean }) => req<{ registration_open: boolean }>('PATCH', '/api/admin/settings', patch),
 
   counts: () => req<Counts>('GET', '/api/counts'),
+  /** `day` is the date here, such as 2026-01-31: the server does not know the time zone. */
+  digest: (day: string) => req<Digest>('GET', '/api/digest' + qs({ day })),
   docs: (p: ListParams = {}) => req<Doc[]>('GET', '/api/documents' + qs({ ...p })),
   doc: (id: string) => req<Doc>('GET', `/api/documents/${id}`),
   save: (url: string, location: string, tags: string[] = []) => req<Doc>('POST', '/api/documents', { url, location, tags }),

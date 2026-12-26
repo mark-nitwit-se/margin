@@ -2,9 +2,9 @@
   import { api } from '../lib/api';
   import { app, LOCATION_LABEL } from '../lib/state.svelte';
   import type { HomeSection } from '../lib/home';
-  import type { Doc, Highlight } from '../lib/types';
-  import { focusAfterKey, greeting, readingTime, relativeDate, timeLeft } from '../lib/util';
-  import { ArrowDown, ArrowUp, BookOpen, ChevronLeft, ChevronRight, Clock, EyeOff, Highlighter, Library, Play, Quote, Radio, RefreshCw, Sparkles } from '@lucide/svelte';
+  import type { DigestItem, Doc, Highlight } from '../lib/types';
+  import { dayInWords, focusAfterKey, greeting, readingTime, relativeDate, timeLeft } from '../lib/util';
+  import { ArrowDown, ArrowUp, BookOpen, CalendarDays, Check, ChevronLeft, ChevronRight, Clock, EyeOff, Highlighter, Library, Play, Quote, Radio, RefreshCw, Sparkles } from '@lucide/svelte';
   import ConfirmDialog from './ConfirmDialog.svelte';
   import Cover from './Cover.svelte';
 
@@ -23,6 +23,8 @@
 
   /** What the cards of the views need from them. As text, so that a new list with the same views loads nothing. */
   const viewQueries = $derived(JSON.stringify(app.views.filter((v) => v.on_home).map((v) => [v.id, v.query, v.sort])));
+  const digest = $derived(app.digest);
+  const digestShown = $derived(app.home.shown.some((s) => s.key === 'digest'));
   const editing = $derived(loaded && app.viewsLoaded && app.editingHome);
 
   $effect(() => {
@@ -33,6 +35,11 @@
   $effect(() => {
     app.revision;
     loadViewDocs(JSON.parse(viewQueries));
+  });
+
+  $effect(() => {
+    app.revision;
+    if (digestShown) app.loadDigest();
   });
 
   $effect(() => () => {
@@ -66,6 +73,16 @@
     if (seq === viewDocsSeq) viewDocs = Object.fromEntries(results);
   }
 
+  /** An item of the Feed is done when the user has seen it or moved it, a document from Later when it is read or archived. */
+  const isDone = (d: DigestItem) => (d.from === 'feed' ? d.seen || d.location !== 'feed' : d.reading_progress >= 0.98 || d.location === 'archive');
+
+  /** How much of the digest is done, and the reading time of the rest. */
+  function digestSummary(items: DigestItem[]): string {
+    const left = items.filter((d) => !isDone(d));
+    const time = readingTime(left.reduce((n, d) => n + d.word_count * (1 - d.reading_progress), 0));
+    return `${items.length - left.length} of ${items.length} done${time ? ` · ${time} left` : ''}`;
+  }
+
   /** Runs an action of a section. After a key press, the focus stays with the section, also when it goes to the other list. */
   function edit(e: MouseEvent, section: HomeSection, action: () => void) {
     const button = e.currentTarget as HTMLElement;
@@ -91,19 +108,52 @@
   }
 </script>
 
-{#snippet mini(docs: Doc[], empty: string)}
+{#snippet mini<T extends Doc>(docs: T[], empty: string, done?: (doc: T) => boolean)}
   {#each docs as doc (doc.id)}
-    <button class="mini" onclick={() => app.open(doc)}>
+    <button class={['mini', done?.(doc) && 'done']} onclick={() => app.open(doc)}>
       <Cover {doc} />
       <span class="mt">
         <span class="t">{doc.title}</span>
         <span class="m">{doc.site_name ?? ''}{doc.word_count ? ` · ${readingTime(doc.word_count)}` : ''}</span>
       </span>
-      <span class="when">{relativeDate(doc.saved_at)}</span>
+      {#if done?.(doc)}
+        <span class="check" role="img" aria-label="Done" title="Done"><Check size={15} /></span>
+      {:else}
+        <span class="when">{relativeDate(doc.saved_at)}</span>
+      {/if}
     </button>
   {:else}
     <div class="none">{empty}</div>
   {/each}
+{/snippet}
+
+{#snippet digestCard()}
+  <div class="head">
+    <CalendarDays size={14} /> <b>Daily Digest</b>
+    {#if digest && 'items' in digest}<span class="sub">{dayInWords(digest.day)}</span>{/if}
+  </div>
+  {#if !digest}
+    <div class="none">Loading…</div>
+  {:else if 'error' in digest}
+    <div class="none">Could not load the digest. {digest.error}</div>
+  {:else if !digest.items.length}
+    <div class="none">Nothing for today. Subscribe to a feed or move something to Later.</div>
+  {:else}
+    <div class="sub">{digestSummary(digest.items)}</div>
+    <div class="parts">
+      {@render digestPart('From your feed', digest.items.filter((d) => d.from === 'feed'))}
+      {@render digestPart('From Later', digest.items.filter((d) => d.from === 'later'))}
+    </div>
+  {/if}
+{/snippet}
+
+{#snippet digestPart(name: string, items: DigestItem[])}
+  {#if items.length}
+    <div class="part">
+      <h3 class="part-name">{name}</h3>
+      {@render mini(items, '', isDone)}
+    </div>
+  {/if}
 {/snippet}
 
 {#snippet viewCard(section: HomeSection, result: { docs: Doc[]; error?: string } | undefined)}
@@ -151,7 +201,7 @@
   {#if loaded}
     <div class="grid">
       {#each app.home.shown as section, i (section.key)}
-        <section class={['card', section.key === 'recent' && 'wide']} data-key={section.key}>
+        <section class={['card', section.key === 'recent' && 'wide', section.key === 'digest' && 'full']} data-key={section.key}>
           {#if editing}
             <div class="edit-bar">
               {#if i > 0}{@render editButton(section, 'Move up', ArrowUp, () => app.moveSection(section, -1))}{/if}
@@ -161,7 +211,9 @@
           {/if}
           <!-- While the user edits Home, a click must not open a document. -->
           <div class={['content', editing && 'dim']} inert={editing}>
-            {#if section.key === 'continue'}
+            {#if section.key === 'digest'}
+              {@render digestCard()}
+            {:else if section.key === 'continue'}
               <div class="head">
                 <BookOpen size={14} /> <b>Continue reading</b>
                 <span class="spacer"></span>
@@ -373,6 +425,28 @@
   .wide {
     grid-column: span 2;
   }
+  .full {
+    grid-column: 1 / -1;
+  }
+  /* One part alone takes the whole width. */
+  .parts {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+    gap: 4px 28px;
+    margin-top: 6px;
+  }
+  .part {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .part-name {
+    margin: 0;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--muted);
+  }
   .head {
     display: flex;
     align-items: center;
@@ -574,6 +648,13 @@
   .mini .t {
     -webkit-line-clamp: 1;
     line-clamp: 1;
+  }
+  .mini.done > :not(.check) {
+    opacity: 0.65;
+  }
+  .check {
+    display: grid;
+    color: var(--ok);
   }
   .when {
     font-size: 11px;

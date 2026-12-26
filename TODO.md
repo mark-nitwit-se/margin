@@ -60,7 +60,6 @@ BookOrbit is the model for how the project is packaged and run, as well as for t
 
 ### Organising and finding
 
-- [ ] **Daily Digest.** A short selection from the Feed and from Later at the top of Home.
 - [ ] **Edit metadata** for more fields than title and author (`Shift+M`).
 - [ ] **Shortcut remapping.**
 
@@ -97,6 +96,7 @@ No agent can see the app window, so a person must check these.
 - [ ] External links open in the system browser.
 - [ ] The window drag region and the traffic light buttons look right.
 - [ ] A pinned view can be dragged to a new place in the sidebar, Escape cancels the drag, and a click still opens the view.
+- [ ] The Daily Digest card shows on Home, and an item is marked done after reading it in the app.
 
 ### To check by hand in Chrome
 
@@ -157,6 +157,7 @@ No agent has loaded the extension in a real Chrome. Its popup was tested in a no
 - [ ] Zoom level of a PDF is not saved per document.
 - [ ] Home reloads on each drop in the processing count during a large import.
 - [ ] The sections of Home are moved with buttons only. Drag them too.
+- [ ] The Daily Digest has no button for another selection, no choice of how many documents it has, and no email.
 - [ ] A save sends all settings, so a window that was open before a change on another device puts the old settings back (also the layout of Home) when something is changed in it.
 - [ ] Imported feeds have no live progress in the import history.
 - [ ] Keyboard paragraph focus (arrow keys, then `H`) does not work in PDFs.

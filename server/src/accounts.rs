@@ -499,7 +499,7 @@ async fn remove_user_rows(state: &AppState, id: &UserId) -> Result<(Vec<Option<S
     db::lock(&mut tx, Lock::ManyDocuments, id).await?;
     let files = sqlx::query_scalar("DELETE FROM documents WHERE user_id = $1 RETURNING file_path").bind(id).fetch_all(&mut *tx).await?;
     sqlx::query("DELETE FROM feeds WHERE user_id = $1").bind(id).execute(&mut *tx).await?;
-    // Sessions, views, imports, settings and links go with the user.
+    // Sessions, views, imports, settings, digests and links go with the user.
     sqlx::query("DELETE FROM users WHERE id = $1").bind(id).execute(&mut *tx).await?;
     if !others {
         let owner = UserId::from(uuid::Uuid::new_v4().to_string().as_str());

@@ -116,6 +116,8 @@ pub enum Lock {
     ManyDocuments = 7_004,
     /// Adding a view, which takes the last position, and changing the order of the views.
     ViewOrder = 7_002,
+    /// Making the Daily Digest: "is there one for this day?" and the selection belong together.
+    Digest = 7_006,
 }
 
 pub async fn lock(tx: &mut PgConnection, lock: Lock, user: &UserId) -> sqlx::Result<()> {

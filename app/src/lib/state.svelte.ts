@@ -1,7 +1,7 @@
 import { api, ApiError, configure, defaultServer, isSessionError, servedByServer, whenSessionEnds, type ListParams } from './api';
 import { hideSection, homeSections, moveSection, putViewLast, readLayout, type HomeSection } from './home';
-import type { AccountLink, Counts, Doc, Feed, FeedFolder, HomeLayout, ImportRecord, LibraryMode, Location, SavedView, Settings, SignedIn, Tag, User, View } from './types';
-import { parseAccountLink } from './util';
+import type { AccountLink, Counts, Digest, Doc, Feed, FeedFolder, HomeLayout, ImportRecord, LibraryMode, Location, SavedView, Settings, SignedIn, Tag, User, View } from './types';
+import { parseAccountLink, today } from './util';
 
 const CONN_KEY = 'margin.connection';
 
@@ -136,6 +136,11 @@ class AppState {
   editingHome = $state(false);
   /** Increases when data changes outside the current list, so that Home reloads. */
   revision = $state(0);
+  /** The last Daily Digest, or why there is none. It stays here, so that Home shows it at once when it opens again. */
+  digest = $state.raw<Digest | { error: string } | null>(null);
+  private digestSeq = 0;
+  /** Ends when the last reading progress has its answer. The reader sends one as it closes, and the Daily Digest shows it. */
+  progressSave: Promise<unknown> = Promise.resolve();
 
   /** Past imports, with live progress. Loaded by the Import screen and kept current by the processing poll. */
   imports = $state<ImportRecord[]>([]);
@@ -363,6 +368,9 @@ class AppState {
     this.savedHome = this.settings.home;
     this.settingsSaves = Promise.resolve();
     this.editingHome = false;
+    this.progressSave = Promise.resolve();
+    this.digest = null;
+    this.digestSeq++;
     this.addOpen = this.paletteOpen = this.helpOpen = false;
     this.toasts = [];
   }
@@ -752,6 +760,15 @@ class AppState {
   }
 
   // ------------------------------------------------------------ sections of Home
+
+  async loadDigest() {
+    const seq = ++this.digestSeq;
+    // A save that hangs must not hold up the digest.
+    await withTimeout(this.progressSave, 3000).catch(() => {});
+    if (seq !== this.digestSeq) return;
+    const digest = await api.digest(today()).catch((e) => ({ error: (e as Error).message }));
+    if (seq === this.digestSeq) this.digest = digest;
+  }
 
   /** Opens Home with the controls for its sections. */
   editHome() {

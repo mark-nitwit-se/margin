@@ -49,6 +49,7 @@ The product reference is `docs/readwise-reader-analysis.md`: an analysis of the 
 | Rows are dragged with pointer events | The desktop app takes the drags of HTML5 for file drops. Touch and keyboard use "Move up" and "Move down" on the Views screen. | The drag-and-drop API of HTML5. |
 | Quick reads and Long reads on Home are views, not fixed cards | They were there twice under the same name. As views, the user can change or remove them. | Fixed cards next to the views. |
 | The order of Home is a list of keys in the settings of the user, and `views.on_home` says which views are there | Built-in sections have no row in the database. One place says that a view is on Home, so the two cannot disagree, and a new section needs no migration. | A table of sections; a position column on views. |
+| The Daily Digest is chosen on the server by a fixed rule and stored for the day | It must stay the same while the user works through it, on each device. The rule is simple: the newest unseen item of three feeds, and three documents from Later in the order of a hash of the id and the day, so that old ones come back. The client says which day it is. | A selection by AI (out of scope). A random choice at each request, or a rule without a stored row: done items would drop out and others take their place. A job at midnight: the server does not know the time zones. |
 | The fetcher refuses private network addresses | With several users, a user could point the server at the owner's network. `MARGIN_ALLOW_PRIVATE_FETCH` turns it off for development. | |
 
 ## Open

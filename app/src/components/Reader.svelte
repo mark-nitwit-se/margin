@@ -180,7 +180,7 @@
   }
 
   function saveProgress() {
-    api.update(id, { reading_progress: progress, feed_text: feedText }).catch(() => {});
+    app.progressSave = api.update(id, { reading_progress: progress, feed_text: feedText }).catch(() => {});
   }
 
   /** A document after a change, which comes without its text. `full_text` is about the text that is shown. */

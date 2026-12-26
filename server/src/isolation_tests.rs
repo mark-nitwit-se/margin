@@ -97,6 +97,9 @@ async fn person(s: &TestServer, name: &str, role: &str) -> Person {
     for doc in [&ready, &item] {
         db::index_doc(&mut conn, doc, &mark, Some(&mark), &format!("common {mark} body")).await.unwrap();
     }
+    let digest = format!("/api/digest?day={}", chrono::Utc::now().date_naive());
+    let digest = s.json(t, "GET", &digest, json!(null)).await.1;
+    assert_eq!(digest["items"].as_array().map(Vec::len), Some(2), "{digest}");
     let session = sqlx::query_scalar("SELECT id FROM sessions WHERE user_id = $1").bind(&id).fetch_one(&mut *conn).await.unwrap();
     Person { id, token, mark, ready, failed, trashed, pdf, item, highlight, view, feed, import, session }
 }
@@ -130,6 +133,7 @@ async fn everything(s: &TestServer, user: &UserId) -> String {
         "SELECT to_jsonb(t) FROM jobs t WHERE user_id = $1 ORDER BY id",
         "SELECT to_jsonb(t) FROM supplied_html t JOIN jobs j ON j.id = t.job_id WHERE j.user_id = $1 ORDER BY t.job_id",
         "SELECT to_jsonb(t) FROM user_settings t WHERE user_id = $1 ORDER BY key",
+        "SELECT to_jsonb(t) FROM digests t WHERE user_id = $1 ORDER BY day",
         "SELECT to_jsonb(t) FROM sessions t WHERE user_id = $1 ORDER BY id",
         "SELECT to_jsonb(t) FROM account_links t WHERE user_id = $1 OR created_by = $1 ORDER BY id",
     ] {
@@ -175,6 +179,11 @@ fn case(route: &Route, target: &Person) -> Case {
         ("DELETE", "/api/me/sessions/{id}") => Id(of(&[&t.session]), Send::Nothing),
 
         ("GET", "/api/counts") => Whole(plain(), false),
+        // Both people have a digest of today already, see `person`. The one of the next day is a new selection.
+        ("GET", "/api/digest") => {
+            let day = |days| (chrono::Utc::now().date_naive() + chrono::Days::new(days)).to_string();
+            Whole([0, 1].map(|n| (format!("?day={}&user_id={}", day(n), t.id.as_str()), Send::Nothing)).to_vec(), true)
+        }
         ("GET", "/api/documents") => {
             let mut all = vec![];
             for q in [

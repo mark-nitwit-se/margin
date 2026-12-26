@@ -6,6 +6,7 @@ import type { HomeLayout, SavedView } from './types';
  * for those who have an order of their own, after the section that is before it here.
  */
 const BUILT_IN: [key: string, name: string][] = [
+  ['digest', 'Daily Digest'],
   ['continue', 'Continue reading'],
   ['quote', 'Highlight of the day'],
   ['library', 'Your library'],
@@ -25,7 +26,7 @@ const viewKey = (id: string) => `view:${id}`;
 
 const viewSection = (view: SavedView): HomeSection => ({ key: viewKey(view.id), name: view.name, view });
 
-const isBuiltIn = (key: string) => BUILT_IN.some(([k]) => k === key);
+const isView = (key: string) => key.startsWith(viewKey(''));
 
 /** The layout in the settings as the server gave them. It can be missing or damaged: the server stores what a client sends. */
 export function readLayout(value: unknown): HomeLayout {
@@ -35,14 +36,15 @@ export function readLayout(value: unknown): HomeLayout {
 }
 
 /**
- * The layout without keys that no longer exist. Call it only when the views are loaded. The key of a view that is not on
+ * The layout without views that no longer exist. Another key that is not known here can be a section of a newer version,
+ * so it stays, and Home only does not show it. Call it only when the views are loaded. The key of a view that is not on
  * Home stays: the change that hides it can still fail, or another device can have put the view on Home.
  */
 function cleaned(layout: HomeLayout, views: SavedView[]): HomeLayout {
   const known = new Set(views.map((v) => viewKey(v.id)));
   return {
-    order: [...new Set(layout.order)].filter((key) => isBuiltIn(key) || known.has(key)),
-    hidden: [...new Set(layout.hidden)].filter(isBuiltIn),
+    order: [...new Set(layout.order)].filter((key) => !isView(key) || known.has(key)),
+    hidden: [...new Set(layout.hidden)].filter((key) => !isView(key)),
   };
 }
 

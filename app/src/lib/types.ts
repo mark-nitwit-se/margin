@@ -37,6 +37,15 @@ export interface Doc {
   images?: StoredImage[];
 }
 
+/** The selection of one day. The server makes it once, so it is the same all day. */
+export interface Digest {
+  day: string;
+  items: DigestItem[];
+}
+
+/** `from` is the part that chose the document. Its location can be another one by now. */
+export type DigestItem = Doc & { from: 'feed' | 'later' };
+
 export interface StoredImage {
   /** The address in the `src` of the stored HTML. */
   url: string;
