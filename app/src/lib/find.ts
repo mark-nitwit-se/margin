@@ -235,6 +235,38 @@ function firstInView(pieces: Piece[], matches: Match[], scroller: HTMLElement): 
   return firstIndex(matches.length, (i) => (rangeOf(pieces, matches[i])?.getBoundingClientRect().bottom ?? 0) > top);
 }
 
+/** The view of an article in a paged layout, for the find. */
+export interface Pages {
+  /** The page on the screen. */
+  now(): number;
+  /** The page where a range begins. */
+  of(range: Range): number;
+  turnTo(page: number): void;
+}
+
+/** The first match on this page or after it, or the number of matches. */
+function firstOnPage(pieces: Piece[], matches: Match[], pages: Pages): number {
+  const now = pages.now();
+  return firstIndex(matches.length, (i) => {
+    const range = rangeOf(pieces, matches[i]);
+    return !!range && pages.of(range) >= now;
+  });
+}
+
+/** Shows the page of a range. A wide or long table scrolls on its own. */
+function revealPage(range: Range, pages: Pages, root: HTMLElement) {
+  const page = pages.of(range);
+  if (page !== pages.now()) pages.turnTo(page);
+  for (let el = range.startContainer.parentElement; el && el !== root; el = el.parentElement) {
+    if (el.scrollWidth > el.clientWidth && /auto|scroll/.test(getComputedStyle(el).overflowX)) intoViewSideways(range, el);
+    if (el.scrollHeight > el.clientHeight && /auto|scroll/.test(getComputedStyle(el).overflowY)) {
+      const [place, view] = [range.getBoundingClientRect(), el.getBoundingClientRect()];
+      if (place.top < view.top || place.bottom > view.bottom) el.scrollTop += place.top - view.top - view.height * 0.35;
+    }
+  }
+  if (!registry()) select(range);
+}
+
 // ---------------------------------------------------------------- finders
 
 export interface FindState {
@@ -332,7 +364,14 @@ export class ArticleFinder implements Finder {
     private tell: (state: FindState) => void,
     /** Called before the find scrolls to a match. */
     private jumping: () => void,
+    /** Null while the text scrolls. */
+    private pages: () => Pages | null = () => null,
   ) {}
+
+  /** Where the view is. */
+  private at(scroller: HTMLElement): number {
+    return this.pages()?.now() ?? scroller.scrollTop;
+  }
 
   search(query: string, go: boolean) {
     const [root, scroller] = [this.root(), this.scroller()];
@@ -351,7 +390,14 @@ export class ArticleFinder implements Finder {
 
   private fromHere(scroller: HTMLElement): number {
     const { anchor, matches } = this;
-    const first = anchor?.top === scroller.scrollTop ? firstIndex(matches.length, (i) => matches[i].start >= anchor.start) : firstInView(this.read!.pieces, matches, scroller);
+    const pages = this.pages();
+    const { pieces } = this.read!;
+    const first =
+      anchor?.top === this.at(scroller)
+        ? firstIndex(matches.length, (i) => matches[i].start >= anchor.start)
+        : pages
+          ? firstOnPage(pieces, matches, pages)
+          : firstInView(pieces, matches, scroller);
     return first % matches.length;
   }
 
@@ -367,10 +413,12 @@ export class ArticleFinder implements Finder {
     this.index = index;
     const range = rangeOf(this.read!.pieces, this.matches[index]);
     if (range) {
+      const pages = this.pages();
       this.jumping();
-      reveal(range, scroller);
+      if (pages) revealPage(range, pages, scroller);
+      else reveal(range, scroller);
     }
-    this.anchor = { start: this.matches[index].start, top: scroller.scrollTop };
+    this.anchor = { start: this.matches[index].start, top: this.at(scroller) };
   }
 
   refresh() {

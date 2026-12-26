@@ -54,6 +54,7 @@ export function adoptCopies(root: HTMLElement, images: StoredImage[]) {
 const PARALLEL = 4;
 /** How far outside the visible area an image starts to load. */
 const MARGIN = '1000px 0px';
+const MARGIN_PAGED = '0px 3000px 0px 0px';
 
 /**
  * Shows the stored images of one open document. A request for an image needs the session, so a plain address does not
@@ -79,8 +80,11 @@ export class StoredImages {
     this.load = load;
   }
 
-  /** Call this each time the article is put in the page. `scroller` is the element that scrolls. */
-  show(root: HTMLElement, scroller: HTMLElement | null) {
+  /**
+   * Call this each time the article is put in the page. `scroller` is the element that scrolls. `paged`: it goes sideways, and only
+   * images on the page and after it load, because one before it would move the text on the page.
+   */
+  show(root: HTMLElement, scroller: HTMLElement | null, paged = false) {
     this.observer?.disconnect();
     if (this.closed) return;
     const observer = new IntersectionObserver(
@@ -91,7 +95,7 @@ export class StoredImages {
           this.fill(e.target as HTMLImageElement);
         }
       },
-      { root: scroller, rootMargin: MARGIN },
+      { root: scroller, rootMargin: paged ? MARGIN_PAGED : MARGIN },
     );
     this.observer = observer;
     for (const img of root.querySelectorAll<HTMLImageElement>('img[data-stored]')) {
@@ -100,6 +104,17 @@ export class StoredImages {
       if (address) this.shown.get(img) === address || this.put(img, address);
       else observer.observe(img);
     }
+  }
+
+  /** Loads all images of the article, also those far away, for a print. It ends when each one is there or failed. */
+  async all(root: HTMLElement): Promise<void> {
+    const images = [...root.querySelectorAll('img')];
+    await Promise.all(images.filter((img) => img.dataset.stored && !this.shown.has(img)).map((img) => this.fill(img)));
+    const ends = images.filter((img) => !img.complete).map((img) => {
+      img.loading = 'eager';
+      return new Promise((done) => ['load', 'error'].forEach((end) => img.addEventListener(end, done, { once: true })));
+    });
+    await Promise.all(ends);
   }
 
   /**

@@ -3,8 +3,9 @@
   import { api } from '../lib/api';
   import { app, LOCATION_LABEL, MODES } from '../lib/state.svelte';
   import { THEMES } from '../lib/theme';
-  import { FIND_KEY } from '../lib/util';
-  import type { Doc, LibraryMode, Theme } from '../lib/types';
+  import { FIND_KEY, PRINT_KEY } from '../lib/util';
+  import { LAYOUTS, nextLayout } from '../lib/pages';
+  import type { Doc, Layout, LibraryMode, Theme } from '../lib/types';
   import { FileText, Search, Zap } from '@lucide/svelte';
 
   let { onupload }: { onupload: () => void } = $props();
@@ -29,6 +30,9 @@
     ...(app.openDocId && app.reader?.canFind ? [{ label: 'Find in document', keys: app.keyOf('reading.find') || FIND_KEY, run: () => app.reader?.find() }] : []),
     ...(app.openDocId && app.reader?.jumpLabel ? [{ label: app.reader.jumpLabel, keys: app.keyOf('reading.furthest'), run: () => app.reader?.jump() }] : []),
     ...(app.openDocId && app.reader?.canSetFurthest ? [{ label: 'Set furthest place here', keys: app.keyOf('reading.setFurthest'), run: () => app.reader?.setFurthest() }] : []),
+    ...(app.openDocId && app.reader?.canPage ? (Object.keys(LAYOUTS) as Layout[]).filter((l) => l !== app.settings.layout).map((l) => ({ label: `Layout: ${LAYOUTS[l]}`, keys: l === nextLayout(app.settings.layout) ? app.keyOf('reading.layout') : '', run: () => app.reader?.setLayout(l) })) : []),
+    ...(app.openDocId && app.reader?.canPrint ? [{ label: 'Print', keys: app.keyOf('reading.print') || PRINT_KEY, run: () => app.reader?.print() }] : []),
+    ...(app.openDocId && app.reader?.canPrint === 'article' ? [{ label: 'Print without annotations', run: () => app.reader?.print(true) }] : []),
     ...(app.hasNeighbour(1) ? [{ label: 'Next document', keys: app.keyOf('reading.nextDocument'), run: () => app.openNeighbour(1) }] : []),
     ...(app.hasNeighbour(-1) ? [{ label: 'Previous document', keys: app.keyOf('reading.previousDocument'), run: () => app.openNeighbour(-1) }] : []),
     ...(app.canBulk ? [{ label: 'Bulk actions', keys: app.keyOf('lists.bulk'), run: () => app.openBulk() }] : []),

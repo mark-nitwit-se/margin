@@ -42,6 +42,11 @@ const REGISTRY = [
 
   { id: 'reading.next', label: 'Next paragraph, or scroll a PDF down', keys: [], fixed: ['ArrowDown'] },
   { id: 'reading.previous', label: 'Previous paragraph, or scroll a PDF up', keys: [], fixed: ['ArrowUp'] },
+  { id: 'reading.nextPage', label: 'Next page, in the paged layouts', keys: [], fixed: ['ArrowRight', 'PageDown', ' '] },
+  { id: 'reading.previousPage', label: 'Previous page', keys: [], fixed: ['ArrowLeft', 'PageUp', 'shift+ '] },
+  { id: 'reading.firstPage', label: 'First page', keys: [], fixed: ['Home'] },
+  { id: 'reading.lastPage', label: 'Last page', keys: [], fixed: ['End'] },
+  { id: 'reading.layout', label: 'Change the layout: scroll, pages, columns', keys: ['v'], fixed: [] },
   { id: 'reading.nextDocument', label: 'Next document of the list', keys: ['shift+j'], fixed: [] },
   { id: 'reading.previousDocument', label: 'Previous document of the list', keys: ['shift+k'], fixed: [] },
   { id: 'reading.highlight', label: 'Highlight the paragraph or selection', keys: ['h'], fixed: [] },
@@ -55,6 +60,7 @@ const REGISTRY = [
   { id: 'reading.find', label: 'Find in document', keys: ['shift+f'], fixed: [] },
   { id: 'reading.furthest', label: 'Jump to the furthest place, and back', keys: ['g'], fixed: [] },
   { id: 'reading.setFurthest', label: 'Set the furthest place here', keys: [], fixed: [] },
+  { id: 'reading.print', label: 'Print', keys: [], fixed: [] },
   { id: 'reading.panel', label: 'Toggle the right panel', keys: [']'], fixed: [] },
   { id: 'reading.archive', label: 'Archive', keys: ['e'], fixed: [] },
   { id: 'reading.later', label: 'Later', keys: ['l'], fixed: [] },
@@ -102,10 +108,11 @@ const isCharacter = (text: string) => /^[\p{L}\p{N}\p{P}\p{S}]$/u.test(text);
 /**
  * The key of an event in one notation. A letter is `m` or `shift+m`, also with Caps Lock. Another character is what the
  * keyboard layout makes, however it is typed: `#` needs Shift on some keyboards only. Other keys have their name, such as
- * `Enter`. Null for a combination with Alt, Ctrl or Cmd, and while an input method composes a character.
+ * `Enter`, and the space bar can have Shift too. Null for a combination with Alt, Ctrl or Cmd, and while an input method composes a character.
  */
 export function eventKey(e: KeyPress): string | null {
   if (e.isComposing || e.altKey || e.ctrlKey || e.metaKey) return null;
+  if (e.key === ' ') return e.shiftKey ? 'shift+ ' : ' ';
   const small = e.key.toLowerCase();
   // The small form of some capitals, such as the Turkish İ, is more than one character.
   if (!isCharacter(e.key) || !isLetter(e.key) || !isCharacter(small)) return e.key;
@@ -123,8 +130,14 @@ function isAssignable(key: unknown): key is string {
 /** Cmd+K or Ctrl+K. It is fixed, like the one below. No other shortcut has such a key. */
 export const isPaletteKey = (e: KeyPress) => (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k';
 
-/** Cmd+F or Ctrl+F, for the reader. Both together are the full screen of macOS. */
-export const isFindKey = (e: KeyPress) => e.metaKey !== e.ctrlKey && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'f';
+/** Cmd on a Mac and Ctrl elsewhere, alone. On a Mac, Ctrl with a letter moves the caret in a field, and with Cmd it can be a key of the system. */
+const isCommand = (e: KeyPress, mac: boolean) => (mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey) && !e.altKey && !e.shiftKey;
+
+/** Cmd+F or Ctrl+F, for the reader. */
+export const isFindKey = (e: KeyPress, mac: boolean) => isCommand(e, mac) && e.key.toLowerCase() === 'f';
+
+/** Cmd+P or Ctrl+P, for the reader. The browser alone would not wait for the images. */
+export const isPrintKey = (e: KeyPress, mac: boolean) => isCommand(e, mac) && e.key.toLowerCase() === 'p';
 
 /** The changed keys in the settings as the server gave them. An id that is not known here can be an action of a newer version, so it stays. */
 export function readShortcuts(value: unknown): Shortcuts {
@@ -188,7 +201,7 @@ export function readNewKey(e: KeyPress): { keys: string[] } | { problem: string 
   return { keys: [key] };
 }
 
-const KEY_SIGNS: Record<string, string> = { ArrowDown: '↓', ArrowUp: '↑', Enter: '↵', Backspace: '⌫', Escape: 'Esc' };
+const KEY_SIGNS: Record<string, string> = { ArrowDown: '↓', ArrowUp: '↑', Enter: '↵', Backspace: '⌫', Escape: 'Esc', ArrowLeft: '←', ArrowRight: '→', PageDown: 'PgDn', PageUp: 'PgUp', ' ': 'Space', 'shift+ ': '⇧Space' };
 
 /** A key as people see it, such as `⇧M`. */
 function keySign(key: string): string {

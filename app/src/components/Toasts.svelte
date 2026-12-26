@@ -66,8 +66,15 @@
       flex: none;
     }
   }
+  /* Above the buttons that turn a page. */
+  :global(body:has(.pager)) .toasts {
+    bottom: calc(60px + env(safe-area-inset-bottom, 0px));
+  }
   /* Above the button "Highlight" of a finger selection. */
   :global(body:has(.touch-highlight)) .toasts {
     bottom: calc(68px + env(safe-area-inset-bottom, 0px));
+  }
+  :global(body:has(.touch-highlight.above-pager)) .toasts {
+    bottom: calc(116px + env(safe-area-inset-bottom, 0px));
   }
 </style>

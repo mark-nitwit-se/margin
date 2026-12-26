@@ -208,6 +208,8 @@ export type Shortcuts = Record<string, string | null>;
 /** `auto` is light or dark, like the system. */
 export type Theme = 'dark' | 'light' | 'sepia' | 'auto';
 
+export type Layout = 'scroll' | 'paged' | 'columns';
+
 export interface Settings {
   theme: Theme;
   libraryMode: LibraryMode;
@@ -215,6 +217,8 @@ export interface Settings {
   fontSize: number;
   lineHeight: number;
   width: number;
+  /** How an article is shown: it scrolls, or it has pages with one or two columns. */
+  layout: Layout;
   autoHighlight: boolean;
   afterMove: 'next' | 'list';
   /** The names of the feed folders that are open in the sidebar. */

@@ -44,9 +44,7 @@ BookOrbit is the model for how the project is packaged and run, as well as for t
 ### Reading
 
 - [ ] **PDF text view.** Reflow a PDF into ordinary text, so that the typography settings apply. Also a snapshot tool for figures, and a download with annotations.
-- [ ] **Long-form view.** Paged scroll and two columns for long documents.
 - [ ] **Text to speech.** Open question: Reader uses AI voices, which is out of scope. The system voices of each platform are an option.
-- [ ] **Print** a document with its annotations.
 
 ### Highlights and notes
 
@@ -106,6 +104,8 @@ No agent can see the app window, so a person must check these.
 - [ ] On an older Safari or macOS, without that API, the current match is selected and the focus stays in the field of the find. Type a word slowly, with pauses: every letter reaches the field.
 - [ ] `Ctrl+F` in the reader in Firefox (`⌘F` on a Mac): the matches are marked in an article and in a PDF, Enter and Escape work, and typing with pauses keeps every letter. Do it once in a Firefox before 140 too, which has no CSS Custom Highlight API and selects the match.
 - [ ] `Shift+T` after a highlight opens its tags, and the arrow keys and Enter take a suggestion.
+- [ ] "Print" in the reader and `⌘P` in the app open the print dialog of the system with the article alone, twice in a row too, and the title and the reading place are right after it. "Print without annotations" has none on the paper. In the app, `window.print()` is a command of Tauri that needs `core:webview:allow-print`. If it is refused, the reader says "Margin cannot print here". "Print" of a PDF shows a message with "Download" there, and that saves the file.
+- [ ] The layouts "Pages" and "Columns" in the macOS WebKit engine: pages turn with the keys and with a trackpad (one page for each push), and highlights and their popover are in the right place in both columns.
 
 - [ ] Files offline in the app and in Safari (WebKit): Settings, Offline counts the PDFs and images, and with the server stopped a PDF opens with its highlights and an article shows its images, also after a restart. WebKit has had errors with files in IndexedDB. The files come through the HTTP plugin in the app.
 - [ ] A device that is really full: Margin says so in Settings, and a change made offline still waits and arrives. An agent only simulated the error of the browser.
@@ -124,6 +124,10 @@ No agent has loaded the extension in a real Chrome. Its popup was tested in a no
 
 - [ ] The sign-in page of a proxy in front of Margin (Cloudflare Access, for example) after its session has ended: the status line says "Server not reached", and Reload shows that page. Only a simulated 403 page was tested.
 - [ ] Offline in Firefox and Safari: only the Browser pane (Chromium) was tested. Also a private window, where Settings must say why there is no copy.
+- [ ] The real print dialog and paper, in Chrome, Safari and Firefox: "Print", "Print without annotations", `Cmd/Ctrl+P` and the menu of the browser. Look at an article with images, a wide table and code, and at a black-and-white print of the highlights. An agent saw the print styles on the screen, and a PDF that Chrome made of a copy of the page.
+- [ ] "Print" of a PDF opens the print dialog with the file itself in Chrome, Safari and Firefox, and after the dialog the keys of the reader work. An agent only checked the call.
+- [ ] In "Pages", click a link in an article, come back to Margin, read on some pages, go to another window and come back: the page stays. An agent only sent the event of the focus by script.
+- [ ] The layouts "Pages" and "Columns" in Safari and Firefox, and with a real trackpad: one push turns one page, and two quick pushes turn two. An agent only sent events by script.
 
 ### To check by hand on a phone
 
@@ -141,6 +145,7 @@ The phone layout was only seen in a browser pane of 375 and 320 px that emulates
 - [ ] "Next document" and "Previous document" in the "More" menu of the reader, and "Bump to top", "Toggle seen" and "Edit metadata" in the menu of a row.
 - [ ] "Find in document" in the "More" menu: the on-screen keyboard opens, the bar stays in view above the text, the current match is not behind the keyboard, and the buttons do not close the keyboard.
 - [ ] The tags of a highlight in the Notebook: a tap on a suggestion adds it and keeps the keyboard open.
+- [ ] The layout "Pages": a swipe and a tap at the edge turn the page, a long press selects text and does not turn it, the text fits when the bars of the browser come and go, and a note of a highlight can be typed with the keyboard open.
 
 - [ ] Add to Home Screen in Safari on an iPhone, with a server on https: the icon (it has transparent corners, which iOS can fill with black), the start without a connection, and the status bar in each theme.
 - [ ] Safari deletes the data of a site that was not used for 7 days, but not of one on the Home Screen. Check that a new sync brings the copy back.
@@ -201,6 +206,10 @@ The phone layout was only seen in a browser pane of 375 and 320 px that emulates
 
 ### UI
 
+- [ ] In the paged layouts, a selection cannot go over the end of a page, so a highlight cannot either. Make it in the scroll layout, or make two. Accepted for now.
+- [ ] In the paged layouts, a double click on a word in the outer 15 % of the text selects nothing. It turns one page, or two if its clicks are more than a quarter of a second apart. A wait for the second click would make each turn slow.
+- [ ] Beside the panel, in a window of 900 to 1050 px, the bar has no room for the print button. `Cmd/Ctrl+P` and the palette work there.
+- [ ] Links to a place inside an article do nothing in any layout: the sanitizer takes the ids out. The direction of right-to-left text (`dir`) goes too.
 - [ ] A server that hangs in place of being off makes a start without a connection take about 3.4 seconds. In an open app, a list waits for it for up to 19 seconds before the copy shows it: a shorter wait would call a slow server offline. A window in which nobody does anything sees up to 45 seconds late that the server is gone, if the connection ends without a word (the heartbeat of `GET /api/events` is missed for 40 seconds).
 - [ ] Check in the window of the desktop app that a change on another device shows within a second (`GET /api/events`). By its source, `tauri-plugin-http` gives a body as it comes. If it did not, the app would ask every 30 seconds as before.
 - [ ] While a link is processing, the app asks `GET /api/counts` every few seconds. Since the server tells of changes, this is needed only without a stream. Take it out, or let it wait while there is one.

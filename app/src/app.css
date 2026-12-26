@@ -674,3 +674,77 @@ kbd {
     font-size: 16px;
   }
 }
+
+/*
+ * Paper. An open article prints alone, whatever the theme and the layout are: `data-print` on <html> says that there is one
+ * (`Reader.svelte`), and `plain` leaves out the highlights and the notes. Everything else prints as it is on the screen.
+ */
+@media print {
+  :root[data-print][data-theme] {
+    --bg: #fff;
+    --reader: #fff;
+    --panel: #fff;
+    --text: #111;
+    --strong: #000;
+    --article: #111;
+    --article-quote: #222;
+    --article-link: #111;
+    --article-link-line: #888;
+    --muted: #444;
+    --code: #f4f4f4;
+    --tint: #f0f0f0;
+    --border: #bbb;
+    --border-strong: #888;
+    /* Light enough for black text on a black-and-white printer. The line under the text shows it there. */
+    --hl-yellow: 255, 224, 110;
+    --hl-green: 150, 225, 180;
+    --hl-blue: 160, 210, 255;
+    --hl-pink: 255, 180, 210;
+    --hl-fill: 0.45;
+    --hl-ink: #333;
+    /* The marks of the find are not for paper. */
+    --find: transparent;
+    --find-ink: #111;
+    --find-now: transparent;
+    --find-now-ink: #111;
+    --radius: 0;
+    color-scheme: light;
+  }
+  [data-print] ::highlight(find-current) {
+    text-decoration: none;
+  }
+
+  html[data-print],
+  [data-print] body,
+  [data-print] #app,
+  [data-print] #app .shell,
+  [data-print] #app main,
+  [data-print] #app .reader,
+  [data-print] #app .reader > .main,
+  [data-print] #app .reader .scroll {
+    display: block;
+    position: static;
+    height: auto;
+    min-height: 0;
+    padding: 0;
+    border: 0;
+    overflow: visible;
+    background: none;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    box-shadow: none;
+  }
+  /* The sheet itself. The program that shows a preview can have a dark one behind it. */
+  html[data-print] {
+    background: var(--bg);
+  }
+  [data-print] body > :not(#app),
+  [data-print] #app > :not(.shell),
+  [data-print] #app .shell > :not(main),
+  [data-print] #app main > :not(.reader),
+  [data-print] #app .reader > :not(.main),
+  [data-print] #app .reader > .main > :not(.scroll),
+  [data-print] #app .reader .scroll > :not(.page) {
+    display: none;
+  }
+}

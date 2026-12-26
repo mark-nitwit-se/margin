@@ -3,22 +3,23 @@
   import { api, ApiError, isAnswer, isSessionError, madeOf, settled } from '../lib/api';
   import { connection } from '../lib/connection.svelte';
   import { copy as localCopy, NotHere } from '../lib/copy';
-  import { anchorAt, anchorsIn, boxOf, elementAt, gapsIn, topOfAnchor, type Anchor, type Anchors } from '../lib/anchor';
+  import { anchorAt, anchorsIn, boxOf, elementAt, flowBoxes, gapsIn, topOfAnchor, type Anchor, type Anchors, type Box } from '../lib/anchor';
   import { ArticleFinder, isFindSelection, NOTHING, type Finder, type FindState } from '../lib/find';
   import { byPosition, elementOffsets, notebookMarkdown, paint, rangeOffsets } from '../lib/highlight';
   import { adoptCopies, prepareArticle, StoredImages } from '../lib/images';
   import { narrow, phone, shortBar, tightBar } from '../lib/layout.svelte';
   import type { PageAnchor } from '../lib/pdftext';
-  import { atTheEnd, isSummary, placeAfterAnswer, placeOf, readUpTo, SAME_PLACE, screenOf, STAY, topOf, visit, type Gap, type Visits } from '../lib/place';
+  import { clickEdge, edgeAt, fits, LAYOUTS, linesOf, nextLayout, pageAt, pageAtMiddle, pageCount, pageTops, perPage, pressEdge, reachesLast, sheetOf, swipeOf, TWO_COLUMNS, unread, wheelPixels, wheelTurn, type Clicks, type Lines, type Sheet, type Wheel } from '../lib/pages';
+  import { atTheEnd, FAR, farOf, isSummary, placeAfterAnswer, placeOf, readPage, readUpTo, renew, SAME_PLACE, screenOf, STAY, topOf, visit, type Gap, type Visits } from '../lib/place';
   import { applyTags, newId, tagChange } from '../lib/queue';
-  import { isFindKey } from '../lib/shortcuts';
+  import { isFindKey, isPrintKey } from '../lib/shortcuts';
   import { app, LOCATION_LABEL, withTimeout, type OpenReader } from '../lib/state.svelte';
   import { noteKey } from '../lib/local';
   import { afterSync, furthestOf, mergeDocument, mergeHighlights, type Changed } from '../lib/syncrules';
-  import type { Doc, Highlight, Location } from '../lib/types';
-  import { copyText, isTyping, openExternal, publishedInWords, readingTime, relativeDate } from '../lib/util';
+  import type { Doc, Highlight, Layout, Location } from '../lib/types';
+  import { closePdfPrint, printBegins, copyText, isTyping, MAC, openExternal, PRINT_KEY, printPage, printPdf, publishedInWords, readingTime, relativeDate, saveFile } from '../lib/util';
   import {
-    Archive, ArrowDown, ArrowDownToLine, ArrowLeft, ArrowUp, ALargeSmall, Clock, Copy, Download, Ellipsis, ExternalLink, Highlighter, Inbox, Info, LoaderCircle, Minus, NotebookPen, Pencil, Plus, RotateCw, Search, Star, Tag, Trash2,
+    Archive, ArrowDown, ArrowDownToLine, ArrowLeft, ArrowUp, ALargeSmall, ChevronLeft, ChevronRight, Clock, Copy, Download, Ellipsis, ExternalLink, Highlighter, Inbox, Info, LoaderCircle, Minus, NotebookPen, Pencil, Plus, Printer, RotateCw, Search, Star, Tag, Trash2,
     TriangleAlert, Heart, Undo2, X, ZoomIn, ZoomOut,
   } from '@lucide/svelte';
   import FindBar from './FindBar.svelte';
@@ -45,11 +46,13 @@
   /** How far the user read in this visit, or on this device before the server heard of it. */
   let reached = $state(0);
   const furthest = $derived(doc ? Math.max(furthestOf(doc), reached) : 0);
-  /** A jump over less than this is not worth a button: it is about one screen of a long article. */
-  const FAR = 0.03;
+  /** How far away the furthest place must be for a button (`farOf`). */
+  let far = FAR;
   /** The button that is offered: to the furthest place, or back to `cameFrom` after a jump. */
   let offer = $state<'furthest' | 'back' | null>(null);
   let cameFrom = $state(0);
+  /** That was the last page. Its place is not its true one (`unread`). */
+  let cameFromEnd = false;
   /** Where the last jump went. Away from there, the way back is of no use any more. */
   let landed = 0;
   /** The place where the document opened was compared with the furthest one. That happens once in a visit. */
@@ -78,6 +81,9 @@
   let noteEl = $state<HTMLTextAreaElement>();
   let tagInput = $state<HTMLInputElement>();
   let popNoteEl = $state<HTMLTextAreaElement>();
+  let popEl = $state<HTMLElement>();
+  let pageEl = $state<HTMLElement>();
+  let endEl = $state<HTMLElement>();
   let blocks: HTMLElement[] = [];
   let restored = false;
   /** The user scrolled. Until then the reader puts the text where it was, and an image that loads does not count as reading. */
@@ -110,6 +116,8 @@
 
   const s = $derived(app.settings);
   const active = $derived(popover ? highlights.find((h) => h.id === popover!.hid) : undefined);
+  const isArticle = $derived(!!doc && doc.category !== 'pdf' && doc.status !== 'processing' && doc.status !== 'failed' && !!doc.content_html);
+  const paged = $derived(isArticle && s.layout !== 'scroll');
   const fontFamily = $derived(s.font === 'serif' ? 'var(--serif)' : s.font === 'mono' ? 'var(--mono)' : 'var(--sans)');
 
   /** The reader shows the text of the feed. The server can replace that text while the document is open. */
@@ -135,6 +143,14 @@
         return canSetFurthest;
       },
       setFurthest,
+      get canPage() {
+        return isArticle;
+      },
+      setLayout,
+      get canPrint() {
+        return canPrint;
+      },
+      print,
       synced,
       back,
       noteSent,
@@ -149,8 +165,11 @@
       storedImages.close();
       finder?.free();
       clearTimeout(saveTimer);
+      clearTimeout(endTimer);
       clearTimeout(fullTimer);
-      if (doc && !error && (unsaved || (stayedAt() ?? 0) > furthest)) saveProgress();
+      closePdfPrint();
+      if (printing) document.title = beforePrint.title;
+      if (doc && !error && (unsaved || hasRead())) saveProgress();
     };
   });
 
@@ -194,7 +213,7 @@
           shown.images = images;
           if (articleEl && images) {
             adoptCopies(articleEl, images);
-            storedImages.show(articleEl, scrollEl ?? null);
+            storedImages.show(articleEl, scrollEl ?? null, paged);
           }
         }
       } else doc = now;
@@ -214,7 +233,12 @@
       }
       if (!compared) {
         compared = true;
-        if (furthest - progress > FAR) offer = 'furthest';
+        // The text is on the page only then.
+        tick().then(() => {
+          if (closed) return;
+          measureFar();
+          if (furthest - progress > far) offer = 'furthest';
+        });
       }
       if (d.category === 'pdf' && !pdfData) {
         const data = await api.fileData(d);
@@ -248,7 +272,7 @@
       img.classList.remove('missing');
       img.src = img.src;
     }
-    storedImages.show(articleEl, scrollEl ?? null);
+    storedImages.show(articleEl, scrollEl ?? null, paged);
   }
 
   function noteSent(kind: 'document' | 'highlight', of: string, note: string) {
@@ -287,7 +311,8 @@
 
   // The window became narrow or wide. This is not a choice of the user, so it saves nothing.
   $effect(() => {
-    if (narrow.current === wasNarrow) return;
+    // The paper is narrow too, and the browser can say so while it prints.
+    if (narrow.current === wasNarrow || printing) return;
     wasNarrow = narrow.current;
     panel = narrow.current ? null : (savedPanel() ?? 'info') || null;
   });
@@ -391,18 +416,22 @@
     if (html !== painted) {
       anchor = null;
       remade = null;
-    } else if (restored && scrollEl) remade ??= { top: scrollEl.scrollTop, height: scrollEl.scrollHeight };
+      stale = true;
+      swapped = restored;
+    } else if (restored && scrollEl && !paged) remade ??= { top: scrollEl.scrollTop, height: scrollEl.scrollHeight };
     articleEl.replaceChildren(prepareArticle(html, untrack(() => doc?.images) ?? []));
     paint(articleEl, list);
-    storedImages.show(articleEl, untrack(() => scrollEl) ?? null);
+    storedImages.show(articleEl, untrack(() => scrollEl) ?? null, untrack(() => paged));
     blocks = Array.from(articleEl.querySelectorAll<HTMLElement>('p, li, blockquote, h1, h2, h3, h4, h5, h6, pre, figure, td')).filter(
       (el) => !el.querySelector('p, li, blockquote, pre') && (el.textContent ?? '').trim().length > 0,
     );
     blocks[focusIdx]?.classList.add('focused');
+    anchors = anchorsIn(articleEl);
     // The marks of the find were on the old nodes.
     untrack(() => findOpen && finder?.refresh());
-    anchors = anchorsIn(articleEl);
     if (remade) untrack(() => keepPlace(false));
+    // The same text on the same pages. Images that come once more can move it for a moment.
+    else if (sheet && !stale && scrollEl) scrollEl.scrollLeft = page * sheet.view;
     painted = html;
     if (!restored) {
       restored = true;
@@ -412,15 +441,19 @@
 
   function restorePlace() {
     const waiting = gaps();
-    if (progress > 0.01) scrollToPlace(progress, waiting);
-    holdPlace(waiting);
+    if (paged) keepPlace(true);
+    if (progress > 0.01) scrollToPlace(progress, paged ? gaps() : waiting);
+    holdPlace(paged ? gaps() : waiting);
+    openedAt = performance.now();
+    measureFar();
+    watchEnd();
   }
 
   const isPdf = () => doc?.category === 'pdf';
   /** How far the text can scroll now. */
-  const way = () => (scrollEl ? scrollEl.scrollHeight - scrollEl.clientHeight : 0);
+  const way = () => (sheet ? scrolled.way : scrollEl ? scrollEl.scrollHeight - scrollEl.clientHeight : 0);
   /** The images that are not there yet. A PDF has the sizes of all its pages from the start. */
-  const gaps = () => (articleEl && scrollEl && !isPdf() ? gapsIn(articleEl, scrollEl) : []);
+  const gaps = () => (sheet ? scrolled.gaps : articleEl && scrollEl && !isPdf() ? gapsIn(articleEl, scrollEl) : []);
 
   function scrollToPlace(p: number, waiting: Gap[]) {
     putAt(topOf(p, way(), waiting));
@@ -430,6 +463,7 @@
   let placed = NaN;
   function putAt(top: number) {
     if (!scrollEl) return;
+    if (sheet) return showTop(top);
     if (Math.abs(scrollEl.scrollTop - top) > 1) scrollEl.scrollTop = top;
     placed = scrollEl.scrollTop;
   }
@@ -439,7 +473,7 @@
 
   /** The width of the view that the place on the screen belongs to. */
   let shownWidth = 0;
-  const typography = $derived([s.font, s.fontSize, s.lineHeight, s.width].join());
+  const typography = $derived([s.font, s.fontSize, s.lineHeight, s.width, paged && s.layout].join());
   /** What the place in an article hangs on: the paragraph at the top of the view. */
   let anchors: Anchors = { elements: [], parents: [] };
   let anchor: Anchor | null = null;
@@ -450,16 +484,18 @@
    */
   let remade: { top: number; height: number } | null = null;
 
-  const boxAt = (i: number) => boxOf(anchors.elements[i], scrollEl!);
+  const boxAt = (i: number) => (sheet ? scrolled.boxes[i] : boxOf(anchors.elements[i], scrollEl!));
 
   function holdPlace(waiting: Gap[]) {
     if (!scrollEl || isPdf()) return;
     remade = null;
-    const top = scrollEl.scrollTop;
+    const top = sheet ? pageTop : scrollEl.scrollTop;
     lastElement = elementAt(anchors.parents, (i) => boxAt(i) ?? { top: 0, bottom: 0 }, top, lastElement);
     // At the very top it is the title that stays, and below the last element nobody knows.
     const box = top < 1 ? null : boxAt(lastElement);
     anchor = box && anchorAt(lastElement, box, top, waiting);
+    // Far above the next element there is text without one, and new lines move it. The fraction is nearer then.
+    if (sheet && anchor && anchor.px < -200) anchor = null;
   }
 
   /**
@@ -471,6 +507,8 @@
   function keepPlace(lines: boolean) {
     if (!scrollEl?.clientWidth || !restored) return;
     shownWidth = scrollEl.clientWidth;
+    if (paged) return keepPage(lines);
+    sheet = null;
     const box = anchor && boxAt(anchor.index);
     if (lines) {
       remade = null;
@@ -479,6 +517,7 @@
       putAt(top);
       // The fraction stays, so that the old width gives the old place.
       if (anchor && box) anchor = { ...anchorAt(anchor.index, box, top, waiting), into: anchor.into };
+      measureFar();
     } else if (remade) {
       const whole = Math.abs(scrollEl.scrollHeight - remade.height) <= 1;
       putAt(whole ? remade.top : anchor && box ? box.top + anchor.px : topOf(progress, way(), gaps()));
@@ -490,6 +529,351 @@
     }
   }
 
+  // ------------------------------------------------------------ pages
+
+  let page = $state(0);
+  let pages = $state(1);
+  /** The sizes of a page. Null while the text scrolls. */
+  let sheet: Sheet | null = null;
+  /** The pages do not fit the text any more: `layPages` has to run. */
+  let stale = true;
+  /** Another text took the place of the one on the screen. */
+  let swapped = false;
+  /** The article in the scroll layout, measured together with the pages. A place belongs to that layout (see `pages.ts`). */
+  let scrolled: { boxes: (Box | null)[]; way: number; gaps: Gap[] } = { boxes: [], way: 0, gaps: [] };
+  let lines: Lines = { flow: [], text: [] };
+  /** Where each page begins: its position in the scroll layout, and its place. */
+  let tops: number[] = [];
+  let starts: number[] = [];
+  /** Since when this page shows. */
+  let shownAt = 0;
+  /** The position in the scroll layout that is on the page: its beginning, or the place that a jump or another layout asked for. */
+  let pageTop = 0;
+  /** When the document opened at this page, or null after a jump and after the user turned a page. */
+  let openedAt: number | null = null;
+
+  /** Measures the text as it scrolls, then lays it out in columns. Nothing is painted in between. */
+  function layPages() {
+    if (!scrollEl || !articleEl || !pageEl || !endEl || (sheet && !stale)) return;
+    const [view, article] = [scrollEl, articleEl];
+    view.classList.remove('paged');
+    // In the scroll layout, a popover of a page further on would be far to the right, and add a scroll bar.
+    const left = popEl?.style.left;
+    if (popEl) popEl.style.left = '0';
+    const style = getComputedStyle(pageEl);
+    const line = pageEl.clientWidth ? Math.min(s.width, view.clientWidth) - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) : s.width;
+    const zero = view.getBoundingClientRect().top - view.scrollTop;
+    scrolled = {
+      boxes: anchors.elements.map((el) => boxOf(el, view)),
+      way: view.scrollHeight - view.clientHeight,
+      gaps: gapsIn(article, view),
+    };
+    const end = article.getBoundingClientRect().bottom - zero;
+    view.classList.add('paged');
+    if (popEl) popEl.style.left = left!;
+
+    const now = (sheet = sheetOf(s.layout, { width: view.clientWidth, height: view.clientHeight }, line));
+    const sizes = { columns: now.columns, width: `${now.columns * now.width + (now.columns - 1) * now.gap}px`, gap: `${now.gap}px`, height: `${now.height}px`, above: `${now.above}px` };
+    for (const [name, value] of Object.entries(sizes)) view.style.setProperty(`--p-${name}`, String(value));
+    const none = { top: 0, bottom: 0 };
+    const last = flowBoxes([article], view, now)[0]?.bottom ?? 0;
+    lines = linesOf(flowBoxes(anchors.elements, view, now).map((b) => b ?? none), scrolled.boxes.map((b) => b ?? none), { flow: last, text: end });
+    pages = pageCount(last, now);
+    // The last page can be scrolled to only if something is at its right edge.
+    endEl.style.left = `${pages * now.view - 1}px`;
+    const long = scrolled.way > 0;
+    tops = pageTops(pages, lines, now);
+    starts = tops.map((top, i) => (long ? placeOf(top, scrolled.way, scrolled.gaps) : i / pages));
+    stale = false;
+  }
+
+  const lastPage = () => pages - 1;
+
+  /** The place that is on the page now. That of the last page is the end of the text only when it was read. */
+  function placeNow(): number {
+    if (page >= lastPage() && Math.max(furthest, read, stayedAt() ?? 0) >= 1) return 1;
+    return unread(page < lastPage() && scrolled.way > 0 ? placeOf(pageTop, scrolled.way, scrolled.gaps) : starts[page], pages);
+  }
+
+  /** An image can fail without a word, or never load because it is out of sight in a wide table. */
+  const PATIENCE = 10_000;
+  /** Images on the last page are still to come, so nobody knows if it is the last one. */
+  const imagesComing = () => page >= lastPage() && performance.now() - shownAt < PATIENCE && scrolled.gaps.some((g) => g.missing > 1 && g.top >= pageTop - 1);
+
+  /** The place where the page ends. */
+  const endNow = () => (page < lastPage() ? Math.min(starts[page + 1], 0.999) : imagesComing() ? starts[page] : 1);
+
+  /** The same as a position in the text (`upTo` of a visit). */
+  function textEnd(): number {
+    if (page >= lastPage()) return anchors.elements.length;
+    const top = tops[page + 1];
+    const i = elementAt(anchors.parents, (n) => boxAt(n) ?? { top: 0, bottom: 0 }, top, lastElement);
+    const box = boxAt(i);
+    return i + (box ? Math.min(1, anchorAt(i, box, top, []).into) : 0);
+  }
+
+  let endTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Nobody turns away from the last page, so this looks again when it was there for long enough, or when its images did not come. */
+  function watchEnd() {
+    clearTimeout(endTimer);
+    if (closed || !sheet || page < lastPage() || (openedAt === null && !visits.length)) return;
+    const due = Math.max(visits.length ? 0 : openedAt! + STAY, imagesComing() ? shownAt + PATIENCE : 0);
+    if (!due) return;
+    endTimer = setTimeout(() => {
+      if (closed) return;
+      renewPlace();
+      if (hasRead()) saveProgress();
+    }, Math.max(0, due - performance.now()) + 20);
+  }
+
+  /** The user writes a note in the text. The keyboard of a phone takes half of the page, and the pages wait until the note is done. */
+  const writing = () => !!popNoteEl && document.activeElement === popNoteEl;
+
+  const pagesFit = () => !!sheet && !!scrollEl && !stale && fits(sheet, { width: scrollEl.clientWidth, height: scrollEl.clientHeight });
+
+  /** Makes the pages anew if they do not fit the text or the view any more. Call this before anything that uses their sizes. */
+  function fitPages() {
+    if (!paged || !sheet || !scrollEl?.clientWidth || printing || pagesFit() || writing()) return;
+    clearTimeout(layTimer);
+    const wide = sheet.view !== scrollEl.clientWidth;
+    stale = true;
+    keepPlace(wide);
+    replacePopover();
+  }
+
+  /** Shows the page that has this position of the scroll layout. */
+  function showTop(top: number) {
+    if (!sheet) return;
+    showPage(top > 0 && top >= scrolled.way - 0.5 ? lastPage() : pageAt(top, pages, lines, sheet));
+    pageTop = top;
+  }
+
+  function showPage(to: number) {
+    if (!sheet || !scrollEl) return;
+    to = Math.max(0, Math.min(lastPage(), to));
+    if (to !== page || !shownAt) shownAt = performance.now();
+    page = to;
+    pageTop = tops[page];
+    scrollEl.scrollLeft = page * sheet.view;
+    if (scrollEl.scrollTop && !writing()) scrollEl.scrollTop = 0;
+    // A link that was clicked keeps the focus, and the browser goes to it when the window comes back.
+    const focused = document.activeElement as HTMLElement | null;
+    if (focused && articleEl?.contains(focused) && !partsInView(focused).length) focused.blur();
+  }
+
+  /** The pages are new, and the text that was on the screen stays there. */
+  function keepPage(newLines: boolean) {
+    const kept = anchor;
+    const first = !sheet;
+    // The pages from before say what was read until now.
+    if (visits.length) read = Math.max(read, stayedAt() ?? 0);
+    layPages();
+    const box = kept && scrolled.boxes[kept.index];
+    if (kept && box) showTop((newLines ? null : topOfAnchor(kept, box, false)) ?? topOfAnchor(kept, box, true)!);
+    else if (swapped && !first) showPage(page);
+    else showTop(progress > 0.001 ? topOf(progress, way(), gaps()) : 0);
+    swapped = false;
+    renewPlace();
+    measureFar();
+    watchEnd();
+  }
+
+  /** The place that the user turned to is another number on the new pages. */
+  function renewPlace() {
+    const last = visits.at(-1);
+    if (last?.end === undefined) return;
+    visits = renew(visits, last.place, endNow(), textEnd(), performance.now());
+    const now = placeNow();
+    visits = renew(visits, now, endNow(), textEnd(), performance.now());
+    if (looking || (Math.abs(now - progress) <= SAME_PLACE && Math.abs(endNow() - last.end) <= SAME_PLACE)) return;
+    progress = now;
+    unsaved = true;
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(saveProgress, 900);
+  }
+
+  let layTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Something changed the height of the text. Several images often come together. */
+  function reflowed() {
+    if (!paged) return;
+    stale = true;
+    clearTimeout(layTimer);
+    layTimer = setTimeout(() => {
+      if (closed || printing) return;
+      if (writing()) return reflowed();
+      fitPages();
+    }, 80);
+  }
+
+  // The lines above the text, which are on the first page too.
+  $effect(() => {
+    void [doc?.title, doc?.author, doc?.site_name, doc?.word_count, doc?.full_text, loadingFull, !highlights.length];
+    untrack(() => sheet && reflowed());
+  });
+
+  /** The user goes to a page. */
+  function turnTo(to: number) {
+    // While the user writes, the note would close, and the next letters would be shortcuts.
+    if (!sheet || !paged || writing()) return;
+    fitPages();
+    to = Math.max(0, Math.min(lastPage(), to));
+    if (to === page && visits.length) return;
+    // The page where the document opened was read too, if it was there for long enough.
+    if (!visits.length && openedAt !== null) visits = visit(visits, placeNow(), openedAt, endNow(), textEnd());
+    openedAt = null;
+    moved = byHand = true;
+    looking = false;
+    if (to !== page) {
+      popover = null;
+      lastMade = null;
+    }
+    showPage(to);
+    holdPlace(gaps());
+    takePlace(gaps());
+  }
+  function turnBy(by: number) {
+    if (!by) return;
+    // This can change the number of the page.
+    fitPages();
+    turnTo(page + by);
+  }
+
+  /** Code goes to a page, for a match or a highlight. Call `jumping` first. */
+  function landOn(to: number) {
+    showPage(to);
+    holdPlace(gaps());
+    takePlace(gaps());
+  }
+
+  /** The page of something in the article: of the first part of it, or of the last one. */
+  function pageOf(what: Element | Range, part: 'first' | 'last' = 'first'): number {
+    fitPages();
+    if (!sheet || !scrollEl) return 0;
+    const table = (what instanceof Element ? what : what.startContainer.parentElement)?.closest('table');
+    const rect = table ? table.getBoundingClientRect() : ([...what.getClientRects()].filter((r) => r.height > 0).at(part === 'first' ? 0 : -1) ?? what.getBoundingClientRect());
+    return Math.floor((rect.left + Math.min(rect.width, sheet.width) / 2 - scrollEl.getBoundingClientRect().left + scrollEl.scrollLeft) / sheet.view);
+  }
+  const findPages = {
+    now: () => {
+      fitPages();
+      return page;
+    },
+    of: (range: Range) => pageOf(range),
+    turnTo: landOn,
+  };
+
+  /** The parts of an element that are on the screen. */
+  function partsInView(el: Element): DOMRect[] {
+    const view = scrollEl!.getBoundingClientRect();
+    return [...el.getClientRects()].filter((r) => r.height > 0 && r.right > view.left && r.left < view.right && r.bottom > view.top && r.top < view.bottom);
+  }
+
+  /** The browser scrolled by itself, as its own find does. The view goes to the whole page that has the middle of it. */
+  function onPagedScroll() {
+    if (!scrollEl || !sheet) return;
+    // A wider view moves the text too. That is no turn, and the pages for it are not there yet.
+    if (!pagesFit()) return fitPages();
+    if (scrollEl.scrollTop && !writing()) scrollEl.scrollTop = 0;
+    if (Math.abs(scrollEl.scrollLeft - page * sheet.view) < 2) return;
+    const to = pageAtMiddle(scrollEl.scrollLeft, pages, sheet);
+    if (to === page || writing()) return void (scrollEl.scrollLeft = page * sheet.view);
+    jumping();
+    landOn(to);
+  }
+
+  /** The Tab key is down. The browser says `focusin` also when the window comes back, and then nobody wants to go there. */
+  let tabbing = false;
+  /** The Tab key goes to a link on another page. The browser shows it with half of that page only. */
+  function onFocusIn(e: FocusEvent) {
+    if (!tabbing || !paged || !sheet || !scrollEl) return;
+    tabbing = false;
+    fitPages();
+    scrollEl.scrollLeft = page * sheet.view;
+    const target = e.target as HTMLElement;
+    if (target.getClientRects().length && !partsInView(target).length) turnTo(pageOf(target));
+  }
+
+  function setLayout(layout: Layout) {
+    if (layout === s.layout) return;
+    app.updateSettings({ layout });
+    // Everything else can be seen.
+    if (s.layout === 'columns' && (scrollEl?.clientWidth ?? 0) < TWO_COLUMNS) app.toast('Two columns need more width, so this shows one');
+  }
+
+  /** Something between this element and the text that can still scroll in this direction, such as a wide table. */
+  function scrollsInside(from: EventTarget | null, dx: number, dy: number): boolean {
+    for (let el = from as HTMLElement | null; el && el !== scrollEl; el = el.parentElement) {
+      const across = Math.abs(dx) > Math.abs(dy);
+      const [at, room, by] = across ? [el.scrollLeft, el.scrollWidth - el.clientWidth, dx] : [el.scrollTop, el.scrollHeight - el.clientHeight, dy];
+      if (room > 1 && (by > 0 ? at < room - 1 : at > 1) && /auto|scroll/.test(getComputedStyle(el)[across ? 'overflowX' : 'overflowY'])) return true;
+    }
+    return false;
+  }
+
+  // Such a listener makes the browser wait before it scrolls, so it is there only while pages show.
+  $effect(() => {
+    if (!paged || !scrollEl) return;
+    const view = scrollEl;
+    view.addEventListener('wheel', onWheel, { passive: false });
+    return () => view.removeEventListener('wheel', onWheel);
+  });
+
+  let wheel: Wheel | null = null;
+  function onWheel(e: WheelEvent) {
+    if (!paged || e.ctrlKey || (e.target as HTMLElement).closest('.pop')) return;
+    const now = performance.now();
+    if (scrollsInside(e.target, e.deltaX, e.deltaY)) {
+      // The rest of this gesture turns no page when the table is at its end.
+      wheel = { at: now, sum: Math.sign(wheelPixels(e)), turned: now, peak: Math.abs(wheelPixels(e)), low: Math.abs(wheelPixels(e)) };
+      return;
+    }
+    // Without this, a push to the side goes back in the history of the browser.
+    e.preventDefault();
+    if (writing()) return;
+    const next = wheelTurn(wheel, wheelPixels(e), now);
+    wheel = next.wheel;
+    turnBy(next.turn);
+  }
+
+  let finger: { x: number; y: number; at: number } | null = null;
+  function onTouchStart(e: TouchEvent) {
+    const [t] = e.touches;
+    const target = e.target as HTMLElement;
+    const free = paged && e.touches.length === 1 && !userSelection() && !target.closest('.pop') && !scrollsInside(target, 1, 0) && !scrollsInside(target, -1, 0);
+    finger = free ? { x: t.clientX, y: t.clientY, at: performance.now() } : null;
+  }
+  function onTouchEnd(e: TouchEvent) {
+    const [from, t] = [finger, e.changedTouches[0]];
+    finger = null;
+    if (from && !userSelection()) turnBy(swipeOf(t.clientX - from.x, t.clientY - from.y, performance.now() - from.at));
+  }
+
+  /** Where the last press began, and if it only closes something or ends a selection. */
+  let press = { x: 0, y: 0, busy: false };
+  let clicks: Clicks = { turned: -Infinity, row: false };
+  /** The next presses of a row would select a word or a paragraph of the new page, and highlight it. */
+  function onPageMouseDown(e: MouseEvent) {
+    clicks = pressEdge(clicks, e.detail);
+    if (paged && clicks.row && !(e.target as HTMLElement).closest('.pop')) e.preventDefault();
+  }
+  /** A click at the edge of the text turns the page. A double click turns one page. */
+  function onPageClick(e: MouseEvent) {
+    if (!paged || !scrollEl || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+    if ((e.target as HTMLElement).closest('a, mark, button, summary, table, input, textarea, video, audio, .pop')) return;
+    const { left, width } = scrollEl.getBoundingClientRect();
+    const by = edgeAt(e.clientX - left, width);
+    if (press.busy) {
+      popover = null;
+      // The next click of this row can turn.
+      if (by) clicks = { ...clicks, row: true };
+      return;
+    }
+    if (!by || Math.hypot(e.clientX - press.x, e.clientY - press.y) > 6 || userSelection()) return;
+    const next = clickEdge(clicks, e.timeStamp);
+    clicks = next.clicks;
+    if (next.turns) turnBy(by);
+  }
+
   $effect(() => {
     if (!articleEl || !scrollEl) return;
     const view = scrollEl;
@@ -497,6 +881,11 @@
     let later: ReturnType<typeof setTimeout>;
     const look = () => {
       clearTimeout(later);
+      if (printing) return;
+      if (paged) {
+        if (!pagesFit()) reflowed();
+        return;
+      }
       // While the text scrolls, by a jump or by the keys, this would stop it. Each step of the scroll takes the place anew.
       const lines = view.clientWidth !== shownWidth;
       if (lines || performance.now() - scrolledAt > 200) keepPlace(lines);
@@ -507,12 +896,39 @@
     watch.observe(articleEl);
     return () => {
       clearTimeout(later);
+      clearTimeout(layTimer);
       watch.disconnect();
     };
   });
+  let articleNow: HTMLElement | undefined;
+  let layoutNow: string | false = false;
   $effect(() => {
     void typography;
-    untrack(() => articleEl && keepPlace(true));
+    const layout = paged && s.layout;
+    const article = articleEl;
+    untrack(() => {
+      if (!article) return;
+      stale = true;
+      const other = layoutNow !== layout;
+      layoutNow = layout;
+      if (articleNow !== article) {
+        // It came just now, and has no pages yet. When the document opens, `restorePlace` makes them.
+        articleNow = article;
+        sheet = null;
+        if (paged && restored) tick().then(() => !closed && keepPlace(true));
+        return;
+      }
+      if (other) {
+        // What counts as read is another rule now. After a jump, nothing counts until the user goes on.
+        read = Math.max(read, stayedAt() ?? 0);
+        const reading = openedAt !== null || visits.length > 0;
+        forgetVisits();
+        if (reading) openedAt = performance.now();
+        storedImages.show(article, scrollEl ?? null, paged);
+      }
+      keepPlace(true);
+      replacePopover();
+    });
   });
 
   // ------------------------------------------------------------ the furthest place
@@ -523,12 +939,21 @@
   const jumpTarget = $derived(!canJump ? null : offer === 'back' ? 'back' : Math.abs(furthest - progress) > SAME_PLACE ? 'furthest' : null);
   const jumpLabel = $derived(jumpTarget === 'back' ? `Back to where you were (${percent(cameFrom)})` : jumpTarget ? `Jump to furthest (${percent(furthest)})` : null);
 
+  /** Call this when the text or the layout is a new one. */
+  function measureFar() {
+    if (scrollEl) far = farOf(isPdf() ? null : sheet ? 1 / Math.max(1, lastPage()) : screenOf(scrollEl.clientHeight, way(), gaps()));
+  }
+
   /** Goes to the furthest place, or back from there. Each one offers the other, so that a jump by mistake costs nothing. */
   function jump() {
     if (!jumpTarget) return;
     const back = jumpTarget === 'back';
-    const to = back ? cameFrom : furthest;
-    if (!back) cameFrom = progress;
+    let to = back ? cameFrom : furthest;
+    const toEnd = back ? cameFromEnd : reachesLast(to, starts);
+    if (!back) {
+      cameFrom = progress;
+      cameFromEnd = !!sheet && page === lastPage();
+    }
     // The arrow keys go on from the paragraphs on the screen.
     blocks[focusIdx]?.classList.remove('focused');
     focusIdx = -1;
@@ -537,12 +962,19 @@
     jumping();
     // The user knows this place, so it is saved at once. It is not read again only because the reader is there.
     looking = false;
+    fitPages();
     const waiting = gaps();
-    scrollToPlace(to, waiting);
+    if (sheet && toEnd) showPage(lastPage());
+    else scrollToPlace(to, waiting);
     holdPlace(waiting);
+    if (sheet) {
+      to = placeNow();
+      // There is no page after it to turn to, so the time there counts.
+      if (page === lastPage()) openedAt = performance.now();
+    }
     landed = to;
     setProgress(to, waiting);
-    offer = !back ? 'back' : furthest - to > FAR ? 'furthest' : null;
+    offer = !back ? 'back' : furthest - to > far ? 'furthest' : null;
     // Without this, the space bar would press the button again, which goes back now.
     tick().then(() => scrollEl?.focus({ preventScroll: true }));
   }
@@ -593,15 +1025,20 @@
   function forgetVisits() {
     visits = [];
     byHand = false;
+    openedAt = null;
   }
 
   /** Takes the place on the screen as one that the user scrolled to, in a text that came just now. */
   function measurePlace() {
     looking = false;
     byHand = true;
+    // The pages are still those of the old text.
+    stale = true;
+    if (paged) keepPlace(true);
     const waiting = gaps();
     holdPlace(waiting);
     takePlace(waiting);
+    measureFar();
   }
 
   /** Call this before code scrolls to a match or a highlight. The place before is saved, and the new one only when the user scrolls on. */
@@ -619,7 +1056,11 @@
   const onInput = () => (lastInput = performance.now());
   /** Only what can scroll the text: a click on a button beside it is no scroll. */
   const onText = (e: Event) => !!scrollEl?.contains(e.target as Node) && onInput();
-  const onScrollKey = (e: KeyboardEvent) => SCROLL_KEYS.includes(e.key) && !isTyping(e) && onInput();
+  const onScrollKey = (e: KeyboardEvent) => {
+    onAfterPrint(true);
+    tabbing = e.key === 'Tab' && !e.metaKey && !e.ctrlKey && !e.altKey;
+    if (SCROLL_KEYS.includes(e.key) && !isTyping(e)) onInput();
+  };
 
   /** Looks if this scroll is one of the user. After the first, all are, until the next jump. */
   function lookForHand() {
@@ -629,6 +1070,8 @@
   }
 
   function onScroll() {
+    if (printing) return;
+    if (paged) return onPagedScroll();
     // The scroll of a new layout can come before the observer.
     if (scrollEl?.clientWidth !== shownWidth) return keepPlace(true);
     if (Math.abs(scrollEl.scrollTop - placed) < 1) return;
@@ -641,7 +1084,8 @@
   }
 
   function takePlace(waiting: Gap[]) {
-    if (scrollEl && restored) setProgress(placeOf(scrollEl.scrollTop, way(), waiting), waiting);
+    if (sheet) setProgress(placeNow(), waiting);
+    else if (scrollEl && restored) setProgress(placeOf(scrollEl.scrollTop, way(), waiting), waiting);
   }
 
   function setProgress(p: number, waiting: Gap[]) {
@@ -649,14 +1093,15 @@
     if (byHand && scrollEl) {
       // Who reads on without a pause never waits for a save, so what was read until now is noted at each step.
       read = Math.max(read, stayedAt() ?? 0);
-      visits = visit(visits, p, performance.now());
+      visits = visit(visits, p, performance.now(), sheet ? endNow() : undefined, sheet ? textEnd() : undefined);
       screen = screenOf(scrollEl.clientHeight, way(), waiting);
     }
     // The user is there without the button, or went on from where it led.
-    if (offer === 'furthest' ? furthest - p <= FAR : Math.abs(p - landed) > FAR) offer = null;
+    if (offer === 'furthest' ? furthest - p <= far : Math.abs(p - landed) > FAR) offer = null;
     // Not while the user writes in it: focus alone can scroll the text on a phone, and what comes next would go nowhere.
     if (document.activeElement !== popNoteEl && (popNoteEl?.value ?? '') === (active ? (draftOf('highlight', active.id)?.text ?? active.note ?? '') : '')) popover = null;
     clearTimeout(saveTimer);
+    watchEnd();
     if (looking) return;
     unsaved = true;
     saveTimer = setTimeout(saveProgress, 900);
@@ -664,21 +1109,32 @@
 
   /** How far the user read by now, or null. */
   function stayedAt(): number | null {
+    if (sheet) {
+      // Nobody turns away from the last page, so it counts from the time when the document opened there.
+      const onLast = !visits.length && openedAt !== null && page === lastPage();
+      return readPage(onLast ? visit([], starts[page], openedAt!, endNow()) : visits, performance.now());
+    }
     const stayed = readUpTo(visits, screen, performance.now());
     return atTheEnd(visits, Math.max(stayed ?? 0, read, furthest), screen) ? 1 : stayed;
   }
 
+  /** The user stayed, and that says more than what was saved. */
+  const hasRead = () => (stayedAt() ?? 0) > furthest || (!!sheet && visits.length > 0 && placeNow() - progress > SAME_PLACE);
+
   function saveProgress() {
     clearTimeout(saveTimer);
-    if (looking) return;
+    // Who stays on the last page, where the document opened, has read it without a scroll.
+    if (looking && stayedAt() === null) return;
+    looking = false;
     read = Math.max(read, stayedAt() ?? 0);
+    if (sheet && (visits.length || stayedAt() !== null)) progress = placeNow();
     reached = Math.max(reached, read);
     app.progressSave = api.saveProgress(id, progress, read, feedText).catch(() => {});
     read = 0;
     unsaved = false;
     const last = visits.at(-1);
     // The place counts as read when the user stays.
-    if (last && !closed) saveTimer = setTimeout(() => (stayedAt() ?? 0) > furthest && saveProgress(), Math.max(0, last.at + STAY - performance.now()) + 20);
+    if (last && !closed) saveTimer = setTimeout(() => hasRead() && saveProgress(), Math.max(0, last.at + STAY - performance.now()) + 20);
   }
 
   /**
@@ -716,7 +1172,7 @@
       if (narrow.current) setPanel(null);
       typeOpen = false;
       const tell = (state: FindState) => (found = state);
-      finder ??= pdfView?.find(tell) ?? new ArticleFinder(() => articleEl, () => scrollEl, tell, jumping);
+      finder ??= pdfView?.find(tell) ?? new ArticleFinder(() => articleEl, () => scrollEl, tell, jumping, () => (sheet ? findPages : null));
       flushSync(() => (findOpen = true));
     }
     findBar?.focus();
@@ -863,7 +1319,7 @@
     if (!lastMade || !view) return null;
     const seen = [...scrollEl!.querySelectorAll(`mark[data-hid="${lastMade}"]`)].some((mark) => {
       const { top, bottom } = mark.getBoundingClientRect();
-      return bottom > view.top && top < view.bottom;
+      return bottom > view.top && top < view.bottom && (!sheet || partsInView(mark).length > 0);
     });
     return seen ? lastMade : null;
   }
@@ -891,14 +1347,36 @@
     const mark = scrollEl?.querySelector<HTMLElement>(`mark[data-hid="${hid}"]`);
     if (!mark || !scrollEl) return;
     if (narrow.current) setPanel(null);
-    const m = mark.getBoundingClientRect();
+    if (sheet && !visiblePart(hid)) {
+      jumping();
+      landOn(pageOf(mark));
+    }
+    // A mark can go on in the next column, and only a part of it is on this page.
+    const m = (sheet && visiblePart(hid)) || mark.getBoundingClientRect();
     const c = scrollEl.getBoundingClientRect();
     popover = {
       hid,
       x: Math.max(8, Math.min(m.left - c.left, scrollEl.clientWidth - 308)) + scrollEl.scrollLeft,
       y: m.bottom - c.top + scrollEl.scrollTop + 8,
     };
-    if (focusNote) tick().then(() => popNoteEl?.focus());
+    tick().then(() => {
+      // A page does not scroll, so the popover has to fit on it: above the mark, or else at the bottom.
+      if (sheet && popover && popEl && scrollEl) {
+        const room = scrollEl.clientHeight - popEl.offsetHeight - 8;
+        const over = m.top - c.top - popEl.offsetHeight - 8;
+        if (popover.y > room) popover.y = over >= 8 ? over : Math.max(8, room);
+      }
+      if (focusNote) popNoteEl?.focus();
+    });
+  }
+
+  const visiblePart = (hid: string) => [...(articleEl?.querySelectorAll(`mark[data-hid="${hid}"]`) ?? [])].flatMap(partsInView)[0];
+
+  /** The text moved under the popover. It goes with its mark, or closes. */
+  function replacePopover() {
+    if (!popover || !articleEl || !scrollEl) return;
+    if (visiblePart(popover.hid)) showPopover(popover.hid);
+    else popover = null;
   }
 
   /** The text that the user selected. The find can select a match too, and that is not to be highlighted. */
@@ -932,9 +1410,13 @@
   let touchRange = $state.raw<Range | null>(null);
 
   function onPress(e: PointerEvent) {
+    onAfterPrint(true);
+    tabbing = false;
     byTouch = e.pointerType === 'touch';
     // On the text or its scroll bar.
     pressed = !!scrollEl?.contains(e.target as Node);
+    press = { x: e.clientX, y: e.clientY, busy: !!popover || printOpen || !!userSelection() || (shortBar.current && typeOpen) };
+    if (!(e.target as HTMLElement).closest?.('.print-wrap')) printOpen = false;
     onText(e);
     onButton = !!(e.target as HTMLElement).closest?.('.touch-highlight');
   }
@@ -972,6 +1454,7 @@
   /** An image that does not load leaves no gap, only its description. */
   function onImageError(e: Event) {
     if (e.target instanceof HTMLImageElement && !storedImages.retry(e.target)) e.target.classList.add('missing');
+    reflowed();
   }
 
   function onArticleClick(e: MouseEvent) {
@@ -984,17 +1467,34 @@
 
   // ------------------------------------------------------------ keyboard
 
-  function setFocus(i: number) {
+  function setFocus(i: number, back = false) {
     lastMade = null;
     blocks[focusIdx]?.classList.remove('focused');
     focusIdx = Math.max(0, Math.min(i, blocks.length - 1));
     const el = blocks[focusIdx];
     el?.classList.add('focused');
-    el?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    if (sheet) {
+      // Up from the text after it: the end of a long paragraph comes first.
+      if (el && !partsInView(el).length) turnTo(pageOf(el, back ? 'last' : 'first'));
+    } else el?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
   }
 
   function moveFocus(delta: number) {
     if (!blocks.length || !scrollEl) return;
+    if (sheet) {
+      fitPages();
+      const now = blocks[focusIdx];
+      const view = scrollEl.getBoundingClientRect();
+      if (!now || !partsInView(now).length) {
+        // The user turned the page, so it goes on from there. A page can have the middle of one long paragraph only.
+        const here = blocks.findIndex((b) => partsInView(b).length > 0);
+        return here < 0 ? turnBy(delta) : setFocus(here);
+      }
+      const parts = [...now.getClientRects()].filter((r) => r.height > 0);
+      // The paragraph goes on before or after this page.
+      if (delta > 0 ? parts.at(-1)!.left >= view.right : parts[0].right <= view.left) return turnBy(delta);
+      return setFocus(focusIdx + delta, delta < 0);
+    }
     if (focusIdx < 0) {
       const top = scrollEl.getBoundingClientRect().top;
       const first = blocks.findIndex((b) => b.getBoundingClientRect().bottom > top + 40);
@@ -1068,9 +1568,14 @@
   function onKey(e: KeyboardEvent) {
     if (app.dialogOpen) return;
     // From the find bar, the key goes to the find of the browser.
-    if (isFindKey(e) && canFind && !(findOpen && findBar?.hasFocus())) {
+    if (isFindKey(e, MAC) && canFind && !(findOpen && findBar?.hasFocus())) {
       e.preventDefault();
       openFind();
+      return;
+    }
+    if (isPrintKey(e, MAC) && canPrint) {
+      e.preventDefault();
+      if (!e.repeat) print();
       return;
     }
     if (isTyping(e)) {
@@ -1085,11 +1590,27 @@
       return;
     }
     if (!action || !doc) return;
+    // A player has uses for the arrows and the space bar.
+    if ((e.key === ' ' || e.key.startsWith('Arrow')) && (e.target as HTMLElement).closest?.('video, audio')) return;
+    if (e.shiftKey && e.key.startsWith('Arrow') && userSelection()) return;
+    if (action === 'reading.nextPage' || action === 'reading.previousPage' || action === 'reading.firstPage' || action === 'reading.lastPage') {
+      // Else the browser scrolls. With Shift, a key makes the selection longer. The space bar presses a button that has the focus.
+      if (!paged || (e.shiftKey && e.key !== ' ') || (e.key === ' ' && (e.target as HTMLElement).closest('button, a, summary'))) return;
+      e.preventDefault();
+      if (action === 'reading.nextPage') turnBy(1);
+      else if (action === 'reading.previousPage') turnBy(-1);
+      else {
+        fitPages();
+        turnTo(action === 'reading.firstPage' ? 0 : lastPage());
+      }
+      return;
+    }
     // Escape can also have a use outside the page, such as the end of full screen.
     if (e.key !== 'Escape') e.preventDefault();
     switch (action) {
       case 'reading.back':
         if (popover) popover = null;
+        else if (printOpen) printOpen = false;
         else if (typeOpen) typeOpen = false;
         else if (findOpen) closeFind();
         else if (narrow.current && panel) setPanel(null);
@@ -1163,6 +1684,13 @@
           app.updateSettings({ autoHighlight: on });
           if (s.autoHighlight === on) app.toast(`Auto highlighting ${on ? 'on' : 'off'}`);
         }
+        break;
+      case 'reading.layout':
+        if (isArticle) setLayout(nextLayout(s.layout));
+        else if (doc.category === 'pdf') app.toast('A PDF has its own pages');
+        break;
+      case 'reading.print':
+        print();
         break;
       case 'reading.panel':
         setPanel(panel ? null : 'info');
@@ -1258,11 +1786,114 @@
   }
 
   function downloadNotebook() {
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(new Blob([markdown()], { type: 'text/markdown' }));
-    a.download = `${doc?.title ?? 'notebook'}.md`;
-    a.click();
-    URL.revokeObjectURL(a.href);
+    saveFile(new Blob([markdown()], { type: 'text/markdown' }), `${doc?.title ?? 'notebook'}.md`);
+  }
+
+  // ------------------------------------------------------------ print
+
+  const canPrint = $derived(isArticle ? 'article' : doc?.category === 'pdf' && pdfData ? 'file' : null);
+  let printOpen = $state(false);
+  /** A print waits for its images or its file. */
+  let preparing = false;
+  /** The browser lays the article out for paper, and nothing of that is about the reader on the screen. */
+  let printing = false;
+  let prints = 0;
+  let beforePrint = { top: 0, title: '' };
+  /** The notes of the highlights, at the end of the paper. Also those that the server does not have yet. */
+  const printNotes = $derived(highlights.map((h) => ({ id: h.id, note: (draftOf('highlight', h.id)?.text ?? h.note ?? '').trim() })).filter((h) => h.note));
+
+  // Says to the styles in `app.css` that the article is what prints, also when the user prints with the menu of the browser.
+  $effect(() => {
+    if (canPrint !== 'article') return;
+    document.documentElement.dataset.print = 'article';
+    // The margins of the sheet. No selector can say for which page they are, and lists print as before.
+    const sheetStyle = document.createElement('style');
+    sheetStyle.textContent = '@page { margin: 18mm 17mm; }';
+    document.head.append(sheetStyle);
+    return () => {
+      delete document.documentElement.dataset.print;
+      sheetStyle.remove();
+    };
+  });
+
+  // The number of a note is after its highlight. It is an attribute, so the text and its offsets stay as they are.
+  $effect(() => {
+    void [articleHtml, highlights];
+    if (!articleEl) return;
+    for (const mark of articleEl.querySelectorAll<HTMLElement>('mark[data-ref]')) delete mark.dataset.ref;
+    printNotes.forEach(({ id }, i) => {
+      const last = [...articleEl!.querySelectorAll<HTMLElement>(`mark[data-hid="${id}"]`)].at(-1);
+      if (last) last.dataset.ref = String(i + 1);
+    });
+  });
+
+  async function print(plain = false) {
+    printOpen = false;
+    if (preparing) return;
+    preparing = true;
+    try {
+      if (canPrint === 'file' && doc) await printFile(doc);
+      else if (canPrint === 'article' && articleEl) await printArticle(articleEl, plain);
+    } catch (e) {
+      app.error(e);
+    } finally {
+      preparing = false;
+    }
+  }
+
+  async function printFile(of: Doc) {
+    const { title } = of;
+    // The viewer took the bytes that were loaded.
+    const file = new Blob([await api.fileData(of)], { type: 'application/pdf' });
+    if (closed || (await printPdf(file)) || closed) return;
+    app.toast('Margin cannot print a PDF here. Download it and print it with another app.', 'info', undefined, { label: 'Download', run: () => saveFile(file, `${title}.pdf`) });
+  }
+
+  async function printArticle(article: HTMLElement, plain: boolean) {
+    const slow = setTimeout(() => app.toast('Loading the images'), 700);
+    await Promise.race([storedImages.all(article), new Promise((done) => setTimeout(done, 15_000))]);
+    clearTimeout(slow);
+    if (!closed && !(await printPage(plain))) app.toast('Margin cannot print here', 'error');
+  }
+
+  function onBeforePrint() {
+    if (canPrint !== 'article' || !scrollEl) return;
+    printBegins();
+    // The end of the last print may not have come.
+    if (!printing) beforePrint = { top: scrollEl.scrollTop, title: document.title };
+    printing = true;
+    prints++;
+    // The name of the file, for a print to PDF.
+    document.title = doc!.title;
+    // What is not there yet can still come for the preview of some browsers.
+    storedImages.all(articleEl!);
+  }
+
+  /**
+   * Also at the next input: in some browsers and in the app, `afterprint` never comes. The layout is the one of the screen again by
+   * then, and the place is put back only once, because the input can scroll.
+   */
+  function onAfterPrint(input = false) {
+    if (!printing) return;
+    document.title = beforePrint.title;
+    const ended = prints;
+    const back = () => {
+      if (closed || !scrollEl) return;
+      if (sheet) scrollEl.scrollLeft = page * sheet.view;
+      else putAt(beforePrint.top);
+    };
+    back();
+    requestAnimationFrame(() => {
+      if (!input) back();
+      // The events of the layout for paper come before this.
+      setTimeout(() => {
+        // The next print can have begun by now.
+        if (prints !== ended) return;
+        printing = false;
+        if (!input) back();
+        if (paged && !pagesFit()) reflowed();
+      });
+    });
   }
 
   async function jumpTo(h: Highlight) {
@@ -1275,7 +1906,8 @@
     } else {
       const mark = articleEl?.querySelector<HTMLElement>(`mark[data-hid="${h.id}"]`);
       if (mark) jumping();
-      mark?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      if (mark && sheet) landOn(pageOf(mark));
+      else mark?.scrollIntoView({ block: 'center', behavior: 'smooth' });
       if (mark) marks = [mark];
     }
     for (const m of marks) m.classList.add('flash');
@@ -1287,13 +1919,13 @@
   }
 </script>
 
-<svelte:window onkeydown={onKey} onkeydowncapture={onScrollKey} onwheelcapture={onText} ontouchmovecapture={onText} onpointerdowncapture={onPress} onpointerupcapture={() => (pressed = false)} onpointercancelcapture={() => (pressed = false)} onpointermovecapture={(e) => !e.buttons && (pressed = false)} />
+<svelte:window onbeforeprint={onBeforePrint} onafterprint={() => onAfterPrint()} onkeydown={onKey} onfocus={() => onAfterPrint()} onkeyupcapture={() => (tabbing = false)} onkeydowncapture={onScrollKey} onwheelcapture={(e) => (onAfterPrint(true), onText(e))} ontouchmovecapture={onText} onpointerdowncapture={onPress} onpointerupcapture={() => (pressed = false)} onpointercancelcapture={() => (pressed = false)} onpointermovecapture={(e) => !e.buttons && (pressed = false)} />
 <svelte:document onselectionchange={onSelectionChange} />
 
 {#snippet highlightPopover()}
   {#if popover && active}
     <!-- svelte-ignore a11y_no_static_element_interactions -->
-    <div class="pop card" style="left:{popover.x}px; top:{popover.y}px" onmouseup={(e) => e.stopPropagation()}>
+    <div class="pop card" bind:this={popEl} style="left:{popover.x}px; top:{popover.y}px" onmouseup={(e) => e.stopPropagation()}>
       {#key active.id}
         <NoteField kind="highlight" of={active.id} stored={active.note} send={saveHighlightNote} rows={3} placeholder="Add a note…" bind:element={popNoteEl} ondone={() => (popover = null)} />
       {/key}
@@ -1328,6 +1960,8 @@
     {#if canFind}<button onclick={() => fromMenu(openFind)}><Search size={16} /> Find in document</button>{/if}
     <button onclick={() => fromMenu(favorite)}><Heart size={16} /> {doc.tags.includes('favorite') ? 'Remove from favorites' : 'Add to favorites'}</button>
     {#if doc.url}<button onclick={() => fromMenu(() => openExternal(doc.url!))}><ExternalLink size={16} /> Open the original</button>{/if}
+    {#if canPrint}<button onclick={() => fromMenu(() => print())}><Printer size={16} /> Print</button>{/if}
+    {#if canPrint === 'article' && highlights.length}<button onclick={() => fromMenu(() => print(true))}><Printer size={16} /> Print without annotations</button>{/if}
     {#if !deleteInBar}<button onclick={() => fromMenu(remove)}><Trash2 size={16} /> Delete</button>{/if}
   </div>
   {#if doc.category === 'pdf'}<div class="stepper"><span>Zoom</span>{@render zoomButtons()}</div>{/if}
@@ -1342,6 +1976,13 @@
       <div class="type card">
         {#if shortBar.current && doc}{@render shortBarActions(doc)}{/if}
         <ThemeChoice />
+        {#if isArticle}
+          <div class="seg" role="group" aria-label="Layout">
+            {#each Object.entries(LAYOUTS) as [layout, label] (layout)}
+              <button class={{ on: s.layout === layout }} aria-pressed={s.layout === layout} title={app.withKey('Layout', 'reading.layout')} onclick={() => setLayout(layout as Layout)}>{label}</button>
+            {/each}
+          </div>
+        {/if}
         <div class="seg">
           {#each ['serif', 'sans', 'mono'] as const as f}
             <button class:on={s.font === f} onclick={() => app.updateSettings({ font: f })}>{f === 'serif' ? 'Serif' : f === 'sans' ? 'Sans' : 'Mono'}</button>
@@ -1398,6 +2039,17 @@
           <button class="icon-btn" class:fav={doc.tags.includes('favorite')} title={app.withKey('Favorite', 'reading.favorite')} onclick={favorite}><Heart size={15} /></button>
           {#if doc.url}
             <button class="icon-btn" title={app.withKey('Open the original', 'reading.original')} onclick={() => openExternal(doc!.url!)}><ExternalLink size={15} /></button>
+          {/if}
+          {#if canPrint}
+            <div class="type-wrap print-wrap">
+              <button class={['icon-btn', printOpen && 'active']} title="Print ({app.keyOf('reading.print') || PRINT_KEY})" aria-expanded={printOpen} onclick={() => (canPrint === 'article' && (highlights.length || doc?.note) ? (printOpen = !printOpen) : print())}><Printer size={15} /></button>
+              {#if printOpen}
+                <div class="type card more print-menu">
+                  <button onclick={() => print()}>Print</button>
+                  <button onclick={() => print(true)}>Print without annotations</button>
+                </div>
+              {/if}
+            </div>
           {/if}
           <button class="icon-btn" title={app.withKey('Delete', 'reading.delete')} onclick={remove}><Trash2 size={15} /></button>
           <span class="sep"></span>
@@ -1472,15 +2124,19 @@
         {#if doc.url}<span class="addr">{doc.url}</span>{/if}
       </div>
     {:else if doc}
-      <div class="scroll" tabindex="-1" bind:this={scrollEl} onscroll={onScroll}>
-        <div class="page" style="max-width:{s.width}px; --rf:{fontFamily}; --rs:{s.fontSize}px; --rl:{s.lineHeight}">
+      <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+      <div class={['scroll', paged && 'paged']} tabindex="-1" bind:this={scrollEl} onscroll={onScroll} onmousedown={onPageMouseDown} ontouchstart={onTouchStart} ontouchend={onTouchEnd} onclick={onPageClick}>
+        <div class="page" bind:this={pageEl} style="max-width:{s.width}px; --rf:{fontFamily}; --rs:{s.fontSize}px; --rl:{s.lineHeight}">
           <header>
             <h1>{doc.title}</h1>
             <div class="by">
               {#if doc.author}<span>{doc.author}</span>{/if}
               {#if doc.site_name}<span>{doc.site_name}</span>{/if}
-              {#if doc.word_count}<span>{readingTime(doc.word_count)}</span>{/if}
+              {#if doc.word_count}<span class="screen-only">{readingTime(doc.word_count)}</span>{/if}
+              <span class="paper">{doc.published_at ? publishedInWords(doc.published_at) : `Saved ${publishedInWords(doc.saved_at)}`}</span>
             </div>
+            {#if doc.url}<p class="paper paper-url">{doc.url}</p>{/if}
+            {#if (draftOf('document', id)?.text ?? doc.note ?? '').trim()}<p class="paper paper-note">{draftOf('document', id)?.text ?? doc.note}</p>{/if}
           </header>
           {#if loadingFull && feedText}
             <p class="full-text" role="status">Loading the full article…</p>
@@ -1490,7 +2146,10 @@
             </p>
           {/if}
           <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-          <div class="article" bind:this={articleEl} ontogglecapture={() => findOpen && finder?.refresh()} onmouseup={onMouseUp} onclick={onArticleClick} onerrorcapture={onImageError}></div>
+          <div class="article" bind:this={articleEl} ontogglecapture={() => {
+            if (findOpen) finder?.refresh();
+            reflowed();
+          }} onloadcapture={reflowed} onfocusin={onFocusIn} onmouseup={onMouseUp} onclick={onArticleClick} onerrorcapture={onImageError}></div>
           {#if !doc.content_html}
             <div class="empty">
               <strong>There is no saved text for this document</strong>
@@ -1498,15 +2157,31 @@
               {#if doc.url}<button class="btn" onclick={() => openExternal(doc!.url!)}><ExternalLink size={14} /> Open the original</button>{/if}
             </div>
           {/if}
+          {#if printNotes.length}
+            <section class="paper paper-notes">
+              <h2>Notes</h2>
+              <ol>
+                {#each printNotes as { id, note } (id)}<li>{note}</li>{/each}
+              </ol>
+            </section>
+          {/if}
         </div>
+        <i class="end" bind:this={endEl}></i>
 
         {@render highlightPopover()}
       </div>
+      {#if paged}
+        <div class="pager" inert={covered}>
+          <button class="icon-btn" title="Previous page (←)" aria-label="Previous page" disabled={page === 0} onclick={() => turnBy(-1)}><ChevronLeft size={18} /></button>
+          <span role="status" aria-label="Page {page + 1} of {pages}">{page + 1} of {pages}</span>
+          <button class="icon-btn" title="Next page (→)" aria-label="Next page" disabled={page >= pages - 1} onclick={() => turnBy(1)}><ChevronRight size={18} /></button>
+        </div>
+      {/if}
     {/if}
   </div>
 
   {#if touchRange}
-    <button class="btn primary touch-highlight" onclick={highlightTouched}><Highlighter size={16} /> Highlight</button>
+    <button class={['btn primary touch-highlight', paged && 'above-pager']} onclick={highlightTouched}><Highlighter size={16} /> Highlight</button>
   {/if}
 
   {#if panel && doc}
@@ -1826,6 +2501,108 @@
     -webkit-user-select: text;
     cursor: auto;
   }
+  .end,
+  .paper {
+    display: none;
+  }
+
+  /*
+   * The paged layouts. The columns go on to the right, and `Reader.svelte` moves the view over them. `--p-…` are the sizes that
+   * `sheetOf` chose. Only for the screen: paper has the text of the scroll layout.
+   */
+  @media screen {
+    .paged {
+      overflow: hidden;
+      overscroll-behavior: none;
+      touch-action: pan-y pinch-zoom;
+    }
+    .paged .page {
+      box-sizing: content-box;
+      width: var(--p-width);
+      max-width: none !important;
+      height: var(--p-height);
+      margin: 0;
+      padding: var(--p-above) 0 0 calc(var(--p-gap) / 2);
+      column-count: var(--p-columns);
+      column-gap: var(--p-gap);
+      column-fill: auto;
+      orphans: 2;
+      widows: 2;
+    }
+    .paged .end {
+      display: block;
+      position: absolute;
+      top: 0;
+      width: 1px;
+      height: 1px;
+    }
+    .paged header {
+      break-inside: avoid;
+    }
+    .paged .article :global(:is(h1, h2, h3, h4, h5, h6)) {
+      break-after: avoid;
+      break-inside: avoid;
+    }
+    .paged .article :global(figure) {
+      break-inside: avoid;
+    }
+    .paged .article :global(:is(img, video)) {
+      max-height: calc(var(--p-height) - 2em);
+      object-fit: contain;
+      break-inside: avoid;
+    }
+    .paged .article :global(figure :is(img, video)) {
+      max-height: calc(var(--p-height) - 6em);
+    }
+    /* A box that scrolls cannot go on in the next column. Long code can, so its lines wrap. A table scrolls in itself. */
+    .paged .article :global(pre) {
+      overflow: visible;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      box-decoration-break: clone;
+      -webkit-box-decoration-break: clone;
+    }
+    .paged .article :global(table) {
+      max-height: calc(var(--p-height) - 1em);
+      overflow: auto;
+    }
+  }
+  .pager {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    padding: 3px 10px 5px;
+    color: var(--muted);
+    font-size: 12.5px;
+    font-variant-numeric: tabular-nums;
+  }
+  .pager span {
+    min-width: 84px;
+    text-align: center;
+  }
+  .pager .icon-btn {
+    width: 44px;
+  }
+  .pager .icon-btn:disabled {
+    opacity: 0.35;
+    cursor: default;
+  }
+  .print-menu {
+    width: 210px;
+    margin: 0;
+    padding: 6px;
+    gap: 0;
+    border-bottom: 1px solid var(--border);
+  }
+  .print-menu button {
+    height: 32px;
+    border-radius: 6px;
+  }
+  .print-menu button:hover {
+    background: var(--accent-soft);
+  }
+
   header h1 {
     margin: 0 0 12px;
     font-family: var(--rf);
@@ -1834,6 +2611,7 @@
     letter-spacing: -0.02em;
     font-weight: 700;
     text-wrap: balance;
+    overflow-wrap: break-word;
   }
   .by {
     display: flex;
@@ -2242,7 +3020,6 @@
     }
     header h1 {
       font-size: calc(var(--rs) * 1.5);
-      overflow-wrap: break-word;
     }
     .type {
       top: 44px;
@@ -2254,6 +3031,15 @@
       flex-wrap: wrap;
       justify-content: center;
     }
+  }
+  /* The bar has no room for it beside the panel. The command palette and the key have it. */
+  @media (max-width: 1050px) {
+    .with-panel .print-wrap {
+      display: none;
+    }
+  }
+  .above-pager {
+    bottom: calc(64px + env(safe-area-inset-bottom, 0px));
   }
   @media (max-width: 760px), (pointer: coarse) {
     .moves .icon-btn,
@@ -2286,6 +3072,133 @@
     }
     dl {
       align-items: center;
+    }
+  }
+
+  /* Paper. The colours and what is left out are in `app.css`. The sizes of the reader are for a screen, so paper has its own. */
+  @media print {
+    .paper {
+      display: block;
+    }
+    .by .paper {
+      display: inline;
+    }
+    /* Without an author and a site, the date is the first that prints. */
+    .by .screen-only:first-child + .paper::before {
+      content: none;
+    }
+    .screen-only,
+    .full-text,
+    :global([data-print='plain']) :is(.paper-note, .paper-notes) {
+      display: none;
+    }
+    .page {
+      --rf: var(--serif) !important;
+      --rs: 11.5pt !important;
+      --rl: 1.5 !important;
+      max-width: none !important;
+      padding: 0;
+    }
+    header {
+      break-inside: avoid;
+    }
+    .paper-url {
+      margin: -14px 0 20px;
+      color: var(--muted);
+      font-size: 9pt;
+      overflow-wrap: anywhere;
+    }
+    .paper-note {
+      margin: 0 0 22px;
+      padding: 2px 0 2px 12px;
+      border-left: 2px solid var(--border-strong);
+      font: italic 11pt/1.45 var(--serif);
+      color: var(--article);
+      white-space: pre-wrap;
+    }
+    .paper-notes {
+      margin-top: 26px;
+      padding-top: 8px;
+      border-top: 1px solid var(--border-strong);
+      font: 10.5pt/1.45 var(--serif);
+      color: var(--article);
+    }
+    .paper-notes h2 {
+      margin: 6px 0 8px;
+      font-size: 13pt;
+      break-after: avoid;
+    }
+    .paper-notes ol {
+      margin: 0;
+      padding-left: 24px;
+    }
+    .paper-notes li {
+      margin-bottom: 6px;
+      white-space: pre-wrap;
+      break-inside: avoid;
+    }
+    .article {
+      orphans: 3;
+      widows: 3;
+    }
+    .article :global(:is(h1, h2, h3, h4, h5, h6)) {
+      break-after: avoid;
+      break-inside: avoid;
+    }
+    .article :global(:is(figure, img, video, tr)) {
+      break-inside: avoid;
+    }
+    .article :global(:is(img, video)) {
+      max-height: 21cm;
+      object-fit: contain;
+      border-radius: 0;
+    }
+    .article :global(:is(video, audio)) {
+      display: none;
+    }
+    .article :global(pre) {
+      overflow: visible;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+    .article :global(table) {
+      display: table;
+      width: 100%;
+      margin-bottom: 1.2em;
+      overflow: visible;
+    }
+    /* Paper does not scroll, so a wide table gets narrow columns, and breaks a word before it loses a column. */
+    .article :global(:is(td, th)) {
+      min-width: 0;
+      padding: 3px 5px;
+      font-size: 9pt;
+      overflow-wrap: anywhere;
+    }
+    .article :global(.focused) {
+      background: none;
+      box-shadow: none;
+    }
+    .article :global(mark.hl) {
+      border-bottom: 1.5px solid var(--hl-ink);
+      -webkit-print-color-adjust: exact;
+      print-color-adjust: exact;
+    }
+    .article :global(mark.has-note) {
+      border-bottom-style: solid;
+    }
+    .article :global(mark[data-ref]::after) {
+      content: attr(data-ref);
+      margin-left: 1px;
+      font: 700 0.68em/0 var(--sans);
+      vertical-align: super;
+    }
+    :global([data-print='plain']) .article :global(mark.hl) {
+      padding: 0;
+      border: 0;
+      background: none;
+    }
+    :global([data-print='plain']) .article :global(mark.hl::after) {
+      content: none;
     }
   }
 </style>

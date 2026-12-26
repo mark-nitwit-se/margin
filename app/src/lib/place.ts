@@ -14,7 +14,19 @@ export const SAME_PLACE = 0.001;
 export const STAY = 5000;
 
 /** The places that the user scrolled to by hand, the oldest first. A jump by code starts an empty list. */
-export type Visits = readonly { place: number; at: number }[];
+export type Visits = readonly Visit[];
+
+export interface Visit {
+  place: number;
+  at: number;
+  /** In a paged layout: the place where the next page begins, and 1 for the last page. */
+  end?: number;
+  /** The same as a position in the text, which an image that comes later does not move: the number of an element, and how far into it. */
+  upTo?: number;
+}
+
+/** Less than this part of an element is the same line: the rounding of a new layout. */
+const SAME_LINE = 0.05;
 
 /** The visit that was on the screen 5 seconds ago, or -1. */
 function fiveSecondsAgo(visits: Visits, now: number): number {
@@ -24,9 +36,9 @@ function fiveSecondsAgo(visits: Visits, now: number): number {
 }
 
 /** The visits after the user scrolled to `place`. Those that `readUpTo` does not need any more go. */
-export function visit(visits: Visits, place: number, now: number): Visits {
+export function visit(visits: Visits, place: number, now: number, end?: number, upTo?: number): Visits {
   const from = fiveSecondsAgo(visits, now);
-  return [...visits.slice(Math.max(0, from)), { place, at: now }];
+  return [...visits.slice(Math.max(0, from)), end === undefined ? { place, at: now } : { place, at: now, end, upTo }];
 }
 
 /**
@@ -52,6 +64,33 @@ const END = 0.99;
 export function atTheEnd(visits: Visits, read: number, screen: number): boolean {
   return (visits.at(-1)?.place ?? 0) >= END && read + screen >= 1;
 }
+
+/** The same for a paged layout, or null: a page that was on the screen for 5 seconds is read up to its end, also the last one. */
+export function readPage(visits: Visits, now: number): number | null {
+  const page = visits.at(-1);
+  return page?.end !== undefined && now - page.at >= STAY ? page.end : null;
+}
+
+/**
+ * The visits after the pages were made anew, for an image, a font or another width: the page on the screen has another place and
+ * end now. If more of the text is on it than before, its 5 seconds start again.
+ */
+export function renew(visits: Visits, place: number, end: number, upTo: number, now: number): Visits {
+  const last = visits.at(-1);
+  if (last?.end === undefined) return visits;
+  return [...visits.slice(0, -1), { place, at: upTo > (last.upTo ?? upTo) + SAME_LINE ? now : last.at, end, upTo }];
+}
+
+// ---------------------------------------------------------------- the button to the furthest place
+
+/** A jump over less than this is not worth a button: it is about one screen of a long article. */
+export const FAR = 0.03;
+
+/**
+ * How far away the furthest place must be for its button. In a short text one screen is much more than `FAR`, and the reader is
+ * there after it anyway. `screen` is a fraction of the way, or null for a PDF, which has the plain limit.
+ */
+export const farOf = (screen: number | null) => (screen === null ? FAR : Math.min(0.25, Math.max(FAR, screen * 1.2)));
 
 // ---------------------------------------------------------------- the text of a feed item and its full article
 

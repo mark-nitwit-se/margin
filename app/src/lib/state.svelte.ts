@@ -3,8 +3,9 @@ import { connection, NEEDS_CONNECTION } from './connection.svelte';
 import { copy } from './copy';
 import { NeedsServer } from './filter';
 import { hideSection, homeSections, moveSection, putViewLast, readLayout, type HomeSection } from './home';
+import { readLayoutSetting } from './pages';
 import { findAction, mainKeySign, readShortcuts, resolveKeys, type ActionId, type Scope } from './shortcuts';
-import type { AccountLink, Counts, Digest, Doc, Feed, FeedFolder, HomeLayout, ImportRecord, LibraryMode, Location, Metadata, SavedView, Settings, Shortcuts, SignedIn, Tag, User, View } from './types';
+import type { AccountLink, Counts, Digest, Doc, Feed, FeedFolder, HomeLayout, ImportRecord, Layout, LibraryMode, Location, Metadata, SavedView, Settings, Shortcuts, SignedIn, Tag, User, View } from './types';
 import { count } from './drafts';
 import { localName } from './local';
 import { StuckError } from './order';
@@ -12,7 +13,7 @@ import { Reloads } from './reload';
 import { sync } from './sync.svelte';
 import type { Changed } from './syncrules';
 import { applyTheme, readTheme } from './theme';
-import { documents, parseAccountLink, today } from './util';
+import { closePdfPrint, documents, parseAccountLink, today } from './util';
 
 const CONN_KEY = 'margin.connection';
 
@@ -53,6 +54,7 @@ const DEFAULT_SETTINGS: Settings = {
   fontSize: 19,
   lineHeight: 1.7,
   width: 680,
+  layout: 'scroll',
   autoHighlight: true,
   afterMove: 'next',
   openFolders: [],
@@ -151,6 +153,13 @@ export interface OpenReader {
   /** The furthest place is another one than the place on the screen. */
   readonly canSetFurthest: boolean;
   setFurthest(): void;
+  /** The document is an article, so it can have pages. */
+  readonly canPage: boolean;
+  setLayout(layout: Layout): void;
+  /** `file`: a PDF, which prints as it is. */
+  readonly canPrint: 'article' | 'file' | null;
+  /** `plain`: without highlights and notes. */
+  print(plain?: boolean): void;
   /** Something of the library changed on another device, and the local copy has it now. */
   synced(changed: Changed): void;
   /** The connection is there again. */
@@ -534,7 +543,7 @@ class AppState {
   }
 
   private takeSettings(settings: Partial<Settings>) {
-    this.settings = { ...DEFAULT_SETTINGS, ...settings, theme: readTheme(settings.theme), home: readLayout(settings.home), shortcuts: readShortcuts(settings.shortcuts) };
+    this.settings = { ...DEFAULT_SETTINGS, ...settings, theme: readTheme(settings.theme), home: readLayout(settings.home), layout: readLayoutSetting(settings.layout), shortcuts: readShortcuts(settings.shortcuts) };
     this.savedHome = this.settings.home;
     applyTheme(this.settings.theme);
   }
@@ -696,6 +705,7 @@ class AppState {
    */
   private reset(keepCopy = false): boolean {
     let deleted = false;
+    closePdfPrint();
     sync.stop();
     dropChanges();
     connection.stop();

@@ -1,3 +1,4 @@
+import { flowAt, type Sheet } from './pages.ts';
 import type { Gap } from './place';
 
 /** What of an article is at the top of the view, so that it is there again after the layout changed. */
@@ -87,6 +88,26 @@ export function boxOf(el: HTMLElement | undefined, view: HTMLElement): Box | nul
   const zero = view.getBoundingClientRect().top - view.scrollTop;
   const { top, bottom } = el.getBoundingClientRect();
   return { top: top - zero, bottom: bottom - zero };
+}
+
+/**
+ * The same in a paged layout: positions in the flow (`pages.ts`). `view` shows the columns, and an element can go on in the next ones.
+ * What is in a table takes the column of the table, because a wide one scrolls on its own.
+ */
+export function flowBoxes(elements: HTMLElement[], view: HTMLElement, sheet: Sheet): (Box | null)[] {
+  const { left, top } = view.getBoundingClientRect();
+  const start = left - view.scrollLeft;
+  return elements.map((el) => {
+    const parts = [...el.getClientRects()].filter((r) => r.height > 0);
+    if (!parts.length) return null;
+    const table = el.closest('table');
+    const across = (r: DOMRect) => {
+      const at = table && table !== el ? table.getBoundingClientRect() : r;
+      return at.left + Math.min(at.width, sheet.width) / 2 - start;
+    };
+    const [first, last] = [parts[0], parts.at(-1)!];
+    return { top: flowAt(across(first), first.top - top, sheet), bottom: flowAt(across(last), last.bottom - top, sheet) };
+  });
 }
 
 /**

@@ -89,8 +89,102 @@ export async function download(url: string) {
   a.click();
 }
 
+/** Saves a file that is in memory. */
+export function saveFile(content: Blob, name: string) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(content);
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60_000);
+}
+
+/**
+ * Prints the page. All printing goes through here. Gives false if that failed: a web view can be without a print, and in the app it
+ * is a command of Tauri that can be refused. The rules for the paper are in `app.css` and `Reader.svelte`. `plain`: without
+ * highlights and notes. Nothing sets that back when the print ends: `print` and `afterprint` can come while the dialog is still open.
+ */
+export async function printPage(plain: boolean): Promise<boolean> {
+  if (typeof window.print !== 'function') return false;
+  ours = true;
+  document.documentElement.dataset.print = plain ? 'plain' : 'article';
+  try {
+    // In the app this is a promise.
+    await (window.print() as unknown);
+    return true;
+  } catch {
+    document.documentElement.dataset.print = 'article';
+    ours = false;
+    return false;
+  }
+}
+
+/** `printPage` started the print that begins now. */
+let ours = false;
+
+/** Call this when a print begins. One from the menu of the browser has the highlights and notes, whatever the last one had. */
+export function printBegins() {
+  if (!ours) document.documentElement.dataset.print = 'article';
+  ours = false;
+}
+
+let pdfFrame: HTMLIFrameElement | null = null;
+
+/** Takes the file of the last print away. Call this when its document closes: nothing of it may stay after a sign-out. */
+export function closePdfPrint() {
+  if (!pdfFrame) return;
+  URL.revokeObjectURL(pdfFrame.src);
+  pdfFrame.remove();
+  pdfFrame = null;
+}
+
+/**
+ * Prints a PDF file itself, with the viewer of the browser. Gives false where there is none, as on a phone and in the app: the
+ * canvas of our own viewer has only the pages on the screen, and as images.
+ */
+export async function printPdf(file: Blob): Promise<boolean> {
+  if ('__TAURI_INTERNALS__' in window || !navigator.pdfViewerEnabled) return false;
+  closePdfPrint();
+  const frame = (pdfFrame = document.createElement('iframe'));
+  // With `display: none`, a browser would not open the file.
+  frame.style.cssText = 'position:fixed;right:0;bottom:0;width:1px;height:1px;border:0;opacity:0;pointer-events:none';
+  frame.title = 'Print';
+  frame.tabIndex = -1;
+  const loaded = new Promise<boolean>((done) => {
+    frame.onload = () => done(true);
+    setTimeout(() => done(false), 15_000);
+  });
+  frame.src = URL.createObjectURL(file);
+  document.body.append(frame);
+  const there = await loaded;
+  // The document closed, or another print began.
+  if (pdfFrame !== frame) return true;
+  try {
+    if (!there) throw new Error('The file did not open');
+    const inside = frame.contentWindow!;
+    inside.focus();
+    inside.print();
+  } catch {
+    closePdfPrint();
+    return false;
+  }
+  try {
+    // The keys of the reader must not go to the frame after the dialog.
+    const giveBack = () => {
+      if (document.activeElement === frame) frame.blur();
+      window.focus();
+    };
+    window.addEventListener('focus', giveBack, { once: true });
+    // The viewer of the browser can refuse this. The dialog is open then, and the frame has to stay.
+    for (const event of ['focus', 'afterprint']) frame.contentWindow!.addEventListener(event, giveBack, { once: true });
+  } catch {}
+  return true;
+}
+
+export const MAC = /Mac|iPhone|iPad/.test(navigator.userAgent);
 /** The key of the command palette, as the keyboard of this system has it. */
-export const PALETTE_KEY = /Mac|iPhone|iPad/.test(navigator.userAgent) ? '⌘K' : 'Ctrl+K';
+export const PALETTE_KEY = MAC ? '⌘K' : 'Ctrl+K';
+/** The key of the print in the reader. */
+export const PRINT_KEY = PALETTE_KEY.replace('K', 'P');
 /** The key of the find in the reader. */
 export const FIND_KEY = PALETTE_KEY.replace('K', 'F');
 
