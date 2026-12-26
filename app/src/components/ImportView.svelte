@@ -162,8 +162,8 @@
 
 <div class="view card">
   <header>
-    <div class="eyebrow">Library</div>
-    <h1>Import</h1>
+    <div class="eyebrow screen-title">Library</div>
+    <h1 class="screen-title">Import</h1>
     <p>Bring your saved links and feed subscriptions from another app. Margin adds them at once and reads the pages in the background.</p>
   </header>
   <div class="body">
@@ -198,7 +198,7 @@
         }}
       />
       <h2>Supported sources</h2>
-      <table>
+      <table class="stack">
         <tbody>
           {#each sources as [name, how]}
             <tr><td>{name}</td><td>{how}</td></tr>
@@ -576,5 +576,24 @@
   }
   .spacer {
     flex: 1;
+  }
+  @media (max-width: 760px) {
+    header {
+      padding: 10px 14px;
+    }
+    .body {
+      padding: 14px 14px 30px;
+    }
+    .review {
+      padding: 14px 12px;
+    }
+    .srow {
+      overflow: hidden;
+    }
+    .where,
+    .buttons,
+    .hfoot {
+      flex-wrap: wrap;
+    }
   }
 </style>

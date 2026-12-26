@@ -158,6 +158,8 @@ class AppState {
   /** Files that were dropped on the window, for the Import screen to read. */
   importFiles = $state.raw<File[]>([]);
 
+  /** The sidebar is open over the screen. Only the phone layout has this. */
+  menuOpen = $state(false);
   addOpen = $state(false);
   paletteOpen = $state(false);
   helpOpen = $state(false);
@@ -215,9 +217,41 @@ class AppState {
     return this.openDocId ? this.reader?.doc : this.focused;
   }
 
-  /** A dialog is open, so the keys of the screen behind it do nothing. */
+  /** The name of the screen. */
+  get title(): string {
+    const v = this.view;
+    switch (v.kind) {
+      case 'home':
+        return 'Home';
+      case 'library':
+        return LOCATION_LABEL[v.location];
+      case 'feed':
+        if (v.folder) return v.folder;
+        return v.feedId ? (this.feeds.find((f) => f.id === v.feedId)?.title ?? 'Feed') : v.unseenOnly ? 'Unseen' : 'All items';
+      case 'tag':
+        return `#${v.tag}`;
+      case 'search':
+        return 'Search';
+      case 'view':
+        return this.views.find((x) => x.id === v.id)?.name ?? 'View';
+      case 'trash':
+        return 'Trash';
+      case 'feeds':
+        return 'Manage feeds';
+      case 'views':
+        return 'Filtered views';
+      case 'highlights':
+        return 'Highlights';
+      case 'import':
+        return 'Import';
+      case 'settings':
+        return 'Settings';
+    }
+  }
+
+  /** A dialog or the menu is open, so the keys of the screen behind it do nothing. */
   get dialogOpen(): boolean {
-    return this.addOpen || this.paletteOpen || this.helpOpen || !!this.editing;
+    return this.menuOpen || this.addOpen || this.paletteOpen || this.helpOpen || !!this.editing;
   }
 
   // ------------------------------------------------------------ connection
@@ -397,7 +431,7 @@ class AppState {
     this.progressSave = Promise.resolve();
     this.digest = null;
     this.digestSeq++;
-    this.addOpen = this.paletteOpen = this.helpOpen = false;
+    this.menuOpen = this.addOpen = this.paletteOpen = this.helpOpen = false;
     this.editing = this.reader = null;
     this.toasts = [];
   }
@@ -542,6 +576,7 @@ class AppState {
   navigate(view: View) {
     this.view = view;
     this.openDocId = null;
+    this.menuOpen = false;
     this.category = '';
     this.splitTab = '';
     this.loadDocs();

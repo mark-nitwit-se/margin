@@ -132,8 +132,8 @@
 
 <div class="view card">
   <header>
-    <div class="eyebrow">Feed</div>
-    <h1>Manage feeds</h1>
+    <div class="eyebrow screen-title">Feed</div>
+    <h1 class="screen-title">Manage feeds</h1>
   </header>
   <form class="add" onsubmit={add}>
     <input class="input" bind:value={url} placeholder="Feed or site address, for example https://example.com" spellcheck="false" />
@@ -275,5 +275,52 @@
   .when {
     color: var(--faint);
     font-size: 12px;
+  }
+  /* The folder of a feed goes below its name. */
+  @media (max-width: 1050px) {
+    .row {
+      flex-wrap: wrap;
+      justify-content: flex-end;
+      gap: 8px 12px;
+    }
+    .info {
+      flex-basis: calc(100% - 140px);
+    }
+    .info b {
+      overflow-wrap: anywhere;
+    }
+    .name {
+      flex: 0 1 340px;
+      min-width: 0;
+    }
+    .name .btn {
+      flex: none;
+    }
+    .name .input {
+      min-width: 0;
+    }
+  }
+  @media (max-width: 760px) {
+    header {
+      padding: 0;
+    }
+    .add {
+      flex-wrap: wrap;
+      padding: 12px;
+    }
+    .info {
+      flex-basis: calc(100% - 60px);
+    }
+    .folder .name {
+      flex: 1;
+      width: auto;
+    }
+    .pick {
+      flex: 1;
+      min-width: 0;
+    }
+    .when {
+      display: none;
+    }
   }
 </style>

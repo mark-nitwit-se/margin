@@ -49,4 +49,24 @@
     gap: 6px;
     align-items: center;
   }
+  /* The full width. At the bottom, so that they do not cover the top bar or the bar of the reader. */
+  @media (max-width: 760px) {
+    .toasts {
+      left: calc(10px + env(safe-area-inset-left, 0px));
+      right: calc(10px + env(safe-area-inset-right, 0px));
+      bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+      transform: none;
+    }
+    .toast {
+      max-width: 100%;
+      overflow-wrap: anywhere;
+    }
+    button {
+      flex: none;
+    }
+  }
+  /* Above the button "Highlight" of a finger selection. */
+  :global(body:has(.touch-highlight)) .toasts {
+    bottom: calc(68px + env(safe-area-inset-bottom, 0px));
+  }
 </style>

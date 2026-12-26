@@ -108,6 +108,16 @@ No agent has loaded the extension in a real Chrome. Its popup was tested in a no
 - [ ] A very large page (some MB) is saved, and one over 10 MB gets the plain message. So do a `chrome://` page, the Web Store and a PDF.
 - [ ] "Open in Margin" opens a tab.
 
+### To check by hand on a phone
+
+The phone layout was only seen in a browser pane of 375 and 320 px that emulates a phone. Check it in Safari on an iPhone and in Chrome on an Android phone.
+
+- [ ] Select text in an article and in a PDF by a long press, move the ends, and tap "Highlight". The menu of the system must not cover the button, and the tap must not lose the selection.
+- [ ] The on-screen keyboard with a dialog open (Add a link, the palette, Edit metadata): the field and the buttons stay in reach. Safari must not zoom in on a field.
+- [ ] The notch and the home indicator: the top bar, the menu, the reader bar and the toasts stay clear of them, also when the bars of Safari come and go.
+- [ ] The menu: open it, scroll it, and close it with a tap beside it. The screen behind it must not scroll.
+- [ ] Scroll a list, the pinned views and a wide table with a finger, and zoom in with two fingers.
+
 ### Server
 
 - [ ] A page from the extension that is moved to the Trash before its job ran loses its HTML. After a restore, the server fetches the page from the web.
@@ -161,7 +171,11 @@ No agent has loaded the extension in a real Chrome. Its popup was tested in a no
 - [ ] Imported feeds have no live progress in the import history.
 - [ ] Keyboard paragraph focus (arrow keys, then `H`) does not work in PDFs.
 - [ ] The reading view has no "next document" and "previous document" keys.
-- [ ] Mobile-width layout. The UI assumes a wide window.
+- [ ] A phone on its side is wider than 760 px, so it gets the sidebar and the wide layout, with little height left for the text.
+- [ ] A touch tablet from 900 px has the panel of the reader beside the text and buttons for a finger, so the bar of the reader wraps to two or three rows. Only seen with changed media rules, not on a tablet.
+- [ ] On a touch screen, "Bump to top", "Toggle seen" and "Edit metadata" of a row in a list have no button.
+- [ ] In a list, Enter on a button that has the focus (from Tab) opens the document instead of pressing the button. Only the menu button and the actions button of a row are right.
+- [ ] The setting "Highlight on selection" does nothing for a finger: a finger selection always waits for the "Highlight" button.
 - [ ] The cover image of some documents is a low quality site logo. Prefer an image from the article.
 
 - [ ] The default letters do not work on a keyboard layout without Latin letters, such as Russian or Greek. A user can give each action a key of that layout in Settings. A fallback to the place of the key (`e.code`) would fix it.

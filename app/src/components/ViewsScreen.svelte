@@ -57,8 +57,8 @@
 
 <div class="view card">
   <header>
-    <div class="eyebrow">Library</div>
-    <h1>Filtered views</h1>
+    <div class="eyebrow screen-title">Library</div>
+    <h1 class="screen-title">Filtered views</h1>
     <p>A filtered view is a saved query over your Library and Feed. Pin a view to the sidebar or to Home. The order here is also the order in the sidebar.</p>
   </header>
   <div class="body">
@@ -95,7 +95,7 @@
       parentheses. Terms with no word between them are joined with AND. Put quotes around a value that has spaces. A word with no field searches the title.
     </p>
     <p>Operators: <code>__contains</code>, <code>__not</code>, <code>__gt</code>, <code>__gte</code>, <code>__lt</code>, <code>__lte</code>, <code>__exists</code>.</p>
-    <table>
+    <table class="stack">
       <tbody>
         {#each fields as [f, d]}
           <tr><td><code>{f}</code></td><td>{d}</td></tr>
@@ -220,5 +220,43 @@
   }
   .examples button:hover {
     border-color: var(--accent);
+  }
+  @media (max-width: 760px), (pointer: coarse) {
+    .no-btn {
+      width: 40px;
+    }
+  }
+  @media (max-width: 760px) {
+    header {
+      padding: 10px 14px;
+    }
+    .body {
+      padding: 14px 14px 30px;
+    }
+    form {
+      flex-wrap: wrap;
+    }
+    form .name {
+      width: 100%;
+    }
+    .row {
+      flex-wrap: wrap;
+      justify-content: flex-end;
+      gap: 0 4px;
+      padding: 7px 0;
+    }
+    .row + .row {
+      border-top: 1px solid var(--border);
+      border-radius: 0;
+    }
+    .info {
+      flex-basis: calc(100% - 40px);
+    }
+    code {
+      overflow-wrap: anywhere;
+    }
+    .examples button {
+      text-align: left;
+    }
   }
 </style>

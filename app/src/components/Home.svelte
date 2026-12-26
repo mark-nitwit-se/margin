@@ -182,7 +182,7 @@
   <header>
     <div class="mark"><Sparkles size={18} /></div>
     <div>
-      <div class="eyebrow">Home</div>
+      <div class="eyebrow screen-title">Home</div>
       <h1>{greeting()}</h1>
     </div>
     <span class="spacer"></span>
@@ -695,6 +695,40 @@
   @media (max-width: 1050px) {
     .grid {
       grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .of {
+      white-space: nowrap;
+    }
+  }
+  /* Next to the sidebar the card is too narrow for a cover beside the button. */
+  @media (min-width: 761px) and (max-width: 899px) {
+    .now :global(.cover) {
+      width: 72px;
+    }
+  }
+  @media (max-width: 760px) {
+    .home {
+      padding: 10px 10px 20px;
+    }
+    .mark {
+      display: none;
+    }
+    header {
+      gap: 8px;
+      margin-top: 0;
+    }
+    h1 {
+      font-size: 19px;
+    }
+    .grid {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 10px;
+    }
+    .wide {
+      grid-column: auto;
+    }
+    .edit-bar {
+      margin: -6px -6px 0;
     }
   }
 </style>

@@ -1,12 +1,25 @@
 <script lang="ts">
   import { RowDrag } from '../lib/drag.svelte';
+  import { phone } from '../lib/layout.svelte';
   import { app, LOCATION_LABEL } from '../lib/state.svelte';
   import type { Feed, FeedFolder, Location, View } from '../lib/types';
   import {
-    Archive, BookOpenText, ChevronRight, Clock, Highlighter, House, Inbox, Plus, Rss, Search, Settings, Star, Tag, Trash2, Upload, Radio,
+    Archive, BookOpenText, ChevronRight, Clock, Highlighter, House, Inbox, Plus, Rss, Search, Settings, Star, Tag, Trash2, Upload, Radio, X,
   } from '@lucide/svelte';
 
-  let { onupload }: { onupload: () => void } = $props();
+  let { onupload, onclose }: { onupload: () => void; /** Closes the menu of the phone layout. */ onclose: () => void } = $props();
+  let closeButton = $state<HTMLElement>();
+
+  // After the click that opened the menu: `App.svelte` takes the focus from a button then.
+  $effect(() => {
+    if (phone.current && app.menuOpen) setTimeout(() => closeButton?.focus());
+  });
+
+  /** Runs an action that is not a screen, and closes the menu. */
+  function leave(action: () => void) {
+    app.menuOpen = false;
+    action();
+  }
 
   const icons: Record<Location, typeof Inbox> = { inbox: Inbox, later: Clock, shortlist: Star, archive: Archive, feed: Rss };
 
@@ -66,21 +79,22 @@
   {/if}
 {/snippet}
 
-<aside class="card">
+<aside class={['card', app.menuOpen && 'open']} role={phone.current ? 'dialog' : undefined} aria-modal={phone.current || undefined} aria-label={phone.current ? 'Menu' : undefined} inert={phone.current && !app.menuOpen}>
   <div class="brand" data-tauri-drag-region>
     <BookOpenText size={19} />
     <span data-tauri-drag-region>Margin</span>
+    {#if phone.current}<button bind:this={closeButton} class="icon-btn close" aria-label="Close the menu" onclick={onclose}><X size={18} /></button>{/if}
   </div>
 
-  <button class="search" onclick={() => (app.paletteOpen = true)}>
+  <button class="search" onclick={() => leave(() => (app.paletteOpen = true))}>
     <Search size={14} />
     <span>Search</span>
     <kbd>⌘K</kbd>
   </button>
 
   <div class="quick">
-    <button class="btn primary" onclick={() => (app.addOpen = true)} title={app.withKey('Add a link', 'everywhere.add')}><Plus size={14} /> Add link</button>
-    <button class="icon-btn" onclick={onupload} title={app.withKey('Upload a PDF', 'everywhere.upload')}><Upload size={15} /></button>
+    <button class="btn primary" onclick={() => leave(() => (app.addOpen = true))} title={app.withKey('Add a link', 'everywhere.add')}><Plus size={14} /> Add link</button>
+    <button class="icon-btn" onclick={() => leave(onupload)} title={app.withKey('Upload a PDF', 'everywhere.upload')}><Upload size={15} /></button>
   </div>
 
   <nav>
@@ -147,7 +161,7 @@
     <button class="who" title={`Signed in as ${app.user?.name} (${app.user?.email})`} aria-label="Your account" onclick={() => app.navigate({ kind: 'settings', tab: 'account' })}>
       {Array.from(app.user?.name ?? '')[0]?.toUpperCase()}
     </button>
-    <button class="icon-btn" title={app.withKey('Keyboard shortcuts', 'everywhere.help')} onclick={() => (app.helpOpen = true)}>?</button>
+    <button class="icon-btn" title={app.withKey('Keyboard shortcuts', 'everywhere.help')} onclick={() => leave(() => (app.helpOpen = true))}>?</button>
   </div>
 </aside>
 
@@ -369,5 +383,50 @@
   }
   .who:hover {
     box-shadow: 0 0 0 1px var(--accent);
+  }
+  .close {
+    margin-left: auto;
+  }
+  @media (max-width: 760px) {
+    aside {
+      position: fixed;
+      top: 0;
+      bottom: 0;
+      left: 0;
+      z-index: 41;
+      width: min(300px, 84vw);
+      padding: calc(8px + env(safe-area-inset-top, 0px)) 10px calc(8px + env(safe-area-inset-bottom, 0px)) calc(10px + env(safe-area-inset-left, 0px));
+      border-width: 0 1px 0 0;
+      border-radius: 0;
+      background: var(--panel-solid);
+      transform: translateX(-100%);
+      visibility: hidden;
+      transition: transform 0.18s ease-out, visibility 0s 0.18s;
+    }
+    aside.open {
+      transform: none;
+      visibility: visible;
+      transition-delay: 0s;
+    }
+  }
+  @media (max-width: 760px), (pointer: coarse) {
+    .eyebrow {
+      padding: 10px 0 0 8px;
+      min-height: 40px;
+    }
+    .mini {
+      place-items: center;
+    }
+    .item {
+      min-height: 40px;
+    }
+    .toggle {
+      width: 40px;
+    }
+  }
+  @media (max-width: 760px), (hover: none) {
+    .search kbd {
+      display: none;
+    }
   }
 </style>

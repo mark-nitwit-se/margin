@@ -3,13 +3,14 @@
   import { api, ApiError } from '../lib/api';
   import { byPosition, elementOffsets, notebookMarkdown, paint, rangeOffsets } from '../lib/highlight';
   import { prepareArticle, StoredImages } from '../lib/images';
+  import { narrow, phone, shortBar } from '../lib/layout.svelte';
   import type { PageAnchor } from '../lib/pdftext';
   import { app, LOCATION_LABEL, type OpenReader } from '../lib/state.svelte';
   import type { Doc, Highlight, Location } from '../lib/types';
   import { copyText, isTyping, openExternal, publishedInWords, readingTime, relativeDate } from '../lib/util';
   import {
-    Archive, ArrowLeft, ALargeSmall, Clock, Copy, Download, ExternalLink, Inbox, Info, LoaderCircle, Minus, NotebookPen, Pencil, Plus, RotateCw, Star, Trash2,
-    TriangleAlert, Heart, ZoomIn, ZoomOut,
+    Archive, ArrowLeft, ALargeSmall, Clock, Copy, Download, Ellipsis, ExternalLink, Highlighter, Inbox, Info, LoaderCircle, Minus, NotebookPen, Pencil, Plus, RotateCw, Star, Trash2,
+    TriangleAlert, Heart, X, ZoomIn, ZoomOut,
   } from '@lucide/svelte';
   import TagEditor from './TagEditor.svelte';
   import PdfView from './PdfView.svelte';
@@ -26,7 +27,12 @@
   let pdfView = $state<ReturnType<typeof PdfView>>();
   let zoom = $state(1);
   let progress = $state(0);
-  let panel = $state<'info' | 'notebook' | null>((localStorage.getItem('margin.panel') as 'info' | 'notebook' | '') || 'info');
+  type Panel = 'info' | 'notebook' | null;
+  const savedPanel = () => localStorage.getItem('margin.panel') as 'info' | 'notebook' | '' | null;
+  /** In a narrow window the panel covers the text, so it starts closed. Only `setPanel` saves what the user chose. */
+  let panel = $state<Panel>(narrow.current ? null : savedPanel() || 'info');
+  let wasNarrow = narrow.current;
+  let barHeight = $state(0);
   let typeOpen = $state(false);
   let popover = $state<{ hid: string; x: number; y: number } | null>(null);
   let focusIdx = $state(-1);
@@ -85,9 +91,31 @@
     };
   });
 
+  // The window became narrow or wide. This is not a choice of the user, so it saves nothing.
   $effect(() => {
-    localStorage.setItem('margin.panel', panel ?? '');
+    if (narrow.current === wasNarrow) return;
+    wasNarrow = narrow.current;
+    panel = narrow.current ? null : (savedPanel() ?? 'info') || null;
   });
+
+  /** On a phone the panel covers all of the text. */
+  const covered = $derived(phone.current && !!panel);
+  $effect(() => {
+    if (scrollEl) scrollEl.inert = covered;
+  });
+
+  /** For what the user does. The panel beside the text comes back with the next document. The one over the text does not. */
+  function setPanel(to: Panel) {
+    panel = to;
+    if (!narrow.current) localStorage.setItem('margin.panel', to ?? '');
+    else if (to) typeOpen = false;
+  }
+
+  function toggleType() {
+    typeOpen = !typeOpen;
+    // The panel over the text would cover it.
+    if (typeOpen && narrow.current) setPanel(null);
+  }
 
   // While the server still reads this document, check it each time the counts are polled.
   $effect(() => {
@@ -255,6 +283,7 @@
   function showPopover(hid: string, focusNote = false) {
     const mark = scrollEl?.querySelector<HTMLElement>(`mark[data-hid="${hid}"]`);
     if (!mark || !scrollEl) return;
+    if (narrow.current) setPanel(null);
     const m = mark.getBoundingClientRect();
     const c = scrollEl.getBoundingClientRect();
     popover = {
@@ -265,27 +294,55 @@
     if (focusNote) tick().then(() => popNoteEl?.focus());
   }
 
-  /** Highlights the current selection. A PDF selection over several pages makes one highlight per page. */
-  async function highlightSelection(sel: Selection) {
-    const range = sel.getRangeAt(0);
+  /** Highlights a selection. A PDF selection over several pages makes one highlight per page. */
+  async function highlightRange(range: Range) {
+    const sel = window.getSelection();
     if (pdfView) {
       const anchors: PageAnchor[] = pdfView.anchors(range);
       if (!anchors.length) return;
-      sel.removeAllRanges();
+      sel?.removeAllRanges();
       for (const a of anchors) await addHighlight(a);
     } else if (articleEl) {
       const o = rangeOffsets(articleEl, range);
-      sel.removeAllRanges();
+      sel?.removeAllRanges();
       if (o) await addHighlight(o);
     }
   }
 
+  /** The last press was with a finger. A pen selects like a mouse. */
+  let touched = false;
+  /** A press on the button "Highlight" can end the selection before its click comes. */
+  let onButton = false;
+  /** The text that a finger selected. The user still moves its ends, so it waits for the button "Highlight". */
+  let touchRange = $state.raw<Range | null>(null);
+
+  function onPress(e: PointerEvent) {
+    touched = e.pointerType === 'touch';
+    onButton = !!(e.target as HTMLElement).closest?.('.touch-highlight');
+  }
+
+  function onSelectionChange() {
+    if (onButton) return;
+    const sel = window.getSelection();
+    const inText = touched && !!sel && !sel.isCollapsed && !!sel.anchorNode?.parentElement?.closest('.article, .textLayer');
+    touchRange = inText ? sel.getRangeAt(0).cloneRange() : null;
+  }
+
+  async function highlightTouched() {
+    const range = touchRange;
+    touchRange = null;
+    onButton = false;
+    if (range) await highlightRange(range);
+  }
+
   function onMouseUp(e: MouseEvent) {
+    if (shortBar.current) typeOpen = false;
     const sel = window.getSelection();
     if (sel && !sel.isCollapsed && (articleEl || pdfView)) {
+      if (touched) return;
       // Alt or Option selects text without a highlight.
       if (!s.autoHighlight || e.altKey) return;
-      highlightSelection(sel);
+      highlightRange(sel.getRangeAt(0));
       return;
     }
     const mark = (e.target as HTMLElement).closest<HTMLElement>('mark[data-hid]');
@@ -329,7 +386,7 @@
   async function highlightFocused() {
     const sel = window.getSelection();
     if (sel && !sel.isCollapsed && (articleEl || pdfView)) {
-      await highlightSelection(sel);
+      await highlightRange(sel.getRangeAt(0));
       return;
     }
     const { o, over } = focusedHighlights();
@@ -340,7 +397,7 @@
 
   async function noteFocused() {
     const { o, over } = focusedHighlights();
-    if (!o) return (panel = 'notebook');
+    if (!o) return setPanel('notebook');
     const h = over[0] ?? (await addHighlight(o));
     if (h) tick().then(() => showPopover(h.id, true));
   }
@@ -354,6 +411,12 @@
     const stillListed = app.docs.some((d) => d.id === id);
     if (!stillListed && s.afterMove === 'next' && next && i >= 0) app.open(next);
     else if (!stillListed) app.closeDoc();
+  }
+
+  /** Runs an action of the menu of the short bar, and closes the menu. */
+  function fromMenu(action: () => void) {
+    typeOpen = false;
+    action();
   }
 
   async function remove() {
@@ -382,6 +445,7 @@
       case 'reading.back':
         if (popover) popover = null;
         else if (typeOpen) typeOpen = false;
+        else if (narrow.current && panel) setPanel(null);
         else app.closeDoc();
         break;
       case 'reading.next':
@@ -399,11 +463,11 @@
         noteFocused();
         break;
       case 'reading.documentNote':
-        panel = 'info';
+        setPanel('info');
         tick().then(() => noteEl?.focus());
         break;
       case 'reading.tags':
-        panel = 'info';
+        setPanel('info');
         tick().then(() => tagInput?.focus());
         break;
       case 'reading.metadata':
@@ -438,7 +502,7 @@
         }
         break;
       case 'reading.panel':
-        panel = panel ? null : 'info';
+        setPanel(panel ? null : 'info');
         break;
       case 'reading.delete':
         remove();
@@ -502,6 +566,7 @@
   }
 
   async function jumpTo(h: Highlight) {
+    if (narrow.current) setPanel(null);
     let marks: HTMLElement[] = [];
     if (pdfView) {
       // The page may need to render first.
@@ -521,7 +586,8 @@
   }
 </script>
 
-<svelte:window onkeydown={onKey} />
+<svelte:window onkeydown={onKey} onpointerdowncapture={onPress} />
+<svelte:document onselectionchange={onSelectionChange} />
 
 {#snippet highlightPopover()}
   {#if popover && active}
@@ -553,10 +619,60 @@
   {/if}
 {/snippet}
 
+{#snippet zoomButtons()}
+  <div class="zoom">
+    <button class="icon-btn" title="Zoom out" onclick={() => setZoom(zoom / 1.2)}><ZoomOut size={15} /></button>
+    <button class="zoom-level" title="Fit to width" onclick={() => setZoom(1)}>{zoom === 1 ? 'Fit' : `${Math.round(zoom * 100)}%`}</button>
+    <button class="icon-btn" title="Zoom in" onclick={() => setZoom(zoom * 1.2)}><ZoomIn size={15} /></button>
+  </div>
+{/snippet}
 
-<div class="reader" class:with-panel={panel}>
+<!-- The buttons that the bar has no room for. -->
+{#snippet shortBarActions(doc: Doc)}
+  <div class="more">
+    <button onclick={() => fromMenu(favorite)}><Heart size={16} /> {doc.tags.includes('favorite') ? 'Remove from favorites' : 'Add to favorites'}</button>
+    {#if doc.url}<button onclick={() => fromMenu(() => openExternal(doc.url!))}><ExternalLink size={16} /> Open the original</button>{/if}
+    <button onclick={() => fromMenu(remove)}><Trash2 size={16} /> Delete</button>
+  </div>
+  {#if doc.category === 'pdf'}<div class="stepper"><span>Zoom</span>{@render zoomButtons()}</div>{/if}
+{/snippet}
+
+{#snippet appearance()}
+  <div class="type-wrap">
+    <button class={['icon-btn', typeOpen && 'active']} title={shortBar.current ? 'More' : 'Appearance'} aria-expanded={typeOpen} onclick={toggleType}>
+      {#if shortBar.current}<Ellipsis size={18} />{:else}<ALargeSmall size={17} />{/if}
+    </button>
+    {#if typeOpen}
+      <div class="type card">
+        {#if shortBar.current && doc}{@render shortBarActions(doc)}{/if}
+        <div class="seg">
+          {#each ['serif', 'sans', 'mono'] as const as f}
+            <button class:on={s.font === f} onclick={() => app.updateSettings({ font: f })}>{f === 'serif' ? 'Serif' : f === 'sans' ? 'Sans' : 'Mono'}</button>
+          {/each}
+        </div>
+        {#snippet stepper(label: string, value: string, key: 'fontSize' | 'lineHeight' | 'width', d: number, min: number, max: number)}
+          <div class="stepper">
+            <span>{label}</span>
+            <button class="icon-btn" onclick={() => step(key, -d, min, max)}><Minus size={13} /></button>
+            <b>{value}</b>
+            <button class="icon-btn" onclick={() => step(key, d, min, max)}><Plus size={13} /></button>
+          </div>
+        {/snippet}
+        {@render stepper('Font size', `${s.fontSize}`, 'fontSize', 1, 13, 30)}
+        {@render stepper('Line spacing', s.lineHeight.toFixed(1), 'lineHeight', 0.1, 1.2, 2.4)}
+        {@render stepper('Line width', `${s.width}`, 'width', 40, 480, 1000)}
+        <label class="toggle">
+          <input type="checkbox" checked={s.autoHighlight} onchange={(e) => app.updateSettings({ autoHighlight: e.currentTarget.checked })} />
+          Highlight on selection
+        </label>
+      </div>
+    {/if}
+  </div>
+{/snippet}
+
+<div class="reader" class:with-panel={panel} style:--bar="{barHeight}px">
   <div class="main card">
-    <div class="bar">
+    <div class="bar" bind:offsetHeight={barHeight}>
       <button class="icon-btn" title={app.withKey('Back', 'reading.back')} onclick={() => app.closeDoc()}><ArrowLeft size={16} /></button>
       <div class="crumb">{doc?.site_name ?? ''}</div>
       <span class="spacer"></span>
@@ -574,52 +690,25 @@
         {#if doc.status === 'failed' && !doc.deleted_at}
           <button class="icon-btn retry" title={app.withKey('Retry', 'reading.retry')} onclick={retry}><RotateCw size={15} /></button>
         {/if}
-        <button class="icon-btn" class:fav={doc.tags.includes('favorite')} title={app.withKey('Favorite', 'reading.favorite')} onclick={favorite}><Heart size={15} /></button>
-        {#if doc.url}
-          <button class="icon-btn" title={app.withKey('Open the original', 'reading.original')} onclick={() => openExternal(doc!.url!)}><ExternalLink size={15} /></button>
-        {/if}
-        <button class="icon-btn" title={app.withKey('Delete', 'reading.delete')} onclick={remove}><Trash2 size={15} /></button>
-        <span class="sep"></span>
-        {#if doc.category === 'pdf'}
-          <div class="zoom">
-            <button class="icon-btn" title="Zoom out" onclick={() => setZoom(zoom / 1.2)}><ZoomOut size={15} /></button>
-            <button class="zoom-level" title="Fit to width" onclick={() => setZoom(1)}>{zoom === 1 ? 'Fit' : `${Math.round(zoom * 100)}%`}</button>
-            <button class="icon-btn" title="Zoom in" onclick={() => setZoom(zoom * 1.2)}><ZoomIn size={15} /></button>
-          </div>
+        {#if !shortBar.current}
+          <button class="icon-btn" class:fav={doc.tags.includes('favorite')} title={app.withKey('Favorite', 'reading.favorite')} onclick={favorite}><Heart size={15} /></button>
+          {#if doc.url}
+            <button class="icon-btn" title={app.withKey('Open the original', 'reading.original')} onclick={() => openExternal(doc!.url!)}><ExternalLink size={15} /></button>
+          {/if}
+          <button class="icon-btn" title={app.withKey('Delete', 'reading.delete')} onclick={remove}><Trash2 size={15} /></button>
           <span class="sep"></span>
         {/if}
-        <div class="type-wrap">
-          <button class="icon-btn" class:active={typeOpen} title="Appearance" onclick={() => (typeOpen = !typeOpen)}><ALargeSmall size={17} /></button>
-          {#if typeOpen}
-            <div class="type card">
-              <div class="seg">
-                {#each ['serif', 'sans', 'mono'] as const as f}
-                  <button class:on={s.font === f} onclick={() => app.updateSettings({ font: f })}>{f === 'serif' ? 'Serif' : f === 'sans' ? 'Sans' : 'Mono'}</button>
-                {/each}
-              </div>
-              {#snippet stepper(label: string, value: string, key: 'fontSize' | 'lineHeight' | 'width', d: number, min: number, max: number)}
-                <div class="stepper">
-                  <span>{label}</span>
-                  <button class="icon-btn" onclick={() => step(key, -d, min, max)}><Minus size={13} /></button>
-                  <b>{value}</b>
-                  <button class="icon-btn" onclick={() => step(key, d, min, max)}><Plus size={13} /></button>
-                </div>
-              {/snippet}
-              {@render stepper('Font size', `${s.fontSize}`, 'fontSize', 1, 13, 30)}
-              {@render stepper('Line spacing', s.lineHeight.toFixed(1), 'lineHeight', 0.1, 1.2, 2.4)}
-              {@render stepper('Line width', `${s.width}`, 'width', 40, 480, 1000)}
-              <label class="toggle">
-                <input type="checkbox" checked={s.autoHighlight} onchange={(e) => app.updateSettings({ autoHighlight: e.currentTarget.checked })} />
-                Highlight on selection
-              </label>
-            </div>
-          {/if}
-        </div>
-        <button class="icon-btn" class:active={panel === 'info'} title="Info" onclick={() => (panel = panel === 'info' ? null : 'info')}><Info size={15} /></button>
-        <button class="icon-btn" class:active={panel === 'notebook'} title="Notebook" onclick={() => (panel = panel === 'notebook' ? null : 'notebook')}>
+        {#if doc.category === 'pdf' && !shortBar.current}
+          {@render zoomButtons()}
+          <span class="sep"></span>
+        {/if}
+        {#if !shortBar.current}{@render appearance()}{/if}
+        <button class="icon-btn" class:active={panel === 'info'} title="Info" onclick={() => setPanel(panel === 'info' ? null : 'info')}><Info size={15} /></button>
+        <button class="icon-btn" class:active={panel === 'notebook'} title="Notebook" onclick={() => setPanel(panel === 'notebook' ? null : 'notebook')}>
           <NotebookPen size={15} />
           {#if highlights.length}<span class="badge">{highlights.length}</span>{/if}
         </button>
+        {#if shortBar.current}{@render appearance()}{/if}
       {/if}
     </div>
     <div class="progress"><i style="width:{progress * 100}%"></i></div>
@@ -641,14 +730,14 @@
         />
       {/if}
     {:else if doc?.status === 'processing'}
-      <div class="empty state">
+      <div class="empty state" inert={covered}>
         <LoaderCircle size={22} class="spin" />
         <strong>Margin is reading this page</strong>
         <span>It opens here when it is ready.</span>
         {#if doc.url}<span class="addr">{doc.url}</span>{/if}
       </div>
     {:else if doc?.status === 'failed'}
-      <div class="empty state">
+      <div class="empty state" inert={covered}>
         <TriangleAlert size={22} class="warn" />
         <strong>Margin could not read this page</strong>
         <span>{doc.error ?? ''}</span>
@@ -692,11 +781,16 @@
     {/if}
   </div>
 
+  {#if touchRange}
+    <button class="btn primary touch-highlight" onclick={highlightTouched}><Highlighter size={16} /> Highlight</button>
+  {/if}
+
   {#if panel && doc}
     <aside class="card">
       <div class="tabs">
-        <button class:on={panel === 'info'} onclick={() => (panel = 'info')}>Info</button>
-        <button class:on={panel === 'notebook'} onclick={() => (panel = 'notebook')}>Notebook {highlights.length || ''}</button>
+        <button class:on={panel === 'info'} onclick={() => setPanel('info')}>Info</button>
+        <button class:on={panel === 'notebook'} onclick={() => setPanel('notebook')}>Notebook {highlights.length || ''}</button>
+        {#if narrow.current}<button class="icon-btn close" aria-label="Close the panel" onclick={() => setPanel(null)}><X size={17} /></button>{/if}
       </div>
       {#if panel === 'info'}
         <div class="pane">
@@ -1296,5 +1390,135 @@
   }
   .empty span {
     line-height: 1.7;
+  }
+
+  .more {
+    display: grid;
+    margin: -4px -4px 0;
+    padding-bottom: 6px;
+    border-bottom: 1px solid var(--border);
+  }
+  .more button {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 0 8px;
+    text-align: left;
+  }
+  .more :global(svg) {
+    color: var(--muted);
+  }
+  /* At the bottom, because the menu of the system is beside the selection. */
+  .touch-highlight {
+    position: fixed;
+    left: 50%;
+    bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+    z-index: 30;
+    transform: translateX(-50%);
+    padding: 0 18px;
+    border-radius: 999px;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+  }
+
+  /* The panel opens over the text, below the bar. `--bar` is the measured height of the bar, `--edge` the border above it. */
+  @media (max-width: 899px) {
+    .reader {
+      --edge: 1px;
+      position: relative;
+    }
+    .reader.with-panel {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    aside {
+      position: absolute;
+      top: calc(var(--edge) + var(--bar));
+      right: 0;
+      bottom: 0;
+      z-index: 25;
+      width: min(320px, 100%);
+      background: var(--panel-solid);
+      box-shadow: 0 18px 50px rgba(0, 0, 0, 0.55);
+    }
+    .close {
+      margin: -4px 0 0 auto;
+      padding: 0;
+    }
+  }
+  /* Beside the panel the row can be too short for buttons of this size. */
+  @media (min-width: 900px) and (pointer: coarse) {
+    .bar {
+      flex-wrap: wrap;
+      justify-content: flex-end;
+    }
+    .crumb {
+      flex: 1 1 0;
+    }
+    .spacer {
+      display: none;
+    }
+  }
+  @media (max-width: 760px) {
+    .reader {
+      --edge: 0px;
+    }
+    .bar {
+      padding: 4px;
+      gap: 1px;
+    }
+    .crumb {
+      display: none;
+    }
+    aside {
+      width: 100%;
+      box-shadow: none;
+    }
+    .page {
+      padding: 26px 18px 30vh;
+    }
+    header h1 {
+      font-size: calc(var(--rs) * 1.5);
+      overflow-wrap: break-word;
+    }
+    .type {
+      top: 44px;
+      max-height: calc(100vh - 80px);
+      max-height: calc(100dvh - 80px);
+      overflow-y: auto;
+    }
+    .state-actions {
+      flex-wrap: wrap;
+      justify-content: center;
+    }
+  }
+  @media (max-width: 760px), (pointer: coarse) {
+    .moves .icon-btn,
+    .stepper .icon-btn {
+      width: 40px;
+      height: 40px;
+    }
+    /* The dots keep their size. The area around them is for the finger. */
+    .dot {
+      position: relative;
+      min-width: 0;
+      min-height: 0;
+      margin: 11px;
+    }
+    .dot::after {
+      content: '';
+      position: absolute;
+      width: 40px;
+      height: 40px;
+      inset: -13px;
+    }
+    .pop-row {
+      gap: 0;
+    }
+    dl {
+      align-items: center;
+    }
+    .nb-note {
+      min-height: 40px;
+      padding: 8px 0;
+    }
   }
 </style>

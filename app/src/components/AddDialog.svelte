@@ -73,4 +73,9 @@
     color: inherit;
     background: rgba(0, 0, 0, 0.1);
   }
+  @media (max-width: 760px) {
+    .btn {
+      flex: none;
+    }
+  }
 </style>

@@ -60,4 +60,9 @@
     font-size: 12px;
     color: var(--faint);
   }
+  @media (max-width: 760px), (pointer: coarse) {
+    .input {
+      padding-right: 44px;
+    }
+  }
 </style>

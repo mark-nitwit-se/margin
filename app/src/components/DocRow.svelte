@@ -168,4 +168,49 @@
     background: var(--accent);
     border-radius: 3px;
   }
+  /* Room for the button with the actions of the row (`DocList.svelte`). */
+  @media (max-width: 760px), (hover: none) {
+    .row {
+      padding-right: 48px;
+    }
+  }
+  @media (max-width: 760px) {
+    .row {
+      display: grid;
+      grid-template-columns: auto minmax(0, 1fr);
+      gap: 4px 12px;
+    }
+    .row > :global(.cover) {
+      grid-row: span 2;
+      align-self: start;
+      width: 60px;
+      height: 46px;
+    }
+    .title {
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      line-clamp: 2;
+      -webkit-box-orient: vertical;
+      white-space: normal;
+      overflow-wrap: anywhere;
+    }
+    .meta {
+      flex-wrap: wrap;
+      gap: 3px 8px;
+    }
+    .meta > span {
+      max-width: 100%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    /* A dot would be the first thing on the next line. */
+    .meta > span:not(.chip):not(:first-child)::before {
+      content: none;
+    }
+    .side {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+  }
 </style>

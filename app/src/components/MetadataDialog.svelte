@@ -155,4 +155,12 @@
     justify-content: flex-end;
     gap: 8px;
   }
+  @media (max-width: 760px) {
+    form {
+      padding: 16px 14px;
+    }
+    .pair {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
 </style>

@@ -25,7 +25,7 @@
 
 <div class="view card">
   <header>
-    <div>
+    <div class="screen-title">
       <div class="eyebrow">Library</div>
       <h1>Highlights</h1>
     </div>
@@ -118,5 +118,17 @@
   }
   .empty {
     grid-column: 1 / -1;
+  }
+  @media (max-width: 760px) {
+    header {
+      padding: 8px 12px;
+    }
+    .input {
+      max-width: none;
+    }
+    .rows {
+      padding: 12px;
+      grid-template-columns: minmax(0, 1fr);
+    }
   }
 </style>

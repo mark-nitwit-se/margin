@@ -232,3 +232,98 @@ kbd {
   color: var(--text);
   font-size: 15px;
 }
+
+/*
+ * Three widths, here and in the components (see also `lib/layout.svelte.ts`):
+ * - 760px: the phone layout.
+ * - 899px: narrower than the smallest window of the desktop app. The panel of the reader opens over the text.
+ * - 1050px: rows that do not fit beside the sidebar wrap.
+ * Rules that several components need are here. A rule for one component is in that component.
+ * `#app` makes a rule win over the styles of the components.
+ */
+@media (max-width: 760px) {
+  html {
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+  }
+  body {
+    height: 100vh;
+    height: 100dvh;
+  }
+
+  /* The top bar shows the name of the screen. */
+  .screen-title {
+    display: none;
+  }
+
+  /* A screen uses the whole width. Without the blur, a dialog inside a card can cover the window. */
+  .card {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+  main > .card,
+  main > .reader > .card {
+    border-width: 0;
+    border-radius: 0;
+  }
+
+  /* A row of tabs or filters that scrolls sideways when it does not fit. */
+  .scroll-x {
+    min-width: 0;
+    max-width: 100%;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .scroll-x > * {
+    flex: none;
+  }
+
+  /* Dialogs start at the top, so that the on-screen keyboard does not cover them. */
+  #app .overlay {
+    padding: calc(10px + env(safe-area-inset-top, 0px)) 10px calc(10px + env(safe-area-inset-bottom, 0px));
+  }
+  #app .overlay > .dialog {
+    width: 100%;
+    max-width: 560px;
+    max-height: calc(100vh - 20px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+    max-height: calc(100dvh - 20px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+    overflow-y: auto;
+  }
+
+  /* A table of names and texts: each text goes below its name. */
+  #app .stack td {
+    display: block;
+    padding-right: 0;
+    white-space: normal;
+  }
+  #app .stack td + td {
+    padding-top: 0;
+    border-top: 0;
+  }
+  /* A field in a row of a form takes the whole row. */
+  #app .line label.grow {
+    flex-basis: 100%;
+  }
+}
+
+/* Sizes for a finger, also on a tablet. */
+@media (max-width: 760px), (pointer: coarse) {
+  button {
+    min-width: 40px;
+    min-height: 40px;
+  }
+  .input,
+  label.toggle {
+    min-height: 40px;
+  }
+  input[type='checkbox'] {
+    width: 20px;
+    height: 20px;
+  }
+  /* iOS zooms in on a field with smaller text. */
+  #app input,
+  #app textarea,
+  #app select {
+    font-size: 16px;
+  }
+}

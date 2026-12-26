@@ -1,6 +1,8 @@
 <script lang="ts">
   import { ACTIONS, keySigns, SCOPES, scopeOf, type Scope } from '../lib/shortcuts';
   import { app } from '../lib/state.svelte';
+  import { phone } from '../lib/layout.svelte';
+  import { X } from '@lucide/svelte';
 
   /** What is not a single key of an action. */
   const others: Record<Scope, [string, string][]> = {
@@ -25,6 +27,7 @@
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 <div class="overlay" onclick={(e) => e.target === e.currentTarget && (app.helpOpen = false)}>
   <div class="dialog">
+    {#if phone.current}<button class="icon-btn close" aria-label="Close" onclick={() => (app.helpOpen = false)}><X size={18} /></button>{/if}
     <h2>Keyboard shortcuts</h2>
     <div class="cols">
       {#each SCOPES as scope (scope.id)}
@@ -85,5 +88,17 @@
   p button {
     color: var(--accent);
     font-weight: 600;
+  }
+  .close {
+    float: right;
+    margin: -8px -8px 0 0;
+  }
+  @media (max-width: 760px) {
+    .dialog {
+      padding: 18px 14px;
+    }
+    .cols {
+      grid-template-columns: minmax(0, 1fr);
+    }
   }
 </style>

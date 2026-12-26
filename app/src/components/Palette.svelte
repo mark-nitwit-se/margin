@@ -178,4 +178,15 @@
     font-size: 11.5px;
     color: var(--faint);
   }
+  /* Leaves a part of the screen free, because a tap beside the palette closes it. */
+  @media (max-width: 760px) {
+    .results {
+      max-height: calc(80vh - 80px);
+      max-height: calc(80dvh - 80px);
+    }
+    input {
+      min-width: 0;
+      height: 100%;
+    }
+  }
 </style>

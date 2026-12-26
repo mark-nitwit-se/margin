@@ -12,8 +12,8 @@
 
 <div class="view card">
   <header>
-    <h1>Settings</h1>
-    <nav>
+    <h1 class="screen-title">Settings</h1>
+    <nav class="scroll-x">
       {#each tabs as [id, label] (id)}
         <button class={{ on: tab === id }} aria-current={tab === id ? 'page' : undefined} onclick={() => (app.view = { kind: 'settings', tab: id })}>{label}</button>
       {/each}
@@ -178,5 +178,23 @@
   code {
     font-family: var(--mono);
     color: var(--muted);
+  }
+  @media (max-width: 760px) {
+    header {
+      padding: 6px 8px;
+    }
+    .body {
+      padding: 0 14px 24px;
+    }
+    .modes,
+    .modes.two {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .server {
+      flex-wrap: wrap;
+    }
+    code {
+      overflow-wrap: anywhere;
+    }
   }
 </style>

@@ -1,11 +1,13 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { phone } from './lib/layout.svelte';
   import { isPaletteKey } from './lib/shortcuts';
   import { app } from './lib/state.svelte';
   import { isTyping } from './lib/util';
   import Connect from './components/Connect.svelte';
   import SignIn from './components/SignIn.svelte';
   import Sidebar from './components/Sidebar.svelte';
+  import TopBar from './components/TopBar.svelte';
   import Home from './components/Home.svelte';
   import DocList from './components/DocList.svelte';
   import Reader from './components/Reader.svelte';
@@ -28,6 +30,32 @@
     await app.init();
     ready = true;
   });
+
+  const drawerOpen = $derived(phone.current && app.menuOpen);
+
+  // The sidebar is always there in a wide window, so there is no menu that could stay open.
+  $effect(() => {
+    if (!phone.current) app.menuOpen = false;
+  });
+
+  // The focus was in the menu, so it goes back to the button of the menu. Not when a dialog or a field of the new screen has it.
+  $effect(() => {
+    if (!drawerOpen) return;
+    return () =>
+      setTimeout(() => {
+        const at = document.activeElement;
+        if (!app.dialogOpen && (!at || at === document.body || at.closest('aside'))) document.querySelector<HTMLElement>('.top-bar .menu')?.focus();
+      });
+  });
+
+  const closeMenu = () => (app.menuOpen = false);
+
+  /** Escape closes the menu before the screen behind it sees the key. */
+  function onKeyFirst(e: KeyboardEvent) {
+    if (e.key !== 'Escape' || !drawerOpen || document.querySelector('.overlay')) return;
+    e.stopImmediatePropagation();
+    closeMenu();
+  }
 
   const modalOpen = () => app.dialogOpen || !!document.querySelector('.overlay');
 
@@ -90,6 +118,7 @@
 </script>
 
 <svelte:window
+  onkeydowncapture={onKeyFirst}
   onkeydown={onKey}
   onhashchange={() => app.openLinkInAddress()}
   onclick={() => {
@@ -118,8 +147,13 @@
     ondrop={onDrop}
   >
     <div class="drag" data-tauri-drag-region></div>
-    <Sidebar onupload={() => fileInput.click()} />
-    <main>
+    <Sidebar onupload={() => fileInput.click()} onclose={closeMenu} />
+    {#if drawerOpen}
+      <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+      <div class="backdrop" onclick={closeMenu}></div>
+    {/if}
+    <main inert={drawerOpen}>
+      {#if phone.current && !app.openDocId}<TopBar />{/if}
       {#if app.openDocId}
         {#key app.openDocId}
           <Reader id={app.openDocId} />
@@ -158,7 +192,8 @@
     grid-template-columns: 236px minmax(0, 1fr);
     gap: 12px;
     height: 100%;
-    padding: 12px;
+    /* The insets are for a phone on its side. */
+    padding: 12px max(12px, env(safe-area-inset-right, 0px)) max(12px, env(safe-area-inset-bottom, 0px)) max(12px, env(safe-area-inset-left, 0px));
   }
   main {
     min-width: 0;
@@ -189,5 +224,21 @@
     font-size: 17px;
     font-weight: 600;
     pointer-events: none;
+  }
+  .backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 40;
+    background: rgba(2, 5, 10, 0.6);
+  }
+  @media (max-width: 760px) {
+    /* A phone has no window to drag, and the strip would take the taps on the top bar. */
+    .drag {
+      display: none;
+    }
+    .shell {
+      grid-template-columns: minmax(0, 1fr);
+      padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
+    }
   }
 </style>

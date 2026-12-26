@@ -62,4 +62,18 @@
     outline: none;
     height: 20px;
   }
+  /* Room for a finger on the button that removes a tag. */
+  @media (max-width: 760px), (pointer: coarse) {
+    .chip {
+      height: 40px;
+      padding-right: 0;
+      font-size: 13px;
+    }
+    .chip button {
+      place-items: center;
+    }
+    input {
+      height: 40px;
+    }
+  }
 </style>

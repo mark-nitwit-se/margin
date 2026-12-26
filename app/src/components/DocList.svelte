@@ -2,7 +2,7 @@
   import { app, isFilterQuery, LOCATION_LABEL } from '../lib/state.svelte';
   import type { Location } from '../lib/types';
   import { isTyping } from '../lib/util';
-  import { Archive, BookmarkPlus, CheckCheck, Clock, Hash, House, Inbox, Pin, RefreshCw, RotateCw, Star, Trash2, Undo2 } from '@lucide/svelte';
+  import { Archive, BookmarkPlus, CheckCheck, Clock, EllipsisVertical, Hash, Heart, House, Inbox, Pin, RefreshCw, RotateCw, Star, Trash2, Undo2 } from '@lucide/svelte';
   import { api } from '../lib/api';
   import DocRow from './DocRow.svelte';
 
@@ -14,9 +14,19 @@
   const saved = $derived(v.kind === 'view' ? app.views.find((x) => x.id === v.id) : undefined);
   let draftQuery = $state('');
   let nameInput = $state<HTMLInputElement>();
+  /** The document whose actions are open. Without a mouse, a button in its row opens them. */
+  let actionsOf = $state('');
+  /** The strip of the last visible row opens below the edge of the list. */
+  function showOpen(node: HTMLElement, open: boolean) {
+    if (open) node.scrollIntoView({ block: 'nearest' });
+  }
 
   $effect(() => {
     draftQuery = saved?.query ?? '';
+  });
+  $effect(() => {
+    void v;
+    actionsOf = '';
   });
 
   const sorts = [
@@ -38,6 +48,8 @@
     if (saved && draftQuery.trim() !== saved.query) await app.updateView(saved.id, { query: draftQuery.trim() });
   }
 
+  const canSaveSearch = $derived(v.kind === 'search' && !!v.q.trim() && isFilterQuery(v.q) && !app.listError);
+
   async function saveSearchAsView() {
     if (v.kind !== 'search') return;
     if (await app.createView('New view', v.q.trim())) setTimeout(() => nameInput?.select(), 50);
@@ -47,25 +59,6 @@
     if (saved && confirm(`Delete the view "${saved.name}"? Its documents stay in your library.`)) app.removeView(saved.id);
   }
 
-  const title = $derived.by(() => {
-    switch (v.kind) {
-      case 'library':
-        return LOCATION_LABEL[v.location];
-      case 'feed':
-        if (v.folder) return v.folder;
-        return v.feedId ? (app.feeds.find((f) => f.id === v.feedId)?.title ?? 'Feed') : v.unseenOnly ? 'Unseen' : 'All items';
-      case 'tag':
-        return `#${v.tag}`;
-      case 'search':
-        return 'Search';
-      case 'view':
-        return saved?.name ?? 'View';
-      case 'trash':
-        return 'Trash';
-      default:
-        return '';
-    }
-  });
   const eyebrow = $derived(v.kind === 'library' ? 'Library' : v.kind === 'feed' ? (v.folder ? 'Feed folder' : 'Feed') : v.kind === 'tag' ? 'Tag' : v.kind === 'view' ? 'Filtered view' : '');
   const categories = [
     { id: '', label: 'All' },
@@ -124,6 +117,8 @@
       if (e.key === 'Escape' || e.key === 'ArrowDown' || e.key === 'Enter') (e.target as HTMLElement).blur();
       return;
     }
+    // Enter presses these two buttons. It does not open the document that has the focus in the list.
+    if (e.key === 'Enter' && (e.target as HTMLElement).closest('.more, .menu')) return;
     const action = app.actionFor(e, 'lists');
     if (!action) return;
     e.preventDefault();
@@ -175,16 +170,16 @@
 <svelte:window onkeydown={onKey} />
 
 <div class="list card">
-  <header>
-    <div class="heading">
-      {#if eyebrow}<div class="eyebrow">{eyebrow}</div>{/if}
+  <header class={[canSaveSearch && 'full']}>
+    <div class={['heading', !saved && 'screen-title']}>
+      {#if eyebrow}<div class="eyebrow screen-title">{eyebrow}</div>{/if}
       {#if saved}
         <div class="vname">
           <input class="emoji" value={saved.icon ?? ''} placeholder="🔎" maxlength="4" title="Icon" onchange={(e) => app.updateView(saved.id, { icon: e.currentTarget.value })} />
           <input bind:this={nameInput} class="name" value={saved.name} title="Name" onchange={(e) => app.updateView(saved.id, { name: e.currentTarget.value })} />
         </div>
       {:else}
-        <h1>{title}</h1>
+        <h1>{app.title}</h1>
       {/if}
     </div>
     {#if v.kind === 'search'}
@@ -196,7 +191,7 @@
         oninput={(e) => onSearch(e.currentTarget.value)}
       />
     {/if}
-    {#if v.kind === 'search' && v.q.trim() && isFilterQuery(v.q) && !app.listError}
+    {#if canSaveSearch}
       <button class="btn" onclick={saveSearchAsView}><BookmarkPlus size={14} /> Save as view</button>
     {/if}
     <span class="spacer"></span>
@@ -207,7 +202,7 @@
       <button class="icon-btn" title="Delete this view" onclick={deleteView}><Trash2 size={15} /></button>
     {/if}
     {#if v.kind === 'library' || v.kind === 'tag' || v.kind === 'search'}
-      <div class="seg">
+      <div class="seg scroll-x">
         {#each categories as c}
           <button
             class:on={app.category === c.id}
@@ -249,7 +244,7 @@
       </select>
     </div>
     {#if splitTabs.length}
-      <div class="tabs">
+      <div class="tabs scroll-x">
         {#each splitTabs as [id, label]}
           <button
             class:on={app.splitTab === id}
@@ -267,20 +262,32 @@
     {#each app.docs as doc, i (doc.id)}
       <div class="wrap">
         <DocRow {doc} focused={i === app.focusIndex} onopen={() => app.open(doc)} onfocus={() => (app.focusIndex = i)} />
-        {#if i === app.focusIndex}
-          <div class="actions">
+        <button
+          class="icon-btn more"
+          aria-label={`Actions for ${doc.title}`}
+          aria-expanded={actionsOf === doc.id}
+          onclick={() => {
+            actionsOf = actionsOf === doc.id ? '' : doc.id;
+            app.focusIndex = i;
+          }}><EllipsisVertical size={18} /></button
+        >
+        {#if i === app.focusIndex || actionsOf === doc.id}
+          <div class={['actions', actionsOf === doc.id && 'open']} {@attach (node) => showOpen(node, actionsOf === doc.id)}>
             {#if doc.status === 'failed' && !doc.deleted_at}
-              <button class="icon-btn" title={app.withKey('Retry', 'lists.retry')} onclick={() => app.retry(doc)}><RotateCw size={15} /></button>
+              <button class="icon-btn" title={app.withKey('Retry', 'lists.retry')} onclick={() => app.retry(doc)}><RotateCw size={15} /><span>Retry</span></button>
             {/if}
             {#if doc.deleted_at}
-              <button class="icon-btn" title="Restore" onclick={() => app.restore(doc)}><Undo2 size={15} /></button>
+              <button class="icon-btn" title="Restore" onclick={() => app.restore(doc)}><Undo2 size={15} /><span>Restore</span></button>
             {:else}
               {#each app.locations.filter((l) => l !== doc.location) as loc}
                 {@const Icon = moveIcons[loc]}
-                <button class="icon-btn" title={app.moveTitle(loc, 'lists')} onclick={() => app.move(doc, loc)}><Icon size={15} /></button>
+                <button class="icon-btn" title={app.moveTitle(loc, 'lists')} onclick={() => app.move(doc, loc)}><Icon size={15} /><span>{LOCATION_LABEL[loc]}</span></button>
               {/each}
+              {#if actionsOf === doc.id}
+                <button class={['icon-btn', doc.tags.includes('favorite') && 'active']} aria-pressed={doc.tags.includes('favorite')} onclick={() => app.toggleFavorite(doc)}><Heart size={15} /><span>Favorite</span></button>
+              {/if}
             {/if}
-            <button class="icon-btn" title={app.withKey('Delete', 'lists.delete')} onclick={() => app.trash(doc)}><Trash2 size={15} /></button>
+            <button class="icon-btn" title={app.withKey('Delete', 'lists.delete')} onclick={() => app.trash(doc)}><Trash2 size={15} /><span>Delete</span></button>
           </div>
         {/if}
       </div>
@@ -456,5 +463,96 @@
     background: #14213a;
     border: 1px solid var(--border-strong);
     box-shadow: 0 6px 18px rgba(0, 0, 0, 0.4);
+  }
+  .more,
+  .actions span {
+    display: none;
+  }
+  /* Without a mouse no row has the focus before a tap, and a tap opens the document. So each row has a button for its actions. */
+  @media (max-width: 760px), (hover: none) {
+    .more {
+      display: grid;
+      position: absolute;
+      top: 8px;
+      right: 4px;
+    }
+    .actions {
+      display: none;
+    }
+    .actions.open {
+      display: flex;
+      position: static;
+      transform: none;
+      flex-wrap: wrap;
+      justify-content: flex-end;
+      margin: 2px 0 8px;
+      box-shadow: none;
+    }
+    /* Without a mouse there is no tooltip, so each icon has its word. */
+    .actions.open .icon-btn {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      width: auto;
+      padding: 0 10px;
+      font-weight: 600;
+    }
+    .actions.open span {
+      display: inline;
+    }
+  }
+  /* The button to save the search leaves no room for the field. */
+  @media (max-width: 1050px) {
+    header.full {
+      flex-wrap: wrap;
+    }
+  }
+  @media (max-width: 760px) {
+    header {
+      flex-wrap: wrap;
+      padding: 8px 12px;
+    }
+    .heading,
+    .search {
+      flex: 1 1 100%;
+      max-width: none;
+      margin: 0;
+    }
+    .spacer {
+      display: none;
+    }
+    .n {
+      margin-left: auto;
+    }
+    .vname {
+      margin: 0 0 0 -6px;
+    }
+    .vname input {
+      height: 40px;
+    }
+    .vname .name {
+      flex: 1;
+      min-width: 0;
+    }
+    .vbar {
+      flex-wrap: wrap;
+      padding: 8px 12px;
+    }
+    .vbar .query {
+      flex: 1 1 100%;
+    }
+    .vbar select {
+      flex: 1;
+      min-width: 0;
+    }
+    .tabs {
+      padding: 0 8px;
+    }
+    .tabs button {
+      margin-bottom: 0;
+    }
+    .rows {
+      padding: 6px;
+    }
   }
 </style>

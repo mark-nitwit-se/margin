@@ -182,4 +182,14 @@
     font-size: 12px;
     color: var(--faint);
   }
+  @media (max-width: 760px) {
+    li {
+      flex-wrap: wrap;
+      justify-content: flex-end;
+      padding: 8px 8px 8px 12px;
+    }
+    .label {
+      flex: 1 1 130px;
+    }
+  }
 </style>

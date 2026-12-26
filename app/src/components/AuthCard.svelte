@@ -98,4 +98,12 @@
   form :global(.link:hover) {
     text-decoration: underline;
   }
+  @media (max-width: 760px) {
+    .wrap {
+      padding: calc(12px + env(safe-area-inset-top, 0px)) 12px calc(12px + env(safe-area-inset-bottom, 0px));
+    }
+    form {
+      padding: 22px 18px;
+    }
+  }
 </style>

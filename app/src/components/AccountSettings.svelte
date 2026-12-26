@@ -211,4 +211,12 @@
     font-size: 12px;
     color: var(--muted);
   }
+  @media (max-width: 760px) {
+    .grow {
+      min-width: 0;
+    }
+    .password .line {
+      flex-wrap: wrap;
+    }
+  }
 </style>

@@ -156,9 +156,9 @@
             </b>
             <span>{p.email} · joined {new Date(p.created_at).toLocaleDateString()}</span>
           </div>
-          <span class="col">{ago(p.last_active_at)}</span>
-          <span class="col">{p.documents.toLocaleString()}</span>
-          <span class="col">{p.storage ? fileSize(p.storage) : '–'}</span>
+          <span class="col" data-label="Last active">{ago(p.last_active_at)}</span>
+          <span class="col" data-label="Documents">{p.documents.toLocaleString()}</span>
+          <span class="col" data-label="Files">{p.storage ? fileSize(p.storage) : '–'}</span>
           <span class="act"><button class="btn" aria-expanded={openId === p.id} aria-label={`Manage ${p.name}`} onclick={() => toggle(p)}>{openId === p.id ? 'Close' : 'Manage'}</button></span>
         </li>
         {#if openId === p.id}
@@ -327,5 +327,33 @@
   }
   .toggle input {
     accent-color: var(--accent);
+  }
+  /* The columns leave no room for the name, so they go below it. */
+  @media (max-width: 1050px) {
+    .head {
+      display: none;
+    }
+    .head + li {
+      border-top: 0;
+    }
+    .people li {
+      flex-wrap: wrap;
+      gap: 4px 14px;
+    }
+    .people li:not(.actions) > .grow {
+      flex-basis: calc(100% - 110px);
+    }
+    .act {
+      width: auto;
+    }
+    .col {
+      order: 1;
+      width: auto;
+      font-size: 12px;
+    }
+    .col::before {
+      content: attr(data-label) ' ';
+      color: var(--faint);
+    }
   }
 </style>
