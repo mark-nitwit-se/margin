@@ -150,7 +150,7 @@ The extension in `extension/` saves the page in the current tab as the browser s
 - Save links (clean article text), upload PDFs, subscribe to RSS and Atom feeds
 - Library locations with three configurations: Triage, Shortlist, Classic
 - Feed with seen and unseen states, and folders for feeds
-- Home with Continue reading, Recently added, New in Feed, Quick reads, Long reads
+- Home with Continue reading, Recently added, New in Feed, Quick reads, Long reads and your own views. You choose the sections and their order.
 - Reading view with typography controls and reading progress
 - Highlights by selection or by keyboard, notes, colours, a Notebook with Markdown export
 - Document tags, document notes, favourites, full text search, Trash, undo

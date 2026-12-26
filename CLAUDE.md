@@ -49,6 +49,7 @@ A self-hosted read-later app in the style of Readwise Reader: save links, PDFs a
 | `app/src/lib/api.ts` | The only place that calls the server |
 | `app/src/lib/highlight.ts` | Highlight offsets and painting |
 | `app/src/lib/drag.svelte.ts` | Moves a row of a list with the mouse (the pinned views in the sidebar) |
+| `app/src/lib/home.ts` | The sections of Home: the built-in ones, and their order from the settings and the views. Pure functions. |
 | `app/src/lib/images.ts` | Puts the stored copies of images in an article |
 | `app/src/components/` | Screens and widgets. `Reader.svelte` is the reading view. |
 | `app/src-tauri/` | Tauri 2 shell. Thin: plugins only, no app logic. |
@@ -98,6 +99,7 @@ On this machine a hook blocks type checks, tests and builds unless the Bash time
 - **Blobs.** A PDF or an image is stored once for all users. `blobs::put` takes small content from memory, and `blobs::Incoming` takes a file of any size in pieces. Commit the row that points to a blob right after. `documents.file_hash` points to the PDF. `file_path` is only for old files that are not moved yet, so ask `blobs::document_file` where a file is. An answer never says that a file was there already. Access always comes from a row of the user that points to it. Only the sweep deletes a blob. A new table that points to blobs must go in the query of `blobs::sweep`.
 - **Stored HTML is always sanitised** with `parser::sanitize` before it goes in the database. The UI inserts it as raw HTML.
 - **Filtered views** are saved queries (`tag:favorite AND words__lt:1500`). New fields and operators go in `filter.rs` with a test, and in the reference table in `ViewsScreen.svelte`.
+- **Home** is a list of sections: the built-in ones (`BUILT_IN` in `home.ts`) and the views with `on_home`. The setting `home` has the order of the keys and the hidden built-in keys, nothing else. Keys that do not exist are ignored and missing ones get a default place, so a new section needs no migration. Put a view on Home with `app.showOnHome`, not `updateView`.
 - **In the Tauri app**, requests go through `tauri-plugin-http` and external links through `tauri-plugin-opener`. `api.ts` and `util.ts` pick the right path; components must not call `fetch` or `window.open` themselves.
 - **Sign-in in the UI.** `app.screen` says what the window shows. A 401 for a session goes to the sign-in screen by itself. `reset()` in `state.svelte.ts` forgets everything of the user, so new state about a user must be cleared there too.
 - **Keyboard first.** Each action has a single-key shortcut. A new one goes in the handler (`App.svelte`, `DocList.svelte` or `Reader.svelte`), in `Help.svelte`, and in the command palette when it fits.

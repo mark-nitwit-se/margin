@@ -47,6 +47,8 @@ The product reference is `docs/readwise-reader-analysis.md`: an analysis of the 
 | Another user's data answers 404, the same as an unknown id | Nothing leaks about what exists. Admins manage accounts, never libraries. | |
 | No reset link for another administrator | With the link, an administrator could sign in as the other one, also one without access to the machine. They use Settings or the `reset-password` command. An administrator can still do this to a member, or to an administrator that they first make a member, which the other one sees. | A reset that the user starts and the administrator only approves (needs more UI). |
 | Rows are dragged with pointer events | The desktop app takes the drags of HTML5 for file drops. Touch and keyboard use "Move up" and "Move down" on the Views screen. | The drag-and-drop API of HTML5. |
+| Quick reads and Long reads on Home are views, not fixed cards | They were there twice under the same name. As views, the user can change or remove them. | Fixed cards next to the views. |
+| The order of Home is a list of keys in the settings of the user, and `views.on_home` says which views are there | Built-in sections have no row in the database. One place says that a view is on Home, so the two cannot disagree, and a new section needs no migration. | A table of sections; a position column on views. |
 | The fetcher refuses private network addresses | With several users, a user could point the server at the owner's network. `MARGIN_ALLOW_PRIVATE_FETCH` turns it off for development. | |
 
 ## Open

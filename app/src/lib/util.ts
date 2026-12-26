@@ -47,6 +47,14 @@ export function isTyping(e: KeyboardEvent): boolean {
   return !!t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable);
 }
 
+/**
+ * Gives the focus to a control after a button was pressed with the keyboard, so that the next key press works there too.
+ * `App.svelte` takes the focus from a button after each click, and the button itself can be gone.
+ */
+export function focusAfterKey(e: MouseEvent, find: () => HTMLElement | null | undefined) {
+  if (e.detail === 0) setTimeout(() => find()?.focus());
+}
+
 export function fileSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   const units = ['KB', 'MB', 'GB', 'TB'];

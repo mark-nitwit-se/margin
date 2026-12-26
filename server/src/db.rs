@@ -337,12 +337,12 @@ pub async fn measure_files(pool: &PgPool, data_dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// The built-in views: name, icon, query, sort, pinned.
-pub const BUILT_IN_VIEWS: [(&str, &str, &str, &str, bool); 4] = [
-    ("Quick reads", "☕", "feed:false AND words__gt:0 AND words__lt:1200", "saved", true),
-    ("Long reads", "📚", "feed:false AND words__gt:4000", "saved", true),
-    ("Continue reading", "📖", "feed:false AND progress__gt:0 AND progress__lt:98", "opened", false),
-    ("Recently highlighted", "🖍️", "highlights__gt:0", "highlighted", false),
+/// The built-in views: name, icon, query, sort, pinned, on Home.
+pub const BUILT_IN_VIEWS: [(&str, &str, &str, &str, bool, bool); 4] = [
+    ("Quick reads", "☕", "feed:false AND words__gt:0 AND words__lt:1200", "saved", true, true),
+    ("Long reads", "📚", "feed:false AND words__gt:4000", "saved", true, true),
+    ("Continue reading", "📖", "feed:false AND progress__gt:0 AND progress__lt:98", "opened", false, false),
+    ("Recently highlighted", "🖍️", "highlights__gt:0", "highlighted", false, false),
 ];
 
 /// The built-in views are ordinary filtered views. A new user starts with them.
@@ -355,13 +355,14 @@ pub async fn seed_views(conn: &mut PgConnection, user: &UserId) -> sqlx::Result<
     if new == 0 {
         return Ok(());
     }
-    for (i, (name, icon, query, sort, pinned)) in BUILT_IN_VIEWS.iter().enumerate() {
-        sqlx::query("INSERT INTO views (id, name, query, icon, pinned, sort, position, created_at, user_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)")
+    for (i, (name, icon, query, sort, pinned, on_home)) in BUILT_IN_VIEWS.iter().enumerate() {
+        sqlx::query("INSERT INTO views (id, name, query, icon, pinned, on_home, sort, position, created_at, user_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)")
             .bind(uuid::Uuid::new_v4().to_string())
             .bind(name)
             .bind(query)
             .bind(icon)
             .bind(pinned)
+            .bind(on_home)
             .bind(sort)
             .bind(i as i64)
             .bind(now())
@@ -386,6 +387,25 @@ mod tests {
         assert_eq!(db.count("SELECT count(*) FROM documents").await, 0);
         assert_eq!(db.count("SELECT count(*) FROM views").await, BUILT_IN_VIEWS.len() as i64);
         assert_eq!(db.count("SELECT count(*) FROM _sqlx_migrations WHERE success").await, MIGRATOR.iter().count() as i64);
+    }
+
+    /// The views "Quick reads" and "Long reads" replace the cards that Home had.
+    #[tokio::test]
+    async fn the_built_in_reading_lists_are_on_home() {
+        const ON_HOME: &str = "SELECT count(*) FROM views WHERE on_home AND name IN ('Quick reads', 'Long reads')";
+        let db = TestDb::new().await;
+        prepare(&db.pool).await.unwrap();
+        seed_views(&mut db.pool.acquire().await.unwrap(), &db.user("other").await).await.unwrap();
+        assert_eq!((db.count(ON_HOME).await, db.count("SELECT count(*) FROM views WHERE on_home").await), (4, 4));
+
+        // The migration does the same for the views of users who were there before it, and leaves their own views alone.
+        db.run("UPDATE views SET on_home = FALSE").await;
+        db.run("UPDATE views SET query = 'words__lt:500' WHERE name = 'Quick reads' AND user_id = 'other'").await;
+        db.run("UPDATE views SET name = 'Essays' WHERE name = 'Long reads' AND user_id = 'other'").await;
+        let migration = MIGRATOR.iter().find(|m| m.version == 9).unwrap();
+        sqlx::raw_sql(migration.sql.clone()).execute(&db.pool).await.unwrap();
+        assert_eq!((db.count(ON_HOME).await, db.count("SELECT count(*) FROM views WHERE on_home AND user_id = owner()").await), (2, 2));
+        assert_eq!(db.count("SELECT count(*) FROM views WHERE on_home").await, 2);
     }
 
     #[tokio::test(flavor = "multi_thread")]

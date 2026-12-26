@@ -134,6 +134,14 @@ export interface ImportRecord {
   failed: number;
 }
 
+/** The layout of Home. The keys are those of `home.ts`. Which views are on Home is in the views themselves. */
+export interface HomeLayout {
+  /** The keys of the sections in the order of the user. Empty means the default order. */
+  order: string[];
+  /** The keys of the built-in sections that are hidden. */
+  hidden: string[];
+}
+
 export interface Settings {
   libraryMode: LibraryMode;
   font: 'serif' | 'sans' | 'mono';
@@ -144,6 +152,7 @@ export interface Settings {
   afterMove: 'next' | 'list';
   /** The names of the feed folders that are open in the sidebar. */
   openFolders: string[];
+  home: HomeLayout;
 }
 
 export type Role = 'admin' | 'member';

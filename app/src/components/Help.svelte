@@ -4,7 +4,7 @@
   const groups: { title: string; keys: [string, string][] }[] = [
     {
       title: 'Everywhere',
-      keys: [['⌘K', 'Command palette'], ['A', 'Add a link'], ['U', 'Upload a PDF'], ['/', 'Search'], ['Z', 'Undo'], ['?', 'This list']],
+      keys: [['⌘K', 'Command palette'], ['A', 'Add a link'], ['U', 'Upload a PDF'], ['/', 'Search'], ['Z', 'Undo'], ['?', 'This list'], ['Esc', 'End Edit Home (start it on Home or with ⌘K)']],
     },
     {
       title: 'Lists',

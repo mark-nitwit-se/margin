@@ -343,6 +343,8 @@ async fn copy(old: &Connection, tx: &mut PgConnection, user: &UserId) -> Result<
     if settings.iter().any(|(key, _)| key == "views_seeded") {
         sqlx::query("DELETE FROM views WHERE user_id = $1").bind(user).execute(&mut *tx).await?;
         for q in rows(old, "views", "ORDER BY position, created_at", |o| {
+            // Home of the old library had a card for some built-in views without this mark.
+            let built_in = db::BUILT_IN_VIEWS.iter().any(|v| v.5 && v.0 == o.need("name") && v.2 == o.need("query"));
             sqlx::query(
                 "INSERT INTO views (id, name, query, icon, pinned, on_home, show_count, split, sort, position, created_at, user_id)
                  VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
@@ -352,7 +354,7 @@ async fn copy(old: &Connection, tx: &mut PgConnection, user: &UserId) -> Result<
             .bind(o.need("query"))
             .bind(o.text("icon"))
             .bind(o.int("pinned").unwrap_or(1) != 0)
-            .bind(o.int("on_home").unwrap_or(0) != 0)
+            .bind(built_in || o.int("on_home").unwrap_or(0) != 0)
             .bind(o.int("show_count").unwrap_or(0) != 0)
             .bind(o.text("split").unwrap_or_else(|| "none".into()))
             .bind(o.text("sort").unwrap_or_else(|| "saved".into()))
@@ -464,6 +466,9 @@ mod tests {
              INSERT INTO highlights VALUES ('h', 'pdf', 'words', 'note', 'blue', '[\"x\",\"y\"]', 12, 34, 2, '2026-12-21T13:27:36.439Z', '2026-12-21T13:27:36.439Z');
              INSERT INTO settings VALUES ('views_seeded', '1'), ('client', '{\"fontSize\":19}');
              INSERT INTO views VALUES ('v', 'Mine', 'tag:science', NULL, 0, 1, 1, 'seen', 'oldest', 4, '2026-12-21T13:35:53.447Z');
+             INSERT INTO views (id, name, query, created_at) VALUES
+                ('q', 'Quick reads', 'feed:false AND words__gt:0 AND words__lt:1200', '2026-12-21T13:35:53.447Z'),
+                ('l', 'Long reads', 'words__gt:9000', '2026-12-21T13:35:53.447Z');
              INSERT INTO jobs (id, kind, doc_id, status, priority, attempts, payload, run_after, created_at)
                 VALUES (8, 'fetch_article', 'item', 'done', 0, 1, NULL, '2026-12-21T14:13:04.761Z', '2026-12-21T14:13:04.761Z'),
                        (9, 'fetch_article', 'w1', 'running', 10, 1, '{\"title\":\"Waits\"}', '2026-12-21T14:13:04.761Z', '2026-12-21T14:13:04.761Z');
@@ -490,7 +495,7 @@ mod tests {
         let done = convert(&old.conn, &mut tx, &owner).await.unwrap();
         tx.commit().await.unwrap();
         drop(old);
-        assert_eq!((done.documents, done.tags, done.highlights, done.feeds, done.views, done.imports, done.jobs), (4, 1, 1, 1, 1, 1, 2));
+        assert_eq!((done.documents, done.tags, done.highlights, done.feeds, done.views, done.imports, done.jobs), (4, 1, 1, 1, 3, 1, 2));
         assert_eq!(done.files, ["files/pdf.pdf"]);
         assert!((std::fs::read(&path).unwrap(), std::fs::read(wal_of(&path)).unwrap()) == before, "the old file must not change");
 
@@ -499,6 +504,9 @@ mod tests {
             "SELECT count(*) FROM documents WHERE id = 'pdf' AND file_path = 'files/pdf.pdf' AND reading_progress = 0.25 AND deleted_at = '2026-12-22T00:00:00.001Z' AND NOT seen",
             "SELECT count(*) FROM highlights WHERE id = 'h' AND start_offset = 12 AND end_offset = 34 AND page = 2 AND tags = ARRAY['x', 'y'] AND color = 'blue'",
             "SELECT count(*) FROM views WHERE id = 'v' AND NOT pinned AND on_home AND show_count AND split = 'seen' AND sort = 'oldest' AND position = 4",
+            // Quick reads was a card of its own on Home. The other view has a query of the user.
+            "SELECT count(*) FROM views WHERE id = 'q' AND on_home",
+            "SELECT count(*) FROM views WHERE id = 'l' AND NOT on_home",
             "SELECT count(*) FROM user_settings WHERE user_id = owner() AND key = 'client' AND value = '{\"fontSize\": 19}'",
             // The search text of a PDF comes from the old search index.
             "SELECT count(*) FROM document_search WHERE doc_id = 'pdf' AND tsv @@ to_tsquery('simple', 'paper & only & pdf')",
@@ -537,7 +545,7 @@ mod tests {
         let mut tx = db.pool.begin().await.unwrap();
         let done = convert(&old.conn, &mut tx, &other).await.unwrap();
         tx.commit().await.unwrap();
-        assert_eq!((done.documents, done.tags, done.highlights, done.feeds, done.views, done.imports, done.jobs), (4, 1, 1, 1, 1, 1, 2));
+        assert_eq!((done.documents, done.tags, done.highlights, done.feeds, done.views, done.imports, done.jobs), (4, 1, 1, 1, 3, 1, 2));
         assert_eq!(db.count("SELECT count(*) FROM documents d JOIN imports i ON i.id = d.import_id WHERE d.user_id = 'other' AND i.user_id = 'other' AND i.id = 7").await, 2);
         for table in ["documents", "feeds", "views", "jobs"] {
             let n: Vec<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*) FROM {table} GROUP BY user_id"))).fetch_all(&db.pool).await.unwrap();

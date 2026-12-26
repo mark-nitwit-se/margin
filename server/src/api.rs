@@ -358,14 +358,6 @@ async fn list_documents(State(state): State<AppState>, user: User, Query(p): Que
             wheres.push("d.last_opened_at IS NOT NULL AND d.reading_progress > 0 AND d.reading_progress < 0.98".into());
             "d.last_opened_at DESC"
         }
-        Some("short") => {
-            wheres.push("d.word_count > 0 AND d.word_count <= 1200".into());
-            "d.saved_at DESC"
-        }
-        Some("long") => {
-            wheres.push("d.word_count >= 4000".into());
-            "d.saved_at DESC"
-        }
         _ => "d.saved_at DESC",
     };
     let limit = push(&mut args, Arg::Int(p.limit.unwrap_or(200).clamp(1, 1000)));

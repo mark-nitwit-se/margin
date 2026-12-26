@@ -23,6 +23,7 @@
     { label: 'Add a link', keys: 'A', run: () => (app.addOpen = true) },
     { label: 'Upload a PDF', keys: 'U', run: onupload },
     { label: 'Go to Home', run: () => app.navigate({ kind: 'home' }) },
+    { label: 'Edit Home', run: () => app.editHome() },
     ...app.locations.map((l) => ({ label: `Go to ${LOCATION_LABEL[l]}`, run: () => app.navigate({ kind: 'library', location: l }) })),
     { label: 'Go to Feed', run: () => app.navigate({ kind: 'feed', unseenOnly: true }) },
     { label: 'Go to Highlights', run: () => app.navigate({ kind: 'highlights' }) },

@@ -1,7 +1,8 @@
 <script lang="ts">
   import { app } from '../lib/state.svelte';
   import type { SavedView } from '../lib/types';
-  import { ArrowDown, ArrowUp, Pin, Trash2 } from '@lucide/svelte';
+  import { focusAfterKey } from '../lib/util';
+  import { ArrowDown, ArrowUp, House, Pin, Trash2 } from '@lucide/svelte';
 
   let name = $state('');
   let query = $state('');
@@ -36,12 +37,10 @@
 
   function moveView(e: MouseEvent, view: SavedView, other: SavedView, after: boolean) {
     app.moveView(view.id, other.id, after);
-    if (e.detail > 0) return;
-    // The key press was on the button, and the next one must be too. `App.svelte` takes the focus from a button after a
-    // click, and the first and the last view have only one of the two buttons.
+    // The first and the last view have only one of the two buttons.
     const button = e.currentTarget as HTMLElement;
     const row = button.closest('.row');
-    setTimeout(() => (button.isConnected ? button : row?.querySelector<HTMLElement>('.move'))?.focus());
+    focusAfterKey(e, () => (button.isConnected ? button : row?.querySelector<HTMLElement>('.move')));
   }
 </script>
 
@@ -60,7 +59,7 @@
   <header>
     <div class="eyebrow">Library</div>
     <h1>Filtered views</h1>
-    <p>A filtered view is a saved query over your Library and Feed. Pin a view to the sidebar or to Home. The order here is the order everywhere.</p>
+    <p>A filtered view is a saved query over your Library and Feed. Pin a view to the sidebar or to Home. The order here is also the order in the sidebar.</p>
   </header>
   <div class="body">
     <form onsubmit={create}>
@@ -81,6 +80,9 @@
           {@render move('Move down', ArrowDown, view, app.views[i + 1], true)}
           <button class="icon-btn" class:active={view.pinned} title="Show in the sidebar" onclick={() => app.updateView(view.id, { pinned: !view.pinned })}>
             <Pin size={15} />
+          </button>
+          <button class={['icon-btn', view.on_home && 'active']} title="Show on Home" onclick={() => app.showOnHome(view, !view.on_home)}>
+            <House size={15} />
           </button>
           <button class="icon-btn" title="Delete" onclick={() => confirm(`Delete the view "${view.name}"?`) && app.removeView(view.id)}><Trash2 size={15} /></button>
         </div>

@@ -60,7 +60,6 @@ BookOrbit is the model for how the project is packaged and run, as well as for t
 
 ### Organising and finding
 
-- [ ] **Home configuration.** Choose and order the sections. Today Quick reads and Long reads are fixed cards, separate from the views of the same name.
 - [ ] **Daily Digest.** A short selection from the Feed and from Later at the top of Home.
 - [ ] **Edit metadata** for more fields than title and author (`Shift+M`).
 - [ ] **Shortcut remapping.**
@@ -157,7 +156,8 @@ No agent has loaded the extension in a real Chrome. Its popup was tested in a no
 - [ ] A PDF selection that crosses a page which is not rendered skips that page.
 - [ ] Zoom level of a PDF is not saved per document.
 - [ ] Home reloads on each drop in the processing count during a large import.
-- [ ] At the start of the app, Home can load before the list of views has arrived. The cards of the views are then missing until Home loads again. Found in the code, not seen.
+- [ ] The sections of Home are moved with buttons only. Drag them too.
+- [ ] A save sends all settings, so a window that was open before a change on another device puts the old settings back (also the layout of Home) when something is changed in it.
 - [ ] Imported feeds have no live progress in the import history.
 - [ ] Keyboard paragraph focus (arrow keys, then `H`) does not work in PDFs.
 - [ ] The reading view has no "next document" and "previous document" keys.
@@ -170,6 +170,7 @@ No agent has loaded the extension in a real Chrome. Its popup was tested in a no
 - [ ] Confirm the licence. The Cargo files say `AGPL-3.0-or-later`; there is no LICENSE file yet.
 - [ ] Two tests in `accounts_tests.rs` (invitation, reset link) fail now and then when the clock of the Docker machine is some milliseconds behind: they compare a time of the server with `now()` of the database.
 - [ ] UI tests. The server has unit tests; the UI has none.
+- [ ] `app/src/lib/home.ts` holds the ordering rules of Home as pure functions and has no tests. It is the first candidate when the UI gets a test runner.
 - [ ] CI: build, test and type check on each push. The remote exists now (GitHub, private).
 - [ ] First real installation on the owner's Linux server (Intel NUC). The image was never built for amd64 or run on a Linux host.
 - [ ] The commit author address in the history is the owner's work address. Decide before the repository becomes public.

@@ -208,7 +208,7 @@
     <span class="spacer"></span>
     {#if saved}
       <button class="icon-btn" class:active={saved.pinned} title="Show in the sidebar" onclick={() => app.updateView(saved.id, { pinned: !saved.pinned })}><Pin size={15} /></button>
-      <button class="icon-btn" class:active={saved.on_home} title="Show on Home" onclick={() => app.updateView(saved.id, { on_home: !saved.on_home })}><House size={15} /></button>
+      <button class="icon-btn" class:active={saved.on_home} title="Show on Home" onclick={() => app.showOnHome(saved, !saved.on_home)}><House size={15} /></button>
       <button class="icon-btn" class:active={saved.show_count} title="Show a count in the sidebar" onclick={() => app.updateView(saved.id, { show_count: !saved.show_count })}><Hash size={15} /></button>
       <button class="icon-btn" title="Delete this view" onclick={deleteView}><Trash2 size={15} /></button>
     {/if}

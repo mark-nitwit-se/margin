@@ -1,51 +1,85 @@
 <script lang="ts">
   import { api } from '../lib/api';
   import { app, LOCATION_LABEL } from '../lib/state.svelte';
+  import type { HomeSection } from '../lib/home';
   import type { Doc, Highlight } from '../lib/types';
-  import { greeting, readingTime, relativeDate, timeLeft } from '../lib/util';
-  import { BookOpen, ChevronLeft, ChevronRight, Clock, Coffee, Highlighter, Library, Play, Quote, Radio, RefreshCw, Sparkles } from '@lucide/svelte';
+  import { focusAfterKey, greeting, readingTime, relativeDate, timeLeft } from '../lib/util';
+  import { ArrowDown, ArrowUp, BookOpen, ChevronLeft, ChevronRight, Clock, EyeOff, Highlighter, Library, Play, Quote, Radio, RefreshCw, Sparkles } from '@lucide/svelte';
+  import ConfirmDialog from './ConfirmDialog.svelte';
   import Cover from './Cover.svelte';
 
   let continuing = $state<Doc[]>([]);
   let recent = $state<Doc[]>([]);
   let feed = $state<Doc[]>([]);
-  let quick = $state<Doc[]>([]);
-  let long = $state<Doc[]>([]);
   let highlights = $state<Highlight[]>([]);
   let ci = $state(0);
   let hi = $state(0);
   let loaded = $state(false);
-  /** The documents of each view that is on Home. */
-  let viewDocs = $state<Record<string, Doc[]>>({});
+  /** The documents of each view that is on Home, or why there are none. */
+  let viewDocs = $state.raw<Record<string, { docs: Doc[]; error?: string }>>({});
+  let viewDocsSeq = 0;
+  let resetting = $state(false);
+  let root: HTMLElement;
+
+  /** What the cards of the views need from them. As text, so that a new list with the same views loads nothing. */
+  const viewQueries = $derived(JSON.stringify(app.views.filter((v) => v.on_home).map((v) => [v.id, v.query, v.sort])));
+  const editing = $derived(loaded && app.viewsLoaded && app.editingHome);
 
   $effect(() => {
     app.revision;
     load();
   });
 
+  $effect(() => {
+    app.revision;
+    loadViewDocs(JSON.parse(viewQueries));
+  });
+
+  $effect(() => () => {
+    app.editingHome = false;
+  });
+
   async function load() {
     try {
-      [continuing, recent, feed, quick, long, highlights] = await Promise.all([
+      [continuing, recent, feed, highlights] = await Promise.all([
         api.docs({ location: 'library', sort: 'continue', limit: 8 }),
         api.docs({ location: 'library', limit: 10 }),
         api.docs({ location: 'feed', seen: false, limit: 6 }),
-        api.docs({ location: 'library', sort: 'short', limit: 5 }),
-        api.docs({ location: 'library', sort: 'long', limit: 5 }),
         api.allHighlights(),
       ]);
-      viewDocs = Object.fromEntries(
-        await Promise.all(
-          app.views
-            .filter((view) => view.on_home)
-            .map(async (view) => [view.id, await api.docs({ filter: view.query, sort: view.sort, limit: 4 }).catch(() => [])] as const),
-        ),
-      );
       ci = 0;
       hi = highlights.length ? Math.floor(Date.now() / 86400000) % highlights.length : 0;
       loaded = true;
     } catch (e) {
       app.error(e);
     }
+  }
+
+  async function loadViewDocs(views: [id: string, query: string, sort: string][]) {
+    const seq = ++viewDocsSeq;
+    const results = await Promise.all(
+      views.map(async ([id, filter, sort]) => {
+        const result = await api.docs({ filter, sort, limit: 4 }).then((docs) => ({ docs }), (e) => ({ docs: [], error: (e as Error).message }));
+        return [id, result] as const;
+      }),
+    );
+    if (seq === viewDocsSeq) viewDocs = Object.fromEntries(results);
+  }
+
+  /** Runs an action of a section. After a key press, the focus stays with the section, also when it goes to the other list. */
+  function edit(e: MouseEvent, section: HomeSection, action: () => void) {
+    const button = e.currentTarget as HTMLElement;
+    action();
+    focusAfterKey(e, () => (button.isConnected ? button : root.querySelector<HTMLElement>(`[data-key="${CSS.escape(section.key)}"] .edit`)));
+  }
+
+  /** The name for the buttons of a section. New users have views with the same names as built-in sections. */
+  const nameOf = (section: HomeSection) => (section.view ? `${section.name} (view)` : section.name);
+
+  // Escape closes a dialog first. The dialog can be gone when the key comes back up to the window, so look on its way down.
+  let escapeIsForDialog = false;
+  function onKeyDown(e: KeyboardEvent) {
+    if (e.key === 'Escape' && !escapeIsForDialog) app.editingHome = false;
   }
 
   const current = $derived(continuing[ci]);
@@ -72,143 +106,185 @@
   {/each}
 {/snippet}
 
-<div class="home">
+{#snippet viewCard(section: HomeSection, result: { docs: Doc[]; error?: string } | undefined)}
+  <div class="head">
+    <span>{section.view?.icon || '🔎'}</span> <b>{section.name}</b><span class="spacer"></span>
+    <button class="link" onclick={() => section.view && app.navigate({ kind: 'view', id: section.view.id })}>See all</button>
+  </div>
+  {#if !result}
+    <div class="none">Loading…</div>
+  {:else if result.error}
+    <div class="none">Could not load this view. {result.error}</div>
+  {:else}
+    {@render mini(result.docs, 'No documents match this view.')}
+  {/if}
+{/snippet}
+
+{#snippet editButton(section: HomeSection, label: string, Icon: typeof ArrowUp, action: () => void)}
+  <button class="icon-btn edit" title={`${label}: ${nameOf(section)}`} aria-label={`${label}: ${nameOf(section)}`} onclick={(e) => edit(e, section, action)}>
+    <Icon size={15} />
+  </button>
+{/snippet}
+
+<svelte:window onkeydowncapture={() => (escapeIsForDialog = !!document.querySelector('.overlay'))} onkeydown={onKeyDown} />
+
+<div class="home" bind:this={root}>
   <header>
     <div class="mark"><Sparkles size={18} /></div>
     <div>
       <div class="eyebrow">Home</div>
       <h1>{greeting()}</h1>
     </div>
+    <span class="spacer"></span>
+    {#if editing}<button class="btn" onclick={() => (resetting = true)}>Reset</button>{/if}
+    <button
+      class={['btn', editing && 'primary']}
+      disabled={!loaded || !app.viewsLoaded}
+      onclick={(e) => {
+        const button = e.currentTarget;
+        app.editingHome = !editing;
+        focusAfterKey(e, () => button);
+      }}>{editing ? 'Done' : 'Edit Home'}</button
+    >
   </header>
 
   {#if loaded}
     <div class="grid">
-      <section class="card continue">
-        <div class="head">
-          <BookOpen size={14} /> <b>Continue reading</b>
-          <span class="spacer"></span>
-          {#if continuing.length > 1}
-            <button class="icon-btn sm" onclick={() => (ci = (ci - 1 + continuing.length) % continuing.length)}><ChevronLeft size={14} /></button>
-            <span class="of">{ci + 1} of {continuing.length}</span>
-            <button class="icon-btn sm" onclick={() => (ci = (ci + 1) % continuing.length)}><ChevronRight size={14} /></button>
-          {/if}
-        </div>
-        {#if current}
-          <div class="now">
-            <Cover doc={current} size="hero" />
-            <div class="info">
-              <div class="title">{current.title}</div>
-              <div class="sub">{current.author ?? current.site_name ?? ''}</div>
-              <span class="spacer"></span>
-              <div class="left"><b>{timeLeft(current)}</b> · {Math.round(current.reading_progress * 100)}% read</div>
-              <div class="bar"><i style="width:{current.reading_progress * 100}%"></i></div>
-              <button class="btn primary" onclick={() => app.open(current)}><Play size={13} /> Continue</button>
+      {#each app.home.shown as section, i (section.key)}
+        <section class={['card', section.key === 'recent' && 'wide']} data-key={section.key}>
+          {#if editing}
+            <div class="edit-bar">
+              {#if i > 0}{@render editButton(section, 'Move up', ArrowUp, () => app.moveSection(section, -1))}{/if}
+              {#if i < app.home.shown.length - 1}{@render editButton(section, 'Move down', ArrowDown, () => app.moveSection(section, 1))}{/if}
+              {@render editButton(section, 'Hide', EyeOff, () => app.showSection(section, false))}
             </div>
-          </div>
-        {:else}
-          <div class="none tall">Open a document and it will appear here.</div>
-        {/if}
-      </section>
-
-      <section class="card quote">
-        <div class="head">
-          <Quote size={14} /> <b>Highlight of the day</b>
-          <span class="spacer"></span>
-          {#if highlights.length > 1}
-            <button class="icon-btn sm" title="Another one" onclick={() => (hi = (hi + 1) % highlights.length)}><RefreshCw size={13} /></button>
           {/if}
-        </div>
-        {#if quote}
-          <button class="q" onclick={() => openById(quote.doc_id)}>
-            <blockquote>{quote.text.length > 260 ? quote.text.slice(0, 260) + '…' : quote.text}</blockquote>
-            <cite>{quote.doc_title}</cite>
-          </button>
-        {:else}
-          <div class="none tall">Select text in a document to make your first highlight.</div>
-        {/if}
-      </section>
-
-      <section class="card stats">
-        <div class="head"><Library size={14} /> <b>Your library</b></div>
-        <div class="big">{total}<small>documents</small></div>
-        <div class="tiles">
-          {#each app.locations as loc}
-            <button onclick={() => app.navigate({ kind: 'library', location: loc })}>
-              <b>{app.counts[loc] ?? 0}</b><span>{LOCATION_LABEL[loc]}</span>
-            </button>
-          {/each}
-          <button onclick={() => app.navigate({ kind: 'feed', unseenOnly: true })}>
-            <b class="accent">{app.counts.feed_unseen ?? 0}</b><span>Unseen</span>
-          </button>
-          <button onclick={() => app.navigate({ kind: 'highlights' })}>
-            <b>{highlights.length}</b><span>Highlights</span>
-          </button>
-        </div>
-      </section>
-
-      <section class="card wide">
-        <div class="head">
-          <Clock size={14} /> <b>Recently added</b><span class="spacer"></span>
-          <button class="link" onclick={() => app.navigate({ kind: 'library', location: app.saveLocation })}>See all</button>
-        </div>
-        <div class="shelf">
-          {#each recent as doc (doc.id)}
-            <button class="tile" onclick={() => app.open(doc)}>
-              <Cover {doc} size="card" />
-              <span class="t">{doc.title}</span>
-              <span class="m">{doc.site_name ?? ''}</span>
-            </button>
-          {:else}
-            <div class="none tall">Press <kbd>A</kbd> to save your first link.</div>
-          {/each}
-        </div>
-      </section>
-
-      <section class="card">
-        <div class="head">
-          <Radio size={14} /> <b>New in Feed</b><span class="spacer"></span>
-          <button class="link" onclick={() => app.navigate({ kind: 'feed', unseenOnly: true })}>See all</button>
-        </div>
-        {@render mini(feed.slice(0, 4), 'No unseen feed items.')}
-      </section>
-
-      <section class="card">
-        <div class="head"><Coffee size={14} /> <b>Quick reads</b></div>
-        {@render mini(quick.slice(0, 4), 'No short documents.')}
-      </section>
-
-      <section class="card">
-        <div class="head"><BookOpen size={14} /> <b>Long reads</b></div>
-        {@render mini(long.slice(0, 4), 'No long documents.')}
-      </section>
-
-      {#each app.views.filter((v) => v.on_home && viewDocs[v.id]) as view (view.id)}
-        <section class="card">
-          <div class="head">
-            <span>{view.icon || '🔎'}</span> <b>{view.name}</b><span class="spacer"></span>
-            <button class="link" onclick={() => app.navigate({ kind: 'view', id: view.id })}>See all</button>
+          <!-- While the user edits Home, a click must not open a document. -->
+          <div class={['content', editing && 'dim']} inert={editing}>
+            {#if section.key === 'continue'}
+              <div class="head">
+                <BookOpen size={14} /> <b>Continue reading</b>
+                <span class="spacer"></span>
+                {#if continuing.length > 1}
+                  <button class="icon-btn sm" onclick={() => (ci = (ci - 1 + continuing.length) % continuing.length)}><ChevronLeft size={14} /></button>
+                  <span class="of">{ci + 1} of {continuing.length}</span>
+                  <button class="icon-btn sm" onclick={() => (ci = (ci + 1) % continuing.length)}><ChevronRight size={14} /></button>
+                {/if}
+              </div>
+              {#if current}
+                <div class="now">
+                  <Cover doc={current} size="hero" />
+                  <div class="info">
+                    <div class="title">{current.title}</div>
+                    <div class="sub">{current.author ?? current.site_name ?? ''}</div>
+                    <span class="spacer"></span>
+                    <div class="left"><b>{timeLeft(current)}</b> · {Math.round(current.reading_progress * 100)}% read</div>
+                    <div class="bar"><i style="width:{current.reading_progress * 100}%"></i></div>
+                    <button class="btn primary" onclick={() => app.open(current)}><Play size={13} /> Continue</button>
+                  </div>
+                </div>
+              {:else}
+                <div class="none tall">Open a document and it will appear here.</div>
+              {/if}
+            {:else if section.key === 'quote'}
+              <div class="head">
+                <Quote size={14} /> <b>Highlight of the day</b>
+                <span class="spacer"></span>
+                {#if highlights.length > 1}
+                  <button class="icon-btn sm" title="Another one" onclick={() => (hi = (hi + 1) % highlights.length)}><RefreshCw size={13} /></button>
+                {/if}
+              </div>
+              {#if quote}
+                <button class="q" onclick={() => openById(quote.doc_id)}>
+                  <blockquote>{quote.text.length > 260 ? quote.text.slice(0, 260) + '…' : quote.text}</blockquote>
+                  <cite>{quote.doc_title}</cite>
+                </button>
+              {:else}
+                <div class="none tall">Select text in a document to make your first highlight.</div>
+              {/if}
+            {:else if section.key === 'library'}
+              <div class="head"><Library size={14} /> <b>Your library</b></div>
+              <div class="big">{total}<small>documents</small></div>
+              <div class="tiles">
+                {#each app.locations as loc}
+                  <button onclick={() => app.navigate({ kind: 'library', location: loc })}>
+                    <b>{app.counts[loc] ?? 0}</b><span>{LOCATION_LABEL[loc]}</span>
+                  </button>
+                {/each}
+                <button onclick={() => app.navigate({ kind: 'feed', unseenOnly: true })}>
+                  <b class="accent">{app.counts.feed_unseen ?? 0}</b><span>Unseen</span>
+                </button>
+                <button onclick={() => app.navigate({ kind: 'highlights' })}>
+                  <b>{highlights.length}</b><span>Highlights</span>
+                </button>
+              </div>
+            {:else if section.key === 'recent'}
+              <div class="head">
+                <Clock size={14} /> <b>Recently added</b><span class="spacer"></span>
+                <button class="link" onclick={() => app.navigate({ kind: 'library', location: app.saveLocation })}>See all</button>
+              </div>
+              <div class="shelf">
+                {#each recent as doc (doc.id)}
+                  <button class="tile" onclick={() => app.open(doc)}>
+                    <Cover {doc} size="card" />
+                    <span class="t">{doc.title}</span>
+                    <span class="m">{doc.site_name ?? ''}</span>
+                  </button>
+                {:else}
+                  <div class="none tall">Press <kbd>A</kbd> to save your first link.</div>
+                {/each}
+              </div>
+            {:else if section.key === 'feed'}
+              <div class="head">
+                <Radio size={14} /> <b>New in Feed</b><span class="spacer"></span>
+                <button class="link" onclick={() => app.navigate({ kind: 'feed', unseenOnly: true })}>See all</button>
+              </div>
+              {@render mini(feed.slice(0, 4), 'No unseen feed items.')}
+            {:else if section.key === 'highlighted'}
+              <div class="head">
+                <Highlighter size={14} /> <b>Recently highlighted</b><span class="spacer"></span>
+                <button class="link" onclick={() => app.navigate({ kind: 'highlights' })}>See all</button>
+              </div>
+              {#each highlights.slice(0, 3) as h (h.id)}
+                <button class="hl" onclick={() => openById(h.doc_id)}>
+                  <span class="ht">{h.text}</span>
+                  <span class="m">{h.doc_title}</span>
+                </button>
+              {:else}
+                <div class="none">No highlights.</div>
+              {/each}
+            {:else if section.view}
+              {@render viewCard(section, viewDocs[section.view.id])}
+            {/if}
           </div>
-          {@render mini(viewDocs[view.id], 'No documents match this view.')}
         </section>
       {/each}
-
-      <section class="card">
-        <div class="head">
-          <Highlighter size={14} /> <b>Recently highlighted</b><span class="spacer"></span>
-          <button class="link" onclick={() => app.navigate({ kind: 'highlights' })}>See all</button>
-        </div>
-        {#each highlights.slice(0, 3) as h (h.id)}
-          <button class="hl" onclick={() => openById(h.doc_id)}>
-            <span class="ht">{h.text}</span>
-            <span class="m">{h.doc_title}</span>
-          </button>
-        {:else}
-          <div class="none">No highlights.</div>
-        {/each}
-      </section>
     </div>
+
+    {#if editing}
+      <div class="card off">
+        <h2>Not on Home</h2>
+        {#each app.home.hidden as section (section.key)}
+          <div class="off-row" data-key={section.key}>
+            <span class="name">{section.name}</span>
+            {#if section.view}<span class="kind">View</span>{/if}
+            <button class="btn edit" title={`Show: ${nameOf(section)}`} aria-label={`Show: ${nameOf(section)}`} onclick={(e) => edit(e, section, () => app.showSection(section, true))}>Show</button>
+          </div>
+        {:else}
+          <div class="none">All sections and views are on Home.</div>
+        {/each}
+      </div>
+    {:else if app.viewsLoaded && !app.home.shown.length}
+      <div class="card none tall">Home has no sections. Choose Edit Home to add some.</div>
+    {/if}
   {/if}
 </div>
+
+{#if resetting}
+  <ConfirmDialog title="Reset Home" action="Reset" onconfirm={async () => app.resetHome()} onclose={() => (resetting = false)}>
+    <p>The sections go back to the default order, and the hidden built-in sections come back. The views that are on Home stay there.</p>
+  </ConfirmDialog>
+{/if}
 
 <style>
   .home {
@@ -249,7 +325,50 @@
     min-width: 0;
     display: flex;
     flex-direction: column;
+  }
+  .content {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
     gap: 4px;
+  }
+  .content.dim {
+    opacity: 0.5;
+  }
+  .edit-bar {
+    display: flex;
+    justify-content: flex-end;
+    gap: 2px;
+    margin: -6px -6px 6px;
+  }
+  .off {
+    margin-top: 12px;
+    padding: 14px;
+  }
+  h2 {
+    margin: 0 0 6px;
+    font-size: 14px;
+  }
+  .off-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 5px 0;
+  }
+  .off-row .kind {
+    flex: 1;
+    font-size: 11.5px;
+    color: var(--faint);
+  }
+  .off-row .btn {
+    margin-left: auto;
+  }
+  .off-row .name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .wide {
     grid-column: span 2;

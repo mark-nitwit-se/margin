@@ -1,5 +1,6 @@
 import { api, ApiError, configure, defaultServer, isSessionError, servedByServer, whenSessionEnds, type ListParams } from './api';
-import type { AccountLink, Counts, Doc, Feed, FeedFolder, ImportRecord, LibraryMode, Location, SavedView, Settings, SignedIn, Tag, User, View } from './types';
+import { hideSection, homeSections, moveSection, putViewLast, readLayout, type HomeSection } from './home';
+import type { AccountLink, Counts, Doc, Feed, FeedFolder, HomeLayout, ImportRecord, LibraryMode, Location, SavedView, Settings, SignedIn, Tag, User, View } from './types';
 import { parseAccountLink } from './util';
 
 const CONN_KEY = 'margin.connection';
@@ -27,6 +28,7 @@ const DEFAULT_SETTINGS: Settings = {
   autoHighlight: true,
   afterMove: 'next',
   openFolders: [],
+  home: { order: [], hidden: [] },
 };
 
 /** A search that has a field, such as `tag:favorite`, is a query in the language of filtered views. */
@@ -112,17 +114,26 @@ class AppState {
     return [...byName.values()].sort((a, b) => a.name.localeCompare(b.name));
   });
   readonly feedsWithoutFolder = $derived(this.feeds.filter((f) => !f.folder));
-  /** The views as the server gave them last. */
-  private savedViews = $state<SavedView[]>([]);
+  /** The views as the server gave them last. Null until the first answer. */
+  private savedViews = $state<SavedView[] | null>(null);
   /** An order that the user made and the server has not confirmed yet. */
   private newOrder = $state.raw<string[] | null>(null);
+  /** By the id of a view: that it comes to Home or leaves it, when the server has not confirmed it yet. */
+  private newOnHome = $state.raw<Record<string, { on: boolean }>>({});
   /** All views of the user, in their order. */
-  readonly views = $derived(this.newOrder ? inOrder(this.savedViews, this.newOrder) : this.savedViews);
+  readonly views = $derived.by(() => {
+    const views = (this.savedViews ?? []).map((v) => (this.newOnHome[v.id] ? { ...v, on_home: this.newOnHome[v.id].on } : v));
+    return this.newOrder ? inOrder(views, this.newOrder) : views;
+  });
   /** The selected tab of a view that is split by location or by seen state. Empty means all. */
   splitTab = $state('');
   /** A problem with the query of the current list, shown in the list itself. */
   listError = $state('');
   settings = $state<Settings>({ ...DEFAULT_SETTINGS });
+  /** The sections of Home, and those that are not on it. */
+  readonly home = $derived(homeSections(this.settings.home, this.views));
+  /** Home shows the controls that move and hide its sections. */
+  editingHome = $state(false);
   /** Increases when data changes outside the current list, so that Home reloads. */
   revision = $state(0);
 
@@ -139,6 +150,10 @@ class AppState {
   private undoStack: { label: string; run: () => Promise<void> }[] = [];
   private toastId = 0;
   private settingsTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Ends when the last save of the settings has its answer. */
+  private settingsSaves: Promise<unknown> = Promise.resolve();
+  /** The layout of Home that the server has, to go back to when a save fails. */
+  private savedHome = this.settings.home;
   private loadSeq = 0;
   /** Ends when the last change of a view has its answer. */
   private viewChanges: Promise<unknown> = Promise.resolve();
@@ -268,7 +283,8 @@ class AppState {
     configure(this.server, this.token);
     const [user, settings] = await Promise.all([api.me(), api.settings()]);
     this.user = user;
-    this.settings = { ...DEFAULT_SETTINGS, ...settings };
+    this.settings = { ...DEFAULT_SETTINGS, ...settings, home: readLayout(settings.home) };
+    this.savedHome = this.settings.home;
     this.screen = 'app';
     await this.refreshMeta();
   }
@@ -337,12 +353,16 @@ class AppState {
     this.counts = {};
     this.tags = [];
     this.feeds = [];
-    this.savedViews = [];
+    this.savedViews = null;
     this.newOrder = null;
+    this.newOnHome = {};
     this.viewChanges = Promise.resolve();
     this.imports = [];
     this.importFiles = [];
     this.settings = { ...DEFAULT_SETTINGS };
+    this.savedHome = this.settings.home;
+    this.settingsSaves = Promise.resolve();
+    this.editingHome = false;
     this.addOpen = this.paletteOpen = this.helpOpen = false;
     this.toasts = [];
   }
@@ -640,6 +660,11 @@ class AppState {
 
   // ------------------------------------------------------------ filtered views
 
+  /** False until the views have arrived. Until then, nothing can say which sections Home has. */
+  get viewsLoaded(): boolean {
+    return this.savedViews !== null;
+  }
+
   private async loadViews() {
     const seq = this.viewsSeq;
     const views = await api.views();
@@ -726,6 +751,55 @@ class AppState {
     }
   }
 
+  // ------------------------------------------------------------ sections of Home
+
+  /** Opens Home with the controls for its sections. */
+  editHome() {
+    if (this.view.kind !== 'home' || this.openDocId) this.navigate({ kind: 'home' });
+    this.editingHome = true;
+  }
+
+  /** Saves a layout at once. The save goes back to the last one that the server has if it fails. */
+  private setHome(home: HomeLayout | null) {
+    if (home) this.updateSettings({ home }, 0);
+  }
+
+  moveSection(section: HomeSection, by: -1 | 1) {
+    this.setHome(moveSection(this.settings.home, this.views, section.key, by));
+  }
+
+  /** Puts a section on Home, or takes it away. */
+  showSection(section: HomeSection, show: boolean) {
+    if (section.view) this.showOnHome(section.view, show);
+    else this.setHome(hideSection(this.settings.home, this.views, section.key, !show));
+  }
+
+  /** Puts a view at the end of Home, or takes it away. */
+  async showOnHome({ id }: SavedView, on: boolean) {
+    const change = { on };
+    this.newOnHome = { ...this.newOnHome, [id]: change };
+    if (on) this.setHome(putViewLast(this.settings.home, this.views, id));
+    // False after a newer change of the same view, and after the user signed out.
+    const isLast = () => this.newOnHome[id] === change;
+    try {
+      await this.changeViews(() => (isLast() ? api.updateView(id, { on_home: on }) : null));
+    } catch (e) {
+      if (!isLast()) return;
+      this.error(e);
+      this.loadViews().catch(() => {});
+    } finally {
+      if (isLast()) {
+        const { [id]: _, ...others } = this.newOnHome;
+        this.newOnHome = others;
+      }
+    }
+  }
+
+  /** Shows all built-in sections, in the default order. The views on Home stay there. */
+  resetHome() {
+    this.setHome({ order: [], hidden: [] });
+  }
+
   // ------------------------------------------------------------ feed folders
 
   private hasFolder(name: string): boolean {
@@ -755,10 +829,29 @@ class AppState {
     this.saveOpenFolders(this.settings.openFolders.map((n) => (n === from ? to : n)));
   }
 
-  updateSettings(patch: Partial<Settings>) {
+  /** Changes settings here, and saves them after a moment without another change. */
+  updateSettings(patch: Partial<Settings>, wait = 400) {
     this.settings = { ...this.settings, ...patch };
     clearTimeout(this.settingsTimer);
-    this.settingsTimer = setTimeout(() => api.saveSettings($state.snapshot(this.settings)).catch(() => {}), 400);
+    this.settingsTimer = setTimeout(() => this.saveSettings(), wait);
+  }
+
+  /** Sends one save at a time, so that the last one wins on the server. */
+  private saveSettings() {
+    const epoch = this.epoch;
+    this.settingsSaves = this.settingsSaves.then(async () => {
+      if (epoch !== this.epoch) return;
+      const home = this.settings.home;
+      try {
+        await withTimeout(api.saveSettings($state.snapshot(this.settings)), 30_000);
+        if (epoch === this.epoch) this.savedHome = home;
+      } catch (e) {
+        // A newer layout has a save of its own. For other settings, the next save sends them again.
+        if (epoch !== this.epoch || this.settings.home !== home || home === this.savedHome) return;
+        this.settings = { ...this.settings, home: this.savedHome };
+        this.error(e);
+      }
+    });
   }
 
   // ------------------------------------------------------------ undo and toasts
