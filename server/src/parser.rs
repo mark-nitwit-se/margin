@@ -2,7 +2,7 @@
 
 use crate::net::Fetcher;
 use anyhow::{Context, Result};
-use dom_smoothie::dom_query::Document;
+use dom_smoothie::dom_query::{Document, NodeRef};
 use dom_smoothie::Readability;
 
 pub struct Parsed {
@@ -67,9 +67,56 @@ pub fn body_of(html: &str) -> String {
     Document::from(html).select("body").inner_html().to_string()
 }
 
+/// Elements that a browser shows apart from the text around them. The words on both sides of an edge are different words.
+fn separates_words(tag: &str) -> bool {
+    matches!(
+        tag,
+        "address" | "article" | "aside" | "blockquote" | "body" | "br" | "caption" | "center" | "dd" | "details" | "dialog" | "dir" | "div" | "dl"
+            | "dt" | "fieldset" | "figcaption" | "figure" | "footer" | "form" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "header" | "hgroup" | "hr"
+            | "legend" | "li" | "main" | "menu" | "nav" | "ol" | "option" | "p" | "pre" | "section" | "summary" | "table" | "tbody" | "td" | "tfoot"
+            | "th" | "thead" | "tr" | "ul"
+    )
+}
+
+/// The text of a page for search, excerpts and word counts, with single spaces. There is a space between two blocks, also
+/// when the HTML has none, and never one inside a word that has inline elements in it. The offsets of highlights do not
+/// come from this text: the browser counts them in the page itself.
 pub fn html_to_text(html: &str) -> String {
     let doc = Document::from(html);
-    let text = doc.select("body").text().to_string();
+    let Some(body) = doc.body() else { return String::new() };
+    let mut text = String::new();
+    let edge = |node: &NodeRef, text: &mut String| {
+        if node.node_name().is_some_and(|tag| separates_words(&tag)) {
+            text.push(' ');
+        }
+    };
+    // Not recursive: a page can have very deep nesting.
+    let mut node = body;
+    'walk: loop {
+        if node.is_text() {
+            text.push_str(&node.text());
+        }
+        edge(&node, &mut text);
+        if let Some(child) = node.first_child() {
+            node = child;
+            continue;
+        }
+        // The end of this element, and of each one that ends with it.
+        loop {
+            edge(&node, &mut text);
+            if node.id == body.id {
+                break 'walk;
+            }
+            if let Some(next) = node.next_sibling() {
+                node = next;
+                break;
+            }
+            match node.parent() {
+                Some(parent) => node = parent,
+                None => break 'walk,
+            }
+        }
+    }
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
@@ -121,4 +168,48 @@ pub fn parse_article(html: &str, url: &str) -> Result<Parsed> {
         content_text,
         word_count,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blocks_are_separate_words() {
+        for (html, text) in [
+            ("<h2>Heading one</h2><p>First paragraph.</p>", "Heading one First paragraph."),
+            ("<p>one</p><p>two</p>three<div>four</div>five", "one two three four five"),
+            ("one<br>two<br/>three<hr>four", "one two three four"),
+            ("<ul><li>one<ul><li>two</li><li>three</li></ul></li><li>four</li></ul>five", "one two three four five"),
+            ("<table><thead><tr><th>a</th><th>b</th></tr></thead><tbody><tr><td>1</td><td>2</td></tr></tbody></table>", "a b 1 2"),
+            ("<figure><img src=\"x\"><figcaption>caption</figcaption></figure><blockquote>quote</blockquote><pre>code</pre>", "caption quote code"),
+            ("<dl><dt>term</dt><dd>meaning</dd></dl><section>s</section><article>a</article>", "term meaning s a"),
+            // A block inside an inline element.
+            ("<a href=\"x\"><h3>title</h3><p>text</p></a>", "title text"),
+            ("", ""),
+        ] {
+            assert_eq!(html_to_text(html), text, "{html}");
+        }
+    }
+
+    #[test]
+    fn inline_elements_do_not_cut_words() {
+        assert_eq!(html_to_text("<p>un<b>believ</b>able</p>"), "unbelievable");
+        assert_eq!(html_to_text("<p>a<i>b<a href=\"x\">c</a></i>d, <span>e</span>\n  <em>f</em><!-- x -->g<sup>2</sup></p>"), "abcd, e fg2");
+        assert_eq!(html_to_text("caf&eacute;&nbsp;&amp; bar"), "café & bar");
+    }
+
+    #[test]
+    fn deep_nesting_is_not_a_problem() {
+        let html = format!("{}x{}y", "<div>".repeat(5_000), "</div>".repeat(5_000));
+        assert_eq!(html_to_text(&html), "x y");
+    }
+
+    #[test]
+    fn an_article_counts_each_word() {
+        let html = format!("<html><head><title>T</title></head><body><article><h2>Heading one</h2><p>First {}</p><p>Last</p></article></body></html>", "word ".repeat(200));
+        let page = parse_article(&html, "https://x.example.com/a").unwrap();
+        assert!(page.content_text.contains("one First") && page.content_text.ends_with("word Last"), "{}", page.content_text);
+        assert_eq!(page.word_count, 204);
+    }
 }

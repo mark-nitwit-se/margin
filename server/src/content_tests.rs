@@ -332,3 +332,84 @@ async fn a_deleted_user_takes_the_zip_along() {
     assert!(!t.s.state.data_dir.join("imports/a").exists());
     assert_eq!(t.files("imports/admin").len(), 1);
 }
+
+/// An import with two PDFs (1 and 2) and two links (3 and 4) that failed. PDF 2 has only the address as its title.
+/// PDF 5 is ready, and PDF 6 failed and is in the Trash.
+async fn failed_import(t: &Setup) -> i64 {
+    let url = |n: usize| format!("{}/{n}", t.site);
+    let urls: Vec<String> = (0..7).map(url).collect();
+    let rows = csv(&[1, 2, 3, 4, 5, 6].map(|n| (n, urls[n].as_str(), "0", "new", "False")));
+    let entries: Vec<(String, &[u8])> = [1, 2, 5, 6].map(|n| (format!("Library/T ({}).pdf", id(n)), PDF)).to_vec();
+    let (status, v) = t.import(form(rows, Some(zip(&entries)), false)).await;
+    assert_eq!((status, &v["with_content"]), (200, &json!(4)), "{v}");
+    t.work_until_none(PROCESSING).await;
+    assert_eq!(t.files("files").len(), 4);
+    t.s.db.run("UPDATE documents SET status = 'failed', error = 'x' WHERE url NOT LIKE '%/5'").await;
+    t.s.db.run("UPDATE documents SET deleted_at = now() WHERE url LIKE '%/6'").await;
+    t.s.db.run("UPDATE documents SET title = url WHERE url LIKE '%/2'").await;
+    t.s.db.run("DELETE FROM jobs").await;
+    v["import_id"].as_i64().unwrap()
+}
+
+/// The count of failed documents that the UI shows for the only import.
+async fn failed_count(t: &Setup) -> Value {
+    t.s.json(Some(&t.token), "GET", "/api/imports", json!(null)).await.1[0]["failed"].clone()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn retry_failed_reads_the_file_of_a_pdf_again() {
+    let t = setup().await;
+    let import = failed_import(&t).await;
+    let path = format!("/api/imports/{import}/retry-failed");
+    let hits = t.hits.load(Ordering::SeqCst);
+
+    let other = t.s.session(&t.s.db.user("b").await).await;
+    assert_eq!(t.s.send(Some(&other), "POST", &path, Send::Nothing).await.0, 404);
+    assert_eq!(t.s.db.count("SELECT count(*) FROM jobs").await, 0);
+
+    assert_eq!(failed_count(&t).await, 4);
+    assert_eq!(t.s.json(Some(&t.token), "POST", &path, json!(null)).await, (200, json!({ "retried": 4 })));
+    assert_eq!(failed_count(&t).await, 0);
+    for (n, kind) in [(1, "extract_pdf"), (2, "extract_pdf"), (3, "fetch_article"), (4, "fetch_article")] {
+        assert_eq!(t.jobs_of(n).await, [(kind.into(), "queued".into())], "{n}");
+    }
+    assert!(t.jobs_of(5).await.is_empty() && t.jobs_of(6).await.is_empty());
+    // The title from the import stays, unless it is only the address.
+    for (keep, sql) in [
+        (1, "SELECT count(*) FROM jobs j JOIN documents d ON d.id = j.doc_id WHERE d.url LIKE '%/1' AND payload = '{\"title\": \"Title 1\", \"keep_title\": true}'"),
+        (1, "SELECT count(*) FROM jobs j JOIN documents d ON d.id = j.doc_id WHERE d.url LIKE '%/2' AND payload = jsonb_build_object('title', d.url, 'keep_title', false)"),
+        (0, "SELECT count(*) FROM jobs WHERE priority != 10 OR user_id != 'a'"),
+    ] {
+        assert_eq!(t.s.db.count(sql).await, keep, "{sql}");
+    }
+
+    t.work_until_none(PROCESSING).await;
+    for n in [1, 2] {
+        let doc = t.doc(n).await;
+        assert_eq!((&doc["status"], &doc["category"], &doc["error"]), (&json!("ready"), &json!("pdf"), &json!(null)), "{n}");
+    }
+    assert_eq!(t.hits.load(Ordering::SeqCst), hits + 2, "only the links are fetched");
+    assert_eq!(t.files("files").len(), 4);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn delete_failed_takes_the_files_of_pdfs_along() {
+    let t = setup().await;
+    let import = failed_import(&t).await;
+    let path = format!("/api/imports/{import}/failed");
+
+    let other = t.s.session(&t.s.db.user("b").await).await;
+    assert_eq!(t.s.send(Some(&other), "DELETE", &path, Send::Nothing).await.0, 404);
+    assert_eq!((t.s.db.count("SELECT count(*) FROM documents").await, t.files("files").len()), (6, 4));
+
+    assert_eq!(failed_count(&t).await, 4);
+    assert_eq!(t.s.json(Some(&t.token), "DELETE", &path, json!(null)).await, (200, json!({ "deleted": 4 })));
+    assert_eq!(failed_count(&t).await, 0);
+    // The one that is ready and the one in the Trash keep their files.
+    let left: Vec<(String, Option<String>)> = sqlx::query_as("SELECT right(url, 2), file_path FROM documents ORDER BY url").fetch_all(&t.s.db.pool).await.unwrap();
+    assert_eq!(left.iter().map(|(u, _)| u.as_str()).collect::<Vec<_>>(), ["/5", "/6"]);
+    assert_eq!(t.files("files").len(), 2);
+    for (_, file) in left {
+        assert!(t.s.state.data_dir.join(file.unwrap()).exists());
+    }
+}

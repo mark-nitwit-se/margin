@@ -104,9 +104,7 @@ No agent can see the app window, so a person must check these.
 - [ ] "Retry failed" on an import runs at low priority, so it can wait a long time behind a backlog.
 - [ ] Import format details not confirmed against real exports: the newer Instapaper `Tags` column, the Raindrop menu path in the help text.
 - [ ] Documents from the content ZIP of an import have no author and no publication date. The export does not have them.
-- [ ] The PDF text reader stops with an error on some PDFs (exit status 101; 2 of 71 in a real Readwise Reader export). The PDF opens, but it has no text for search and its job says "no text".
-- [ ] "Retry failed" and "Delete failed" on an import leave out PDFs, which can now come from a content ZIP. Retry on the document itself works.
-- [ ] The plain text of an article joins the last word of a block to the first of the next when the HTML has no space between them (`parser::html_to_text`). Search misses such words.
+- [ ] A PDF that got no search text from an older version of the reader stays without it. A document that is ready cannot be read again; only a new upload or import helps.
 - [ ] No request log. Add a trace layer for debugging.
 - [ ] Only one server can use a database. A second one could take jobs safely, but at its start it also queues the running jobs of the first again (`jobs::reset_running`).
 - [ ] Search results are in the order of the list, not by relevance.

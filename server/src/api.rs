@@ -1532,40 +1532,51 @@ async fn check_import(conn: &mut PgConnection, user: &UserId, id: i64) -> sqlx::
     Ok(())
 }
 
-/// Queues the failed documents of an import again, with low priority.
+/// Queues the failed documents of an import again, with low priority. One that has its file, a PDF from the content ZIP, is
+/// read from the file. The others are fetched from the web.
 async fn retry_import_failed(State(state): State<AppState>, user: User, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
     let mut tx = state.db.begin().await?;
     check_import(&mut tx, &user.id, id).await?;
     db::lock(&mut tx, db::Lock::ManyDocuments, &user.id).await?;
-    let docs: Vec<(String, String)> = sqlx::query_as(
+    let docs: Vec<(String, String, Option<String>, bool)> = sqlx::query_as(
         "UPDATE documents SET status = 'processing', error = NULL, updated_at = $1
-         WHERE import_id = $2 AND user_id = $3 AND status = 'failed' AND deleted_at IS NULL AND category = 'article' RETURNING id, title",
+         WHERE import_id = $2 AND user_id = $3 AND status = 'failed' AND deleted_at IS NULL
+         RETURNING id, title, url, file_path IS NOT NULL",
     )
     .bind(db::now())
     .bind(id)
     .bind(&user.id)
     .fetch_all(&mut *tx)
     .await?;
+    let retried = docs.len();
+    let (files, pages): (Vec<_>, Vec<_>) = docs.into_iter().partition(|(.., has_file)| *has_file);
+    let now = Utc::now();
     let (ids, payloads): (Vec<String>, Vec<Option<Value>>) =
-        docs.into_iter().map(|(id, title)| (id, Some(jobs::article_payload(&title)))).unzip();
-    jobs::enqueue_articles(&mut tx, &user.id, &ids, &payloads, Utc::now()).await?;
+        files.into_iter().map(|(id, title, url, _)| (id, Some(jobs::imported_pdf_payload(&title, url.as_deref())))).unzip();
+    jobs::enqueue_many(&mut tx, &user.id, jobs::EXTRACT_PDF, &ids, &payloads, now).await?;
+    let (ids, payloads): (Vec<String>, Vec<Option<Value>>) = pages.into_iter().map(|(id, title, ..)| (id, Some(jobs::article_payload(&title)))).unzip();
+    jobs::enqueue_articles(&mut tx, &user.id, &ids, &payloads, now).await?;
     tx.commit().await?;
     state.jobs.notify_one();
-    Ok(Json(json!({ "retried": ids.len() })))
+    Ok(Json(json!({ "retried": retried })))
 }
 
-/// Deletes the failed documents of an import for good. Dead links are common in an old library.
+/// Deletes the failed documents of an import for good, with their files. Dead links are common in an old library.
+/// These are the documents that `list_imports` counts as failed, so one in the Trash stays there.
 async fn delete_import_failed(State(state): State<AppState>, user: User, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
     let mut tx = state.db.begin().await?;
     check_import(&mut tx, &user.id, id).await?;
     db::lock(&mut tx, db::Lock::ManyDocuments, &user.id).await?;
-    let done = sqlx::query("DELETE FROM documents WHERE import_id = $1 AND user_id = $2 AND status = 'failed' AND file_path IS NULL")
-        .bind(id)
-        .bind(&user.id)
-        .execute(&mut *tx)
-        .await?;
+    let files: Vec<Option<String>> =
+        sqlx::query_scalar("DELETE FROM documents WHERE import_id = $1 AND user_id = $2 AND status = 'failed' AND deleted_at IS NULL RETURNING file_path")
+            .bind(id)
+            .bind(&user.id)
+            .fetch_all(&mut *tx)
+            .await?;
     tx.commit().await?;
-    Ok(Json(json!({ "deleted": done.rows_affected() })))
+    let deleted = files.len();
+    remove_files(&state, files).await;
+    Ok(Json(json!({ "deleted": deleted })))
 }
 
 #[cfg(test)]

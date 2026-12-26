@@ -682,6 +682,18 @@ async fn fetch_instead(state: &AppState, job: &Job, user: &UserId, why: &str) ->
 pub struct PdfOutput {
     pub title: Option<String>,
     pub text: String,
+    #[serde(default)]
+    pub pages: usize,
+    /// The pages that could not be read, or only in part.
+    #[serde(default)]
+    pub failed_pages: usize,
+}
+
+impl PdfOutput {
+    /// The note for the job when some pages could not be read.
+    fn note(&self) -> Option<String> {
+        (self.failed_pages > 0).then(|| format!("{} of {} pages gave no text or only a part of it", self.failed_pages, self.pages))
+    }
 }
 
 /// The `extract-pdf <path>` subcommand: reads the text of a PDF and prints it as JSON.
@@ -696,7 +708,7 @@ pub fn extract_pdf_cli(path: &str) -> i32 {
     };
     match pdf::extract(&bytes) {
         Ok(t) => {
-            let out = PdfOutput { title: t.title, text: cap_text(t.text, MAX_PDF_TEXT) };
+            let out = PdfOutput { title: t.title, text: cap_text(t.text, MAX_PDF_TEXT), pages: t.pages, failed_pages: t.failed_pages };
             println!("{}", serde_json::to_string(&out).unwrap());
             0
         }
@@ -768,15 +780,24 @@ async fn extract_pdf(state: &AppState, config: &Config, job: &Job) -> Outcome {
             return pdf_without_text(state, job, "output not valid").await;
         }
     };
-    let text = pdf::PdfText { title: parsed.title.map(db::clean).filter(|t| !t.is_empty()), text: cap_text(db::clean(parsed.text), MAX_PDF_TEXT) };
-    match store_pdf_text(state, job, &title, text).await {
+    let note = parsed.note();
+    if let Some(note) = &note {
+        tracing::warn!("the PDF reader could not read all of {rel}: {note}");
+    }
+    let text = pdf::PdfText {
+        title: parsed.title.map(db::clean).filter(|t| !t.is_empty()),
+        text: cap_text(db::clean(parsed.text), MAX_PDF_TEXT),
+        pages: parsed.pages,
+        failed_pages: parsed.failed_pages,
+    };
+    match store_pdf_text(state, job, &title, text, note).await {
         Ok(note) => Outcome::Done(note),
         Err(e) => Outcome::Retry(format!("Margin could not store the text ({e}).")),
     }
 }
 
-/// Stores the text of a PDF, and the end of the job in the same transaction.
-async fn store_pdf_text(state: &AppState, job: &Job, title: &str, text: pdf::PdfText) -> sqlx::Result<Option<String>> {
+/// Stores the text of a PDF, and the end of the job in the same transaction. Returns the note of the job.
+async fn store_pdf_text(state: &AppState, job: &Job, title: &str, text: pdf::PdfText, note: Option<String>) -> sqlx::Result<Option<String>> {
     let mut tx = state.db.begin().await?;
     let Some(current) = lock_title(&mut tx, job.doc()).await? else { return Ok(Some("the document was deleted".into())) };
     // The title from the PDF replaces the file name, but not a title that the user changed.
@@ -795,9 +816,9 @@ async fn store_pdf_text(state: &AppState, job: &Job, title: &str, text: pdf::Pdf
         .execute(&mut *tx)
         .await?;
     db::index_doc(&mut tx, job.doc(), &new_title, None, &text.text).await?;
-    complete(&mut tx, job.id, None, Utc::now()).await?;
+    complete(&mut tx, job.id, note.as_deref(), Utc::now()).await?;
     tx.commit().await?;
-    Ok(None)
+    Ok(note)
 }
 
 /// A PDF whose text could not be read is still readable. Only its search text is missing.
@@ -1029,12 +1050,23 @@ mod tests {
                 enqueue(conn, &db.owner, EXTRACT_PDF, "a", Some(&payload), t0()).await.unwrap();
                 claim_next(conn, t0()).await.unwrap().unwrap()
             };
-            let text = pdf::PdfText { title: Some("From the PDF".into()), text: "words".into() };
-            assert_eq!(store_pdf_text(&state, &job, title, text).await.unwrap(), None);
+            let text = pdf::PdfText { title: Some("From the PDF".into()), text: "words".into(), pages: 2, failed_pages: 1 };
+            let note = Some("a note".to_string());
+            assert_eq!(store_pdf_text(&state, &job, title, text, note.clone()).await.unwrap(), note);
+            let stored: Option<String> = sqlx::query_scalar("SELECT error FROM jobs WHERE id = $1 AND status = 'done'").bind(job.id).fetch_one(&db.pool).await.unwrap();
+            assert_eq!(stored, note);
             let now: String = sqlx::query_scalar("SELECT title FROM documents WHERE id = 'a'").fetch_one(&db.pool).await.unwrap();
             assert_eq!(now, expected);
         }
         let _ = std::fs::remove_dir_all(&state.data_dir);
+    }
+
+    #[test]
+    fn the_note_of_a_pdf_with_bad_pages() {
+        let note = |json: &str| serde_json::from_str::<PdfOutput>(json).unwrap().note();
+        assert_eq!(note(r#"{"title":null,"text":"a","pages":58,"failed_pages":2}"#).as_deref(), Some("2 of 58 pages gave no text or only a part of it"));
+        assert_eq!(note(r#"{"title":null,"text":"a","pages":58,"failed_pages":0}"#), None);
+        assert_eq!(note(r#"{"title":null,"text":"a"}"#), None);
     }
 
     #[test]
