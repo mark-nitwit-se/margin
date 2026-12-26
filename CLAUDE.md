@@ -80,6 +80,10 @@ The main chat (Fable) does the high level work: discussion, design, the brief, r
 
 The main chat can still make trivial edits itself, such as a doc change or a one-line fix.
 
+## TODO.md
+
+`TODO.md` holds what we want to build (Features) and the known gaps (Fixes and improvements). When you finish an item, delete it. When you find a gap that you do not fix, or leave a part untested, add it.
+
 ## Git
 
 Commit locally only. Do not push and do not add a remote unless the user asks.

@@ -1,0 +1,117 @@
+# TODO
+
+What we want to build, and what we know is not right yet. Keep each item to one or two lines. When an item is done, delete it; the git history is the record.
+
+The reference for features is Readwise Reader. AI and LLM features are out of scope, and so is EPUB in v1 (see `CLAUDE.md`).
+
+## Features
+
+Larger pieces of work. Each one is its own iteration with a design and a brief. The order inside a group is the suggested order.
+
+### Next
+
+- [ ] **Browser extension (save).** Chrome first. Click the icon or press a shortcut to send the page, as the browser shows it, to the server. This is how paywalled and script-built pages get saved. Needs a new server endpoint that accepts HTML, and the server address and token in the extension settings.
+- [ ] **Bulk actions on a list.** Apply a move, a tag or a delete to each document in the current list or view (`Shift+B` in Reader). The pattern is filter first, then act.
+- [ ] **Docker image and a self-hosting guide.** One image for the server that also serves the web UI. Covers the token, the data volume, backups and a reverse proxy.
+
+### Getting content in
+
+- [ ] **Browser extension (highlight on the live page).** A bar on the page with tags, a note and the location, and highlights that map back onto the saved copy.
+- [ ] **Email.** Two personal addresses, one that files into the Library and one into the Feed, for newsletters and forwarding. Newsletters keep the original layout as a second view.
+- [ ] **YouTube.** Save a video with its transcript, play it beside the synced transcript, and follow a channel as a feed.
+- [ ] **X threads.** Save a thread as one article.
+- [ ] **Markdown and HTML upload.** Today only PDFs can be uploaded.
+- [ ] **Full article for feed items.** Many feeds carry a summary only. Fetch the full page when an item is opened or moved to the Library.
+- [ ] **Mobile share target.** Comes with the mobile apps.
+
+### Reading
+
+- [ ] **Light and sepia themes.** The app is dark only. Also an automatic mode that follows the system.
+- [ ] **Find in document** (`Cmd+F`).
+- [ ] **Furthest progress and last position.** Reader keeps both, with a button to jump back. Margin stores the current position only.
+- [ ] **PDF text view.** Reflow a PDF into ordinary text, so that the typography settings apply. Also a snapshot tool for figures, and a download with annotations.
+- [ ] **Long-form view.** Paged scroll and two columns for long documents.
+- [ ] **Text to speech.** Open question: Reader uses AI voices, which is out of scope. The system voices of each platform are an option.
+- [ ] **Print** a document with its annotations.
+
+### Highlights and notes
+
+- [ ] **Highlight tags.** The server stores them, but the UI has no control for them.
+- [ ] **Resize a highlight** with drag handles.
+- [ ] **Highlights on images and tables.**
+- [ ] **Daily review.** Show past highlights again on a schedule (the Readwise Highlights side of the product). Decide if this is in scope.
+- [ ] **Notebook export template.** An editable template for the Markdown export.
+
+### Organising and finding
+
+- [ ] **Feed folders.** The server stores a folder for each feed (OPML import fills it), but the sidebar does not group by it.
+- [ ] **Order of pinned views.** Drag views into order in the sidebar.
+- [ ] **Home configuration.** Choose and order the sections. Today Quick reads and Long reads are fixed cards, separate from the views of the same name.
+- [ ] **Daily Digest.** A short selection from the Feed and from Later at the top of Home.
+- [ ] **Edit metadata** for more fields than title and author (`Shift+M`).
+- [ ] **Shortcut remapping.**
+
+### Sharing and integrations
+
+- [ ] **Exports.** Documents as CSV, feeds as OPML, uploaded files as a ZIP, all highlights as Markdown.
+- [ ] **Documented public API.** The API exists; it has no reference and no stability promise.
+- [ ] **Command line tool** for save, list and export.
+- [ ] **Export of highlights to note tools.** Obsidian first, because it is plain Markdown files.
+- [ ] **Send to Kindle.**
+- [ ] **Public link** to an annotated article, and a shared bundle of a view.
+
+### Platforms and sync
+
+- [ ] **Offline cache.** Keep documents on the device and sync changes when the connection returns. This is the base for mobile.
+- [ ] **Windows and Linux builds.**
+- [ ] **iOS and Android apps.** Bottom bar, swipes on rows, sheets.
+- [ ] **More than one user on a server.** Today it is one user and one token.
+- [ ] **Signed and notarised macOS build,** and an update channel.
+
+## Fixes and improvements
+
+Small things: bugs, gaps and polish. Most are a few lines to a few hours.
+
+### To check by hand in Margin.app
+
+No agent can see the app window, so a person must check these.
+
+- [ ] The app connects to a server and loads the library (requests go through the Tauri HTTP plugin).
+- [ ] PDF text selection and highlights in the macOS WebKit engine. All tests so far were in Chromium.
+- [ ] PDF upload and import file choice through the app (multipart upload through the HTTP plugin).
+- [ ] A file dropped on the app window reaches the page (PDF and import files).
+- [ ] `confirm()` dialogs work in the app (Empty Trash, delete view, unsubscribe). If not, replace them with an in-app dialog.
+- [ ] External links open in the system browser.
+- [ ] The window drag region and the traffic light buttons look right.
+
+### Server
+
+- [ ] No memory limit on the PDF extraction child process. Only the time limit applies.
+- [ ] Feed polling and the Subscribe button do not use the job queue.
+- [ ] Duplicate detection is an exact URL match. Tracking parameters (`utm_*`) and a trailing slash make a second copy.
+- [ ] "Retry failed" on an import runs at low priority, so it can wait a long time behind a backlog.
+- [ ] Import format details not confirmed against real exports: the newer Instapaper `Tags` column, the Readwise Reader CSV headers, the Raindrop menu path in the help text.
+- [ ] No request log. Add a trace layer for debugging.
+- [ ] The server warns when `MARGIN_TOKEN` is not set, but it still accepts all requests on a public bind address. Consider refusing to start.
+- [ ] `/api/highlights` returns at most 500 highlights and has no paging.
+- [ ] Document lists return at most 1,000 rows and the UI asks for 200, with no paging or infinite scroll.
+
+### UI
+
+- [ ] Svelte compiler warnings: `class:` and `{@const}` are deprecated. About 40 warnings. Migrate in one pass.
+- [ ] The reading progress of a PDF is not exactly stable across zoom levels.
+- [ ] A PDF selection that crosses a page which is not rendered skips that page.
+- [ ] Zoom level of a PDF is not saved per document.
+- [ ] Home reloads on each drop in the processing count during a large import.
+- [ ] Imported feeds have no live progress in the import history.
+- [ ] Keyboard paragraph focus (arrow keys, then `H`) does not work in PDFs.
+- [ ] The reading view has no "next document" and "previous document" keys.
+- [ ] Mobile-width layout. The UI assumes a wide window.
+- [ ] The cover image of some documents is a low quality site logo. Prefer an image from the article.
+
+### Project
+
+- [ ] Choose the final name. "Margin" is a working name.
+- [ ] Confirm the licence. The Cargo files say `AGPL-3.0-or-later`; there is no LICENSE file yet.
+- [ ] UI tests. The server has unit tests; the UI has none.
+- [ ] CI: build, test and type check on each push, when there is a remote.
