@@ -1,8 +1,8 @@
-import { api, ApiError, configure, defaultServer, isSessionError, servedByServer, whenSessionEnds, type ListParams } from './api';
+import { api, ApiError, configure, defaultServer, isSessionError, servedByServer, whenSessionEnds, type BulkAction, type BulkAnswer, type ListParams } from './api';
 import { hideSection, homeSections, moveSection, putViewLast, readLayout, type HomeSection } from './home';
 import { findAction, mainKeySign, readShortcuts, resolveKeys, type ActionId, type Scope } from './shortcuts';
 import type { AccountLink, Counts, Digest, Doc, Feed, FeedFolder, HomeLayout, ImportRecord, LibraryMode, Location, Metadata, SavedView, Settings, Shortcuts, SignedIn, Tag, User, View } from './types';
-import { parseAccountLink, today } from './util';
+import { documents, parseAccountLink, today } from './util';
 
 const CONN_KEY = 'margin.connection';
 
@@ -73,6 +73,26 @@ interface Toast {
   text: string;
   kind: 'info' | 'error';
   undo?: () => void;
+}
+
+/** One thing that can be undone. Its `run` can run again after an error, also when the server did all or a part of it. */
+interface Undo {
+  id: number;
+  label: string;
+  run: () => Promise<void>;
+}
+
+/** The same request can work later: there was no answer, or the server or a proxy had a problem. Another refusal stays one. */
+const canTryAgain = (e: unknown) => !(e instanceof ApiError) || e.status === 0 || e.status === 408 || e.status === 429 || e.status >= 500;
+
+/** What a bulk action did, in words. */
+function bulkDone(action: BulkAction, n: number): string {
+  const docs = documents(n);
+  if ('move' in action) return `Moved ${docs} to ${LOCATION_LABEL[action.move]}`;
+  if ('add_tag' in action) return `Added the tag "${action.add_tag}" to ${docs}`;
+  if ('remove_tag' in action) return `Removed the tag "${action.remove_tag}" from ${docs}`;
+  if ('seen' in action) return `Marked ${docs} as ${action.seen ? 'seen' : 'unseen'}`;
+  return 'delete' in action ? `Moved ${docs} to Trash` : `Restored ${docs}`;
 }
 
 /** The document that the reader shows, for changes that start outside the reader. */
@@ -165,12 +185,15 @@ class AppState {
   helpOpen = $state(false);
   /** The document in the "Edit metadata" dialog. */
   editing = $state.raw<Doc | null>(null);
+  /** The list in the "Bulk actions" dialog, as it was when the dialog opened. */
+  bulkList = $state.raw<ListParams | null>(null);
   reader = $state.raw<OpenReader | null>(null);
   /** Ends when the last save of metadata has its answer. */
   private metadataSave: Promise<void> = Promise.resolve();
   toasts = $state<Toast[]>([]);
 
-  private undoStack: { label: string; run: () => Promise<void> }[] = [];
+  private undoStack: Undo[] = [];
+  private undoId = 0;
   private toastId = 0;
   private settingsTimer: ReturnType<typeof setTimeout> | undefined;
   /** Ends when the last save of the settings has its answer. */
@@ -251,7 +274,7 @@ class AppState {
 
   /** A dialog or the menu is open, so the keys of the screen behind it do nothing. */
   get dialogOpen(): boolean {
-    return this.menuOpen || this.addOpen || this.paletteOpen || this.helpOpen || !!this.editing;
+    return this.menuOpen || this.addOpen || this.paletteOpen || this.helpOpen || !!this.editing || !!this.bulkList;
   }
 
   // ------------------------------------------------------------ connection
@@ -432,7 +455,7 @@ class AppState {
     this.digest = null;
     this.digestSeq++;
     this.menuOpen = this.addOpen = this.paletteOpen = this.helpOpen = false;
-    this.editing = this.reader = null;
+    this.editing = this.reader = this.bulkList = null;
     this.toasts = [];
   }
 
@@ -735,6 +758,54 @@ class AppState {
     this.pushUndo('Metadata saved', () => send({ ...old, as_found: fields.filter((f) => !before.edited_fields.includes(f)) }));
   }
 
+  /**
+   * The screen shows a list of documents. Home does not, and neither does an empty search. True for a search without
+   * words to search for, such as `???`: only the server knows what a word is, so it refuses the count and the dialog says why.
+   */
+  get canBulk(): boolean {
+    return !this.openDocId && !this.listError && !!this.listParams();
+  }
+
+  /** Opens the dialog for the current list, after a change of its view that still runs: a click on the button ends an edit of the query. */
+  async openBulk() {
+    const view = this.view;
+    await this.viewChanges;
+    if (this.view === view && this.canBulk && !this.dialogOpen) this.bulkList = this.listParams();
+  }
+
+  /** Does one thing with every document of a list. The caller shows an error. */
+  async runBulk(list: ListParams, action: BulkAction) {
+    try {
+      const answer = await api.bulk({ list }, action);
+      if (answer.count) this.pushUndo(bulkDone(action, answer.count), () => this.undoBulk(action, answer));
+      else this.toast('There was nothing to change');
+    } finally {
+      // Also after an error: the server can have done it before the connection broke.
+      this.afterChange();
+    }
+  }
+
+  /** Puts back what a bulk action changed, and leaves the documents that were like that already. */
+  private async undoBulk(action: BulkAction, { changed, made_seen }: BulkAnswer) {
+    try {
+      if ('move' in action) {
+        for (const [from, ids] of Object.entries(changed)) await api.bulk({ ids }, { move: from as Location });
+        // A move makes a document seen, also the one back.
+        if (made_seen?.length) await api.bulk({ ids: made_seen }, { seen: false });
+        return;
+      }
+      const ids = changed as string[];
+      if ('add_tag' in action) await api.bulk({ ids }, { remove_tag: action.add_tag });
+      else if ('remove_tag' in action) await api.bulk({ ids }, { add_tag: action.remove_tag });
+      else if ('seen' in action) await api.bulk({ ids }, { seen: !action.seen });
+      else if ('delete' in action) await api.bulk({ ids }, { restore: true });
+      else await api.bulk({ ids }, { delete: true });
+    } finally {
+      // Also after an error: a part can be done.
+      this.afterChange();
+    }
+  }
+
   async toggleFavorite(doc: Doc) {
     const has = doc.tags.includes('favorite');
     const updated = await this.setTags(doc, has ? doc.tags.filter((t) => t !== 'favorite') : [...doc.tags, 'favorite']);
@@ -1005,7 +1076,7 @@ class AppState {
   // ------------------------------------------------------------ undo and toasts
 
   private pushUndo(label: string, run: () => Promise<void>) {
-    this.undoStack.push({ label, run });
+    this.undoStack.push({ id: ++this.undoId, label, run });
     if (this.undoStack.length > 50) this.undoStack.shift();
     this.toast(label, 'info', () => this.undo());
   }
@@ -1013,18 +1084,23 @@ class AppState {
   async undo() {
     const last = this.undoStack.pop();
     if (!last) return this.toast('Nothing to undo');
+    const epoch = this.epoch;
     try {
       await last.run();
       this.toast(`Undone: ${last.label}`);
     } catch (e) {
-      this.error(e);
+      if (epoch !== this.epoch || !canTryAgain(e)) return this.error(e);
+      // Back in its place: there can be a newer one by now.
+      this.undoStack = [...this.undoStack, last].sort((a, b) => a.id - b.id);
+      this.toast(`Not undone: ${last.label}. ${(e as Error).message}`, 'error', () => this.undo());
     }
   }
 
   toast(text: string, kind: 'info' | 'error' = 'info', undo?: () => void) {
     const id = ++this.toastId;
     this.toasts = [...this.toasts.slice(-2), { id, text, kind, undo }];
-    setTimeout(() => (this.toasts = this.toasts.filter((t) => t.id !== id)), kind === 'error' ? 6000 : 3500);
+    // A toast with Undo stays longer: on a phone it is the fastest way to undo.
+    setTimeout(() => (this.toasts = this.toasts.filter((t) => t.id !== id)), undo ? 8000 : kind === 'error' ? 6000 : 3500);
   }
 
   error(e: unknown) {

@@ -1,5 +1,5 @@
 import type {
-  AccountLink, ApiToken, Counts, Device, Digest, Doc, Feed, FullText, Highlight, ImportRecord, ImportSummary, Invite, NewLink, Person, Role, SavedView, ServerStatus, Settings, SignedIn, Tag, User,
+  AccountLink, ApiToken, Counts, Device, Digest, Doc, Feed, FullText, Highlight, ImportRecord, ImportSummary, Invite, Location, NewLink, Person, Role, SavedView, ServerStatus, Settings, SignedIn, Tag, User,
 } from './types';
 
 export const isTauri = '__TAURI_INTERNALS__' in window;
@@ -80,9 +80,14 @@ async function req<T>(method: string, path: string, body?: unknown): Promise<T> 
   return res.json();
 }
 
-function qs(params: Record<string, string | number | boolean | undefined>) {
+type Params = Record<string, string | number | boolean | undefined>;
+
+/** The parameters that have a value. An empty text is the same as none. */
+const given = (params: Params) => Object.entries(params).filter(([, v]) => v !== undefined && v !== '');
+
+function qs(params: Params) {
   const p = new URLSearchParams();
-  for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== '') p.set(k, String(v));
+  for (const [k, v] of given(params)) p.set(k, String(v));
   const s = p.toString();
   return s ? `?${s}` : '';
 }
@@ -98,6 +103,33 @@ export interface ListParams {
   filter?: string;
   sort?: string;
   limit?: number;
+}
+
+/** The documents of a bulk action: all of a list, also those after the limit of a page, or these ids for an undo. */
+export type BulkSelect = { list: ListParams } | { ids: string[] };
+
+/** `move` to the Feed works with ids only. */
+export type BulkAction =
+  | { move: Location }
+  | { add_tag: string }
+  | { remove_tag: string }
+  | { seen: boolean }
+  | { delete: true }
+  | { restore: true };
+
+/** What a bulk action changed. `count` is the number of documents that are different now. */
+export interface BulkAnswer {
+  count: number;
+  /** The ids. After a move: by the location that they had. */
+  changed: string[] | Partial<Record<Location, string[]>>;
+  /** After a move: those that were not seen before. */
+  made_seen?: string[];
+}
+
+function bulk(select: BulkSelect, action: BulkAction | { count: true }) {
+  // The same parameters as in `docs`, so that this is the same list.
+  if ('list' in select) select = { list: Object.fromEntries(given({ ...select.list })) };
+  return req<BulkAnswer>('POST', '/api/documents/bulk', { select, action });
 }
 
 export const api = {
@@ -154,6 +186,9 @@ export const api = {
   /** Asks for the full article of a feed item, if nobody did yet, and says how far that is. `retry` asks again after a failure. */
   fullText: (id: string, retry = false) => req<{ full_text: FullText | null }>('POST', `/api/documents/${id}/full-text` + qs({ retry: retry || undefined })),
   emptyTrash: () => req<unknown>('POST', '/api/trash/empty'),
+  bulk: (select: BulkSelect, action: BulkAction) => bulk(select, action),
+  /** How many documents a list has. */
+  countDocs: async (list: ListParams) => (await bulk({ list }, { count: true })).count,
   bulkMove: (from: string, to: string) => req<unknown>('POST', '/api/documents/bulk-move', { from, to }),
   async fileData(id: string) {
     const sent = token;

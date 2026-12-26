@@ -124,17 +124,25 @@ async fn drop_html(conn: &mut PgConnection, job: i64) -> sqlx::Result<()> {
 
 /// Adds a `fetch_article` job with low priority for each document, in this order.
 pub async fn enqueue_articles(conn: &mut PgConnection, user: &UserId, ids: &[String], payloads: &[Option<Value>], now: DateTime<Utc>) -> sqlx::Result<()> {
-    enqueue_many(conn, user, FETCH_ARTICLE, ids, payloads, now).await
+    enqueue_many(conn, user, FETCH_ARTICLE, ids, payloads, PRIORITY_LOW, now).await
 }
 
-/// Adds a job of this kind with low priority for each document, in this order.
-pub async fn enqueue_many(conn: &mut PgConnection, user: &UserId, kind: &str, ids: &[String], payloads: &[Option<Value>], now: DateTime<Utc>) -> sqlx::Result<()> {
+/// Adds a job of this kind for each document, in this order.
+pub async fn enqueue_many(
+    conn: &mut PgConnection,
+    user: &UserId,
+    kind: &str,
+    ids: &[String],
+    payloads: &[Option<Value>],
+    priority: i64,
+    now: DateTime<Utc>,
+) -> sqlx::Result<()> {
     sqlx::query(
         "INSERT INTO jobs (kind, doc_id, priority, payload, run_after, created_at, user_id)
          SELECT $1, id, $2, payload, $3, $3, $6 FROM unnest($4::text[], $5::jsonb[]) WITH ORDINALITY AS n (id, payload, place) ORDER BY place",
     )
     .bind(kind)
-    .bind(PRIORITY_LOW)
+    .bind(priority)
     .bind(now)
     .bind(ids)
     .bind(payloads)
@@ -194,18 +202,15 @@ pub async fn count_missing_images(conn: &mut PgConnection, user: &UserId) -> sql
     sqlx::query_as(AssertSqlSafe(sql)).bind(FETCH_IMAGES).bind(user).fetch_one(conn).await
 }
 
-/// Adds the job of one document again after a restore from the Trash, if the job came by while the document was there and did nothing.
-pub async fn enqueue_images_again(conn: &mut PgConnection, user: &UserId, id: &str, now: DateTime<Utc>) -> sqlx::Result<()> {
-    let last: Option<Option<String>> =
-        sqlx::query_scalar("SELECT error FROM jobs WHERE doc_id = $1 AND user_id = $2 AND kind = $3 ORDER BY id DESC LIMIT 1")
-            .bind(id)
-            .bind(user)
-            .bind(FETCH_IMAGES)
-            .fetch_optional(&mut *conn)
-            .await?;
-    if last.flatten().as_deref() == Some(images::DELETED) {
-        enqueue_with(conn, user, FETCH_IMAGES, Target::Doc(id), None, PRIORITY_IMAGES, now).await?;
-    }
+/// Adds the job of each of these documents again after a restore from the Trash, if the job came by while the document was
+/// there and did nothing.
+pub async fn enqueue_images_again(conn: &mut PgConnection, user: &UserId, ids: &[String], priority: i64, now: DateTime<Utc>) -> sqlx::Result<()> {
+    let sql = format!(
+        "{ADD_IMAGE_JOBS} WHERE d.user_id = $2 AND d.id = ANY ($5)
+            AND (SELECT j.error FROM jobs j WHERE j.doc_id = d.id AND j.kind = $1 ORDER BY j.id DESC LIMIT 1) = $6
+         ORDER BY d.saved_at DESC, d.id"
+    );
+    sqlx::query(AssertSqlSafe(sql)).bind(FETCH_IMAGES).bind(user).bind(priority).bind(now).bind(ids).bind(images::DELETED).execute(conn).await?;
     Ok(())
 }
 
@@ -307,6 +312,7 @@ pub async fn next_run_after(conn: &mut PgConnection) -> sqlx::Result<Option<Date
 }
 
 /// True if the document has a job that is queued or running.
+#[cfg(test)]
 pub async fn has_active_job(conn: &mut PgConnection, doc_id: &str) -> sqlx::Result<bool> {
     sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM jobs WHERE doc_id = $1 AND status IN ('queued', 'running'))")
         .bind(doc_id)

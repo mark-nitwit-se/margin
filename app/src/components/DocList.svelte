@@ -2,7 +2,7 @@
   import { app, isFilterQuery, LOCATION_LABEL } from '../lib/state.svelte';
   import type { Location } from '../lib/types';
   import { isTyping } from '../lib/util';
-  import { Archive, BookmarkPlus, CheckCheck, Clock, EllipsisVertical, Hash, Heart, House, Inbox, Pin, RefreshCw, RotateCw, Star, Trash2, Undo2 } from '@lucide/svelte';
+  import { Archive, BookmarkPlus, CheckCheck, Clock, EllipsisVertical, Hash, Heart, House, Inbox, ListChecks, Pin, RefreshCw, RotateCw, Star, Trash2, Undo2 } from '@lucide/svelte';
   import { api } from '../lib/api';
   import DocRow from './DocRow.svelte';
 
@@ -117,8 +117,8 @@
       if (e.key === 'Escape' || e.key === 'ArrowDown' || e.key === 'Enter') (e.target as HTMLElement).blur();
       return;
     }
-    // Enter presses these two buttons. It does not open the document that has the focus in the list.
-    if (e.key === 'Enter' && (e.target as HTMLElement).closest('.more, .menu')) return;
+    // Enter presses these buttons. It does not open the document that has the focus in the list.
+    if (e.key === 'Enter' && (e.target as HTMLElement).closest('.more, .menu, .bulk')) return;
     const action = app.actionFor(e, 'lists');
     if (!action) return;
     e.preventDefault();
@@ -150,6 +150,9 @@
         break;
       case 'lists.bump':
         if (doc) app.bump(doc);
+        break;
+      case 'lists.bulk':
+        app.openBulk();
         break;
       case 'lists.seen':
         if (doc) app.toggleSeen(doc);
@@ -220,6 +223,9 @@
     {/if}
     {#if v.kind === 'trash' && app.docs.length}
       <button class="btn danger" onclick={emptyTrash}><Trash2 size={14} /> Empty Trash</button>
+    {/if}
+    {#if app.canBulk}
+      <button class="icon-btn bulk" title={app.withKey('Bulk actions', 'lists.bulk')} aria-label="Bulk actions" onclick={() => app.openBulk()}><ListChecks size={16} /></button>
     {/if}
     <span class="n">{app.docs.length}</span>
   </header>

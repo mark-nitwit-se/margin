@@ -65,21 +65,21 @@ pub async fn enter_library(conn: &mut PgConnection, user: &UserId, ids: &[String
     Ok(())
 }
 
-/// Asks again after a restore from the Trash, if the job came by while the document was there and did nothing. An item
-/// that is still in the Feed waits until someone opens it.
-pub async fn ask_after_restore(conn: &mut PgConnection, user: &UserId, id: &str, now: DateTime<Utc>) -> sqlx::Result<()> {
-    let missed: bool = sqlx::query_scalar(
-        "SELECT d.location != 'feed' AND (SELECT j.error FROM jobs j WHERE j.doc_id = d.id AND j.kind = $3 ORDER BY j.id DESC LIMIT 1) IS NOT DISTINCT FROM $4
-         FROM documents d WHERE d.id = $1 AND d.user_id = $2",
+/// Asks again after a restore from the Trash, for each of these documents whose job came by while it was there and did
+/// nothing. An item that is still in the Feed waits until someone opens it. For `many`, see `enter_library`.
+pub async fn ask_after_restore(conn: &mut PgConnection, user: &UserId, ids: &[String], many: bool, now: DateTime<Utc>) -> sqlx::Result<()> {
+    let missed: Vec<String> = sqlx::query_scalar(
+        "SELECT d.id FROM documents d WHERE d.id = ANY ($1) AND d.user_id = $2 AND d.location != 'feed'
+            AND (SELECT j.error FROM jobs j WHERE j.doc_id = d.id AND j.kind = $3 ORDER BY j.id DESC LIMIT 1) = $4",
     )
-    .bind(id)
+    .bind(ids)
     .bind(user)
     .bind(jobs::FETCH_FULL_TEXT)
     .bind(DELETED)
-    .fetch_one(&mut *conn)
+    .fetch_all(&mut *conn)
     .await?;
-    if missed {
-        enter_library(conn, user, &[id.to_string()], false, now).await?;
+    if !missed.is_empty() {
+        enter_library(conn, user, &missed, many, now).await?;
     }
     Ok(())
 }

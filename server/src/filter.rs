@@ -24,6 +24,8 @@ pub enum Arg {
     Num(f64),
     Bool(bool),
     Time(DateTime<Utc>),
+    /// For `= ANY (...)`.
+    Texts(Vec<String>),
 }
 
 type Query<'q> = sqlx::query::Query<'q, Postgres, PgArguments>;
@@ -36,6 +38,7 @@ pub fn query<'q>(sql: String, args: Vec<Arg>) -> Query<'q> {
         Arg::Num(v) => q.bind(v),
         Arg::Bool(v) => q.bind(v),
         Arg::Time(v) => q.bind(v),
+        Arg::Texts(v) => q.bind(v),
     })
 }
 

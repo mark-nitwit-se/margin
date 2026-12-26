@@ -2,6 +2,7 @@ mod accounts;
 mod api;
 mod auth;
 mod blobs;
+mod bulk;
 mod content;
 mod convert;
 mod db;
@@ -18,6 +19,8 @@ mod parser;
 mod pdf;
 #[cfg(test)]
 mod api_token_tests;
+#[cfg(test)]
+mod bulk_tests;
 #[cfg(test)]
 mod content_tests;
 #[cfg(test)]

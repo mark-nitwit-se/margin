@@ -1,5 +1,8 @@
 import type { Doc } from './types';
 
+/** A number of documents in words, such as "1 document" or "1,200 documents". */
+export const documents = (n: number) => `${n.toLocaleString('en')} ${n === 1 ? 'document' : 'documents'}`;
+
 export function readingTime(words: number): string {
   if (!words) return '';
   const min = Math.max(1, Math.round(words / 230));

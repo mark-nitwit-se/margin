@@ -236,6 +236,31 @@ fn case(route: &Route, target: &Person) -> Case {
             false,
         ),
         ("POST", "/api/documents/upload") => Whole(vec![(String::new(), Send::Form(vec![("file", Some("../../x.pdf"), "%PDF x".into()), ("user_id", None, t.id.as_str().into())]))], false),
+        // Lists that name things of the other user, and their ids. That it works for the own library is in `bulk_tests.rs`.
+        ("POST", "/api/documents/bulk") => {
+            let mut all = vec![];
+            for select in [
+                json!({ "ids": t.docs() }),
+                json!({ "list": {} }),
+                json!({ "list": { "location": "trash" } }),
+                json!({ "list": { "tag": "shared" } }),
+                json!({ "list": { "tag": t.mark } }),
+                json!({ "list": { "feed_id": t.feed } }),
+                json!({ "list": { "folder": t.mark } }),
+                json!({ "list": { "q": t.mark } }),
+                json!({ "list": { "filter": "tag:shared OR NOT tag:shared" } }),
+                json!({ "list": { "filter": format!("import:{}", t.import) } }),
+                json!({ "list": { "user_id": t.id.as_str() } }),
+            ] {
+                for action in [
+                    json!({ "count": true }), json!({ "move": "archive" }), json!({ "move": "feed" }), json!({ "add_tag": "mine" }), json!({ "remove_tag": "shared" }),
+                    json!({ "seen": true }), json!({ "seen": false }), json!({ "delete": true }), json!({ "restore": true }),
+                ] {
+                    all.push((String::new(), Send::Json(json!({ "select": select, "action": action, "user_id": t.id.as_str() }))));
+                }
+            }
+            Whole(all, false)
+        }
         ("POST", "/api/documents/bulk-move") => Whole(
             ["inbox", "feed", "later"].iter().map(|from| (String::new(), Send::Json(json!({ "from": from, "to": "archive" })))).collect(),
             false,
@@ -507,6 +532,9 @@ async fn bulk_changes_do_their_work_for_the_user_who_asks() {
     assert_eq!(post("/api/documents/bulk-move", json!({ "from": "inbox", "to": "later" })).await.1["moved"], 5);
     assert_eq!(post("/api/feed/mark-seen", json!({ "feed_id": bob.feed })).await.1["updated"], 1);
     assert_eq!(post("/api/feed/mark-seen", json!({ "feed_id": alice.feed })).await.0, 404);
+    // The ids of both: only those of the user who asks count, without the one in the Trash.
+    let both = json!({ "ids": ([alice.docs(), bob.docs()].concat()) });
+    assert_eq!(post("/api/documents/bulk", json!({ "select": both, "action": { "add_tag": "new" } })).await.1["count"], 4);
     assert_eq!(post("/api/trash/empty", json!({})).await.1["deleted"], 1);
     let counts = s.json(Some(&alice.token), "GET", "/api/counts", json!(null)).await.1;
     assert_eq!((&counts["inbox"], &counts["trash"], &counts["feed_unseen"], &counts["feeds_pending"]), (&json!(5), &json!(1), &json!(1), &json!(1)));

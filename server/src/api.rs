@@ -7,7 +7,7 @@
 use crate::auth::{self, Caller, User, UserId};
 use crate::error::{ApiResult, AppError};
 use crate::filter::{push, Arg};
-use crate::{accounts, blobs, content, db, digest, feeds, filter, full_text, import, jobs, parser, AppState};
+use crate::{accounts, blobs, bulk, content, db, digest, feeds, filter, full_text, import, jobs, parser, AppState};
 use axum::body::Body;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, State};
@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::postgres::{PgQueryResult, PgRow};
 use sqlx::{AssertSqlSafe, PgConnection, Row};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// Who can use a route.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -137,6 +137,7 @@ pub fn routes(state: &AppState) -> (Router<AppState>, Vec<Route>) {
         .add(UserOrToken, POST, "/api/documents", save_document)
         .add_with_limit(User, POST, "/api/documents/html", save_html, MAX_HTML_BODY)
         .add_with_limit(User, POST, "/api/documents/upload", upload_document, MAX_UPLOAD)
+        .add_with_limit(User, POST, "/api/documents/bulk", bulk::bulk, bulk::MAX_BODY)
         .add(User, POST, "/api/documents/bulk-move", bulk_move)
         .add(User, GET, "/api/documents/{id}", get_document)
         .add(User, PATCH, "/api/documents/{id}", update_document)
@@ -296,10 +297,10 @@ pub async fn load_docs(conn: &mut PgConnection, user: &UserId, ids: &[String]) -
     rows.iter().map(row_to_doc).collect()
 }
 
-/// The status and category of a document of this user. The document stays locked until the transaction ends, so that
+/// The status of a document of this user. The document stays locked until the transaction ends, so that
 /// two requests for the same document run one after the other. A document of another user is not found.
-async fn lock_doc(tx: &mut PgConnection, user: &UserId, id: &str) -> sqlx::Result<(String, String)> {
-    sqlx::query_as("SELECT status, category FROM documents WHERE id = $1 AND user_id = $2 FOR NO KEY UPDATE").bind(id).bind(user).fetch_one(tx).await
+async fn lock_doc(tx: &mut PgConnection, user: &UserId, id: &str) -> sqlx::Result<String> {
+    sqlx::query_scalar("SELECT status FROM documents WHERE id = $1 AND user_id = $2 FOR NO KEY UPDATE").bind(id).bind(user).fetch_one(tx).await
 }
 
 /// The answer for a change that found nothing to change: there is no such thing, or it belongs to another user.
@@ -307,8 +308,9 @@ fn found(done: PgQueryResult) -> ApiResult<()> {
     if done.rows_affected() == 0 { Err(AppError::not_found()) } else { Ok(()) }
 }
 
-#[derive(Deserialize, Default)]
-struct ListParams {
+/// What a list of documents shows. A bulk action takes the same parameters.
+#[derive(Serialize, Deserialize, Default)]
+pub struct ListParams {
     /// inbox | later | shortlist | archive | feed | library (all except feed) | trash
     location: Option<String>,
     category: Option<String>,
@@ -317,55 +319,67 @@ struct ListParams {
     /// Documents of all feeds in this folder. It does not limit the location: items that moved to the library are in it too.
     folder: Option<String>,
     seen: Option<bool>,
-    q: Option<String>,
+    pub q: Option<String>,
     /// A query in the language of filtered views.
-    filter: Option<String>,
+    pub filter: Option<String>,
     /// saved | oldest | updated | opened | longest | shortest | continue | short | long
     sort: Option<String>,
     limit: Option<i64>,
     offset: Option<i64>,
 }
 
-async fn list_documents(State(state): State<AppState>, user: User, Query(p): Query<ListParams>) -> ApiResult<Json<Vec<Doc>>> {
-    let mut args: Vec<Arg> = vec![];
-    let mut wheres: Vec<String> = vec![filter::owned_by(&user.id, &mut args)];
-    match p.location {
+/// The SQL condition on `documents d` for the documents of a list, without its limit and offset. `GET /api/documents` and
+/// `POST /api/documents/bulk` both use it, so a bulk action changes exactly what the list shows. Every parameter that
+/// leaves documents out must be in here.
+pub fn list_condition(user: &UserId, p: &ListParams, args: &mut Vec<Arg>) -> ApiResult<String> {
+    let mut wheres: Vec<String> = vec![filter::owned_by(user, args)];
+    match &p.location {
         Some(l) if l == "trash" => wheres.push("d.deleted_at IS NOT NULL".into()),
         Some(l) if l == "library" => wheres.push("d.deleted_at IS NULL AND d.location != 'feed'".into()),
-        Some(loc) => wheres.push(format!("d.deleted_at IS NULL AND d.location = {}", push(&mut args, Arg::Text(loc)))),
+        Some(loc) => wheres.push(format!("d.deleted_at IS NULL AND d.location = {}", push(args, Arg::Text(loc.clone())))),
         None => wheres.push("d.deleted_at IS NULL".into()),
     }
-    if let Some(c) = p.category {
-        wheres.push(format!("d.category = {}", push(&mut args, Arg::Text(c))));
+    if let Some(c) = &p.category {
+        wheres.push(format!("d.category = {}", push(args, Arg::Text(c.clone()))));
     }
-    if let Some(t) = p.tag {
-        let t = push(&mut args, Arg::Text(t));
+    if let Some(t) = &p.tag {
+        let t = push(args, Arg::Text(t.clone()));
         wheres.push(format!("EXISTS (SELECT 1 FROM doc_tags t WHERE t.doc_id = d.id AND t.name = {t})"));
     }
-    if let Some(f) = p.feed_id {
-        wheres.push(format!("d.feed_id = {}", push(&mut args, Arg::Text(f))));
+    if let Some(f) = &p.feed_id {
+        wheres.push(format!("d.feed_id = {}", push(args, Arg::Text(f.clone()))));
     }
-    if let Some(f) = p.folder {
-        let owner = push(&mut args, Arg::Text(user.id.as_str().into()));
-        let folder = push(&mut args, Arg::Text(f));
+    if let Some(f) = &p.folder {
+        let owner = push(args, Arg::Text(user.as_str().into()));
+        let folder = push(args, Arg::Text(f.clone()));
         wheres.push(format!("d.feed_id IN (SELECT f.id FROM feeds f WHERE f.user_id = {owner} AND f.folder = {folder})"));
     }
     if let Some(s) = p.seen {
-        wheres.push(format!("d.seen = {}", push(&mut args, Arg::Bool(s))));
+        wheres.push(format!("d.seen = {}", push(args, Arg::Bool(s))));
     }
     if let Some(q) = p.q.as_deref().and_then(db::search_query) {
-        let config = push(&mut args, Arg::Text(db::search_config().into()));
-        let exact = push(&mut args, Arg::Text(q.exact));
+        let config = push(args, Arg::Text(db::search_config().into()));
+        let exact = push(args, Arg::Text(q.exact));
         let mut cond = format!("s.tsv @@ to_tsquery({config}::text::regconfig, {exact})");
         if let Some(loose) = q.loose {
-            let loose = push(&mut args, Arg::Text(loose));
+            let loose = push(args, Arg::Text(loose));
             cond = format!("({cond} OR (s.partial_positions AND s.tsv @@ to_tsquery({config}::text::regconfig, {loose})))");
         }
         wheres.push(format!("d.id IN (SELECT s.doc_id FROM document_search s WHERE {cond})"));
     }
     if let Some(f) = p.filter.as_deref().filter(|f| !f.trim().is_empty()) {
-        wheres.push(filter::compile(&user.id, f, &mut args).map_err(AppError::bad_request)?);
+        wheres.push(filter::compile(user, f, args).map_err(AppError::bad_request)?);
     }
+    // This order is about documents that somebody is reading, so it leaves out the others.
+    if p.sort.as_deref() == Some("continue") {
+        wheres.push("d.last_opened_at IS NOT NULL AND d.reading_progress > 0 AND d.reading_progress < 0.98".into());
+    }
+    Ok(wheres.join(" AND "))
+}
+
+async fn list_documents(State(state): State<AppState>, user: User, Query(p): Query<ListParams>) -> ApiResult<Json<Vec<Doc>>> {
+    let mut args: Vec<Arg> = vec![];
+    let condition = list_condition(&user.id, &p, &mut args)?;
     let order = match p.sort.as_deref() {
         Some("updated") => "d.updated_at DESC",
         Some("highlighted") => "(SELECT max(h.created_at) FROM highlights h WHERE h.doc_id = d.id) DESC NULLS LAST",
@@ -373,16 +387,13 @@ async fn list_documents(State(state): State<AppState>, user: User, Query(p): Que
         Some("opened") => "d.last_opened_at IS NULL, d.last_opened_at DESC, d.saved_at DESC",
         Some("longest") => "d.word_count DESC",
         Some("shortest") => "d.word_count = 0, d.word_count ASC",
-        Some("continue") => {
-            wheres.push("d.last_opened_at IS NOT NULL AND d.reading_progress > 0 AND d.reading_progress < 0.98".into());
-            "d.last_opened_at DESC"
-        }
+        Some("continue") => "d.last_opened_at DESC",
         _ => "d.saved_at DESC",
     };
     let limit = push(&mut args, Arg::Int(p.limit.unwrap_or(200).clamp(1, 1000)));
     let offset = push(&mut args, Arg::Int(p.offset.unwrap_or(0).max(0)));
     // The id gives documents with the same value a fixed order.
-    let sql = format!("{SELECT_DOC} WHERE {} ORDER BY {order}, d.id DESC LIMIT {limit} OFFSET {offset}", wheres.join(" AND "));
+    let sql = format!("{SELECT_DOC} WHERE {condition} ORDER BY {order}, d.id DESC LIMIT {limit} OFFSET {offset}");
     let rows = filter::query(sql, args).fetch_all(&state.db).await?;
     Ok(Json(rows.iter().map(row_to_doc).collect::<sqlx::Result<_>>()?))
 }
@@ -435,7 +446,7 @@ struct SaveBody {
     tags: Vec<String>,
 }
 
-fn valid_location(loc: &str) -> bool {
+pub fn valid_location(loc: &str) -> bool {
     matches!(loc, "inbox" | "later" | "shortlist" | "archive" | "feed")
 }
 
@@ -498,7 +509,7 @@ enum Again {
     Leave,
 }
 
-fn unknown_location() -> AppError {
+pub fn unknown_location() -> AppError {
     AppError::bad_request("unknown location")
 }
 
@@ -554,7 +565,7 @@ async fn save_page(
     let now = db::now();
     // A PDF (from an import) is read from its file, never from the HTML around it.
     let already_saved = existing.as_ref().is_some_and(|(_, status, category)| status != "failed" || category == "pdf");
-    let id = if let Some((id, status, category)) = existing {
+    let id = if let Some((id, status, _)) = existing {
         if again == Again::Leave {
             return Ok(Saved { doc: load_doc(&mut tx, user, &id, false).await?, already_saved });
         }
@@ -563,7 +574,7 @@ async fn save_page(
             sqlx::query("UPDATE documents SET status = 'processing', error = NULL WHERE id = $1 AND user_id = $2").bind(&id).bind(user).execute(&mut *tx).await?;
             match page {
                 Some(page) if !already_saved => enqueue_supplied(&mut tx, user, &id, url, page).await?,
-                _ => enqueue_for(&mut tx, user, &id, &category).await?,
+                _ => enqueue_for(&mut tx, user, &id).await?,
             }
         }
         id
@@ -962,36 +973,67 @@ async fn delete_document(
 
 async fn restore_document(State(state): State<AppState>, user: User, Path(id): Path<String>) -> ApiResult<Json<Doc>> {
     let mut tx = state.db.begin().await?;
-    let (status, category) = lock_doc(&mut tx, &user.id, &id).await?;
-    sqlx::query("UPDATE documents SET deleted_at = NULL WHERE id = $1 AND user_id = $2").bind(&id).bind(&user.id).execute(&mut *tx).await?;
-    // The worker skips documents in the Trash. A restored document that was still waiting gets a new job.
-    if status == "processing" && !jobs::has_active_job(&mut tx, &id).await? {
-        enqueue_for(&mut tx, &user.id, &id, &category).await?;
-    }
-    full_text::ask_after_restore(&mut tx, &user.id, &id, Utc::now()).await?;
-    jobs::enqueue_images_again(&mut tx, &user.id, &id, Utc::now()).await?;
+    lock_doc(&mut tx, &user.id, &id).await?;
+    restore(&mut tx, &user.id, std::slice::from_ref(&id), false).await?;
     let doc = load_doc(&mut tx, &user.id, &id, false).await?;
     tx.commit().await?;
     state.jobs.notify_one();
     Ok(Json(doc))
 }
 
+/// Takes documents out of the Trash. The worker skips documents there, so those whose jobs came by in the meantime get new
+/// ones. Lock the documents first, and wake the worker after the commit. `many` is for a restore of many documents, which
+/// must not go before what a user does by hand.
+pub async fn restore(tx: &mut PgConnection, user: &UserId, ids: &[String], many: bool) -> sqlx::Result<()> {
+    sqlx::query("UPDATE documents SET deleted_at = NULL WHERE id = ANY ($1) AND user_id = $2").bind(ids).bind(user).execute(&mut *tx).await?;
+    let (reading, images) = if many { (jobs::PRIORITY_LOW, jobs::PRIORITY_IMAGES_LOW) } else { (jobs::PRIORITY_NORMAL, jobs::PRIORITY_IMAGES) };
+    let waiting: Vec<String> = sqlx::query_scalar(
+        "SELECT id FROM documents d WHERE id = ANY ($1) AND user_id = $2 AND status = 'processing'
+            AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.doc_id = d.id AND j.status IN ('queued', 'running'))",
+    )
+    .bind(ids)
+    .bind(user)
+    .fetch_all(&mut *tx)
+    .await?;
+    read_again(&mut *tx, user, &waiting, reading).await?;
+    full_text::ask_after_restore(&mut *tx, user, ids, many, Utc::now()).await?;
+    jobs::enqueue_images_again(tx, user, ids, images, Utc::now()).await
+}
+
 /// Adds the job that reads a document again. Wake the worker after the commit.
-async fn enqueue_for(tx: &mut PgConnection, user: &UserId, id: &str, category: &str) -> sqlx::Result<()> {
-    let kind = jobs::kind_for(category);
-    let (title, url, imported): (String, Option<String>, bool) =
-        sqlx::query_as("SELECT title, url, import_id IS NOT NULL FROM documents WHERE id = $1 AND user_id = $2").bind(id).bind(user).fetch_one(&mut *tx).await?;
-    let payload = if kind == jobs::EXTRACT_PDF && imported {
-        Some(jobs::imported_pdf_payload(&title, url.as_deref()))
-    } else if kind == jobs::EXTRACT_PDF {
-        Some(jobs::pdf_payload(&title))
-    } else if imported {
-        // The title from the import file is still provisional: the title of the page replaces it.
-        Some(jobs::article_payload(&title))
-    } else {
-        None
-    };
-    jobs::enqueue(tx, user, kind, id, payload.as_ref(), Utc::now()).await?;
+async fn enqueue_for(tx: &mut PgConnection, user: &UserId, id: &str) -> sqlx::Result<()> {
+    read_again(tx, user, &[id.to_string()], jobs::PRIORITY_NORMAL).await
+}
+
+/// Adds the job that reads each of these documents again: the PDFs, then the articles, and the oldest first in each group.
+async fn read_again(tx: &mut PgConnection, user: &UserId, ids: &[String], priority: i64) -> sqlx::Result<()> {
+    let docs: Vec<(String, String, String, Option<String>, bool)> =
+        sqlx::query_as("SELECT id, category, title, url, import_id IS NOT NULL FROM documents WHERE id = ANY ($1) AND user_id = $2 ORDER BY saved_at, id")
+            .bind(ids)
+            .bind(user)
+            .fetch_all(&mut *tx)
+            .await?;
+    // By the kind of the job. There are two kinds at most.
+    let mut jobs_of: BTreeMap<&str, (Vec<String>, Vec<Option<Value>>)> = BTreeMap::new();
+    for (id, category, title, url, imported) in docs {
+        let kind = jobs::kind_for(&category);
+        let payload = if kind == jobs::EXTRACT_PDF && imported {
+            Some(jobs::imported_pdf_payload(&title, url.as_deref()))
+        } else if kind == jobs::EXTRACT_PDF {
+            Some(jobs::pdf_payload(&title))
+        } else if imported {
+            // The title from the import file is still provisional: the title of the page replaces it.
+            Some(jobs::article_payload(&title))
+        } else {
+            None
+        };
+        let (ids, payloads) = jobs_of.entry(kind).or_default();
+        ids.push(id);
+        payloads.push(payload);
+    }
+    for (kind, (ids, payloads)) in jobs_of {
+        jobs::enqueue_many(&mut *tx, user, kind, &ids, &payloads, priority, Utc::now()).await?;
+    }
     Ok(())
 }
 
@@ -1012,7 +1054,7 @@ async fn enqueue_supplied(tx: &mut PgConnection, user: &UserId, id: &str, url: &
 /// Runs the processing of a failed document again.
 async fn retry_document(State(state): State<AppState>, user: User, Path(id): Path<String>) -> ApiResult<Json<Doc>> {
     let mut tx = state.db.begin().await?;
-    let (status, category) = lock_doc(&mut tx, &user.id, &id).await?;
+    let status = lock_doc(&mut tx, &user.id, &id).await?;
     if status != "failed" {
         return Err(AppError::bad_request(if status == "processing" {
             "Margin is still reading this document"
@@ -1026,7 +1068,7 @@ async fn retry_document(State(state): State<AppState>, user: User, Path(id): Pat
         .bind(&user.id)
         .execute(&mut *tx)
         .await?;
-    enqueue_for(&mut tx, &user.id, &id, &category).await?;
+    enqueue_for(&mut tx, &user.id, &id).await?;
     let doc = load_doc(&mut tx, &user.id, &id, false).await?;
     tx.commit().await?;
     state.jobs.notify_one();
@@ -1893,7 +1935,7 @@ async fn store_import(
             .execute(&mut *tx)
             .await?;
         db::index_titles(tx, &ids, &titles).await?;
-        jobs::enqueue_many(tx, user, jobs::IMPORT_CONTENT, &from_zip, &zip_payloads, now).await?;
+        jobs::enqueue_many(tx, user, jobs::IMPORT_CONTENT, &from_zip, &zip_payloads, jobs::PRIORITY_LOW, now).await?;
         jobs::enqueue_articles(tx, user, &from_web, &web_payloads, now).await?;
     }
     for &i in &plan.new_feeds {
@@ -1991,7 +2033,7 @@ async fn retry_import_failed(State(state): State<AppState>, user: User, Path(id)
     let now = Utc::now();
     let (ids, payloads): (Vec<String>, Vec<Option<Value>>) =
         files.into_iter().map(|(id, title, url, _)| (id, Some(jobs::imported_pdf_payload(&title, url.as_deref())))).unzip();
-    jobs::enqueue_many(&mut tx, &user.id, jobs::EXTRACT_PDF, &ids, &payloads, now).await?;
+    jobs::enqueue_many(&mut tx, &user.id, jobs::EXTRACT_PDF, &ids, &payloads, jobs::PRIORITY_LOW, now).await?;
     let (ids, payloads): (Vec<String>, Vec<Option<Value>>) = pages.into_iter().map(|(id, title, ..)| (id, Some(jobs::article_payload(&title)))).unzip();
     jobs::enqueue_articles(&mut tx, &user.id, &ids, &payloads, now).await?;
     tx.commit().await?;
@@ -2140,11 +2182,13 @@ mod tests {
         api.db.run("INSERT INTO documents (user_id, id, title, location, saved_at, updated_at)
             SELECT owner(), i::text, 'T', CASE WHEN i % 2 = 0 THEN 'later' ELSE 'shortlist' END, now(), now() FROM generate_series(1, 400) i").await;
         for _ in 0..5 {
-            futures_all((0..12).map(|i| {
+            futures_all((0..18).map(|i| {
                 let one = format!("/api/documents/{}", i + 1);
                 let api = &api;
                 async move {
-                    match i % 4 {
+                    match i % 6 {
+                        4 => api.ok("POST", "/api/documents/bulk", json!({ "select": { "list": { "location": "later" } }, "action": { "add_tag": "b" } })).await,
+                        5 => api.ok("POST", "/api/documents/bulk", json!({ "select": { "list": { "location": "feed" } }, "action": { "move": "later" } })).await,
                         0 => api.ok("POST", "/api/documents/bulk-move", json!({ "from": "later", "to": "shortlist" })).await,
                         1 => api.ok("POST", "/api/documents/bulk-move", json!({ "from": "shortlist", "to": "later" })).await,
                         2 => api.ok("PATCH", &one, json!({ "location": "feed", "tags": ["a"] })).await,

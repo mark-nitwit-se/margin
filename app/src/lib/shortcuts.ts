@@ -34,6 +34,7 @@ const REGISTRY = [
   { id: 'lists.inbox', label: 'Inbox', keys: ['shift+e', 'i'], fixed: [] },
   { id: 'lists.favorite', label: 'Favorite', keys: ['f'], fixed: [] },
   { id: 'lists.bump', label: 'Bump to top', keys: ['b'], fixed: [] },
+  { id: 'lists.bulk', label: 'Bulk actions on the whole list', keys: ['shift+b'], fixed: [] },
   { id: 'lists.seen', label: 'Toggle seen', keys: ['m'], fixed: [] },
   { id: 'lists.metadata', label: 'Edit metadata', keys: ['shift+m'], fixed: [] },
   { id: 'lists.retry', label: 'Retry a document that failed', keys: ['r'], fixed: [] },

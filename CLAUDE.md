@@ -25,6 +25,7 @@ A self-hosted read-later app in the style of Readwise Reader: save links, PDFs a
 | --- | --- |
 | `server/` | Rust server: axum + PostgreSQL (sqlx). One binary, `margin-server`. |
 | `server/src/api.rs` | All HTTP routes and handlers |
+| `server/src/bulk.rs` | `POST /api/documents/bulk`: one action on every document of a list, and its undo by ids |
 | `server/migrations/` | The schema, as numbered SQL files. They run when the server starts. |
 | `server/src/db.rs` | Connection, first data, locks, the search index and search queries |
 | `server/src/convert.rs` | `margin-server import-sqlite`: copies an old SQLite library into an empty database |
@@ -90,6 +91,7 @@ On this machine a hook blocks type checks, tests and builds unless the Bash time
 - **Many users, one server.** A user signs in with an email address and a password and gets a session token, which the client sends as `Authorization: Bearer`. There are no cookies. The database has only the hashes of tokens. `MARGIN_SETUP_TOKEN` is only for the first account. Until then the server has one unclaimed owner (a user without an email address), and the setup claims it with its library.
 - **Every query takes the user.** A query on something that belongs to a user has `user_id` in it, also when an earlier query checked the id. Something of another user is "not found" (404), exactly like an id that does not exist. Administrators have no exception: they manage accounts, never libraries.
 - **Routes** are added in `api::routes` with `Access::Public`, `User`, `UserOrToken` or `Admin`. The gate comes from there. Every route is closed to API tokens, except those with `UserOrToken`: their handler takes a `Caller` in place of a `User`, must show a token nothing of the library and change nothing that exists, and the route goes in the list `OPEN` in `api_token_tests.rs`. A new route also needs a case in `isolation_tests.rs`, and the tests fail until it has one.
+- **Lists and bulk actions** share one condition, `api::list_condition`, so a bulk action changes exactly what the list shows. A new parameter of a list that leaves documents out goes in there. A bulk action answers which ids really changed, and the undo sends those ids to the same route.
 - **Fetching an address from a user** goes through `state.http` (`net::Fetcher`), never through a client of its own. It checks each redirect and the address that it connects to.
 - **API tokens** (`api_tokens`, made in Settings) are not sessions. They open two routes: `POST /api/documents` and `GET /api/token`. A save with a token answers the same for a new address and an existing one, and leaves an existing document as it is (`Again::Leave`). Tokens have no end, and a new password does not revoke them. Turning the user off deletes them.
 - **Never log** a password, a token or a link with a token in it.

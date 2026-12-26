@@ -12,6 +12,7 @@
   import DocList from './components/DocList.svelte';
   import Reader from './components/Reader.svelte';
   import AddDialog from './components/AddDialog.svelte';
+  import BulkDialog from './components/BulkDialog.svelte';
   import MetadataDialog from './components/MetadataDialog.svelte';
   import Palette from './components/Palette.svelte';
   import Help from './components/Help.svelte';
@@ -63,8 +64,8 @@
     if (!app.connected) return;
     if (isPaletteKey(e)) {
       e.preventDefault();
-      // The palette on top of this dialog could close it, and lose what the user typed.
-      if (!app.editing) app.paletteOpen = !app.paletteOpen;
+      // The palette on top of one of these dialogs could close it, and lose what the user typed.
+      if (!app.editing && !app.bulkList) app.paletteOpen = !app.paletteOpen;
       return;
     }
     if (isTyping(e) || modalOpen()) return;
@@ -138,7 +139,7 @@
   <div
     class="shell"
     role="application"
-    inert={!!app.editing}
+    inert={!!app.editing || !!app.bulkList}
     ondragover={(e) => {
       e.preventDefault();
       dragging = true;
@@ -183,6 +184,7 @@
   {#if app.paletteOpen}<Palette onupload={() => fileInput.click()} />{/if}
   {#if app.helpOpen}<Help />{/if}
   {#if app.editing}<MetadataDialog doc={app.editing} />{/if}
+  {#if app.bulkList}<BulkDialog list={app.bulkList} />{/if}
   <Toasts />
 {/if}
 

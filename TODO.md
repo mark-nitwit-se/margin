@@ -21,10 +21,6 @@ BookOrbit is the model for how the project is packaged and run, as well as for t
 - [ ] **Push channel.** Replace polling with server-sent events (or a websocket). Sync needs it too.
 - [ ] **API version.** Put the API under `/api/v1` and state what is stable, before the extension, the command line tool and mobile apps depend on it.
 
-### Next
-
-- [ ] **Bulk actions on a list.** Apply a move, a tag or a delete to each document in the current list or view (`Shift+B` in Reader). The pattern is filter first, then act.
-
 ### Getting content in
 
 - [ ] **Browser extension for Firefox and Safari.** Today it is Chrome only.
@@ -97,6 +93,7 @@ No agent can see the app window, so a person must check these.
 - [ ] In "Edit metadata", Escape in the open date picker closes only the picker, not the dialog. (The browser of an agent cannot open the picker.)
 - [ ] `#` with Shift now deletes in a list and in the reader (on a US keyboard it did nothing before), and Undo (`Z`) brings the document back.
 - [ ] The single-key shortcuts work in the macOS WebKit engine, also `?`. In Settings, Keyboard, a changed key works at once and after a restart, and `⌘K` during "Press a key" does not open the palette.
+- [ ] `Shift+B` opens "Bulk actions" in a list. The arrow keys, Enter and Escape work in each step, the tag field suggests tags, Enter held down does not also confirm, and Undo (`Z`) brings everything back.
 
 ### To check by hand in Chrome
 
@@ -117,7 +114,7 @@ The phone layout was only seen in a browser pane of 375 and 320 px that emulates
 - [ ] The on-screen keyboard with a dialog open (Add a link, the palette, Edit metadata): the field and the buttons stay in reach. Safari must not zoom in on a field.
 - [ ] The notch and the home indicator: the top bar, the menu, the reader bar and the toasts stay clear of them, also when the bars of Safari come and go.
 - [ ] The menu: open it, scroll it, and close it with a tap beside it. The screen behind it must not scroll.
-- [ ] The Shortcut from "Save from an iPhone" in the README: build it step by step on a real iPhone, share a page from Safari and from another app, and look at the notification. Copy the token in Settings on the phone.
+- [ ] The Shortcut from "Save from an iPhone" in the README works from Safari on the owner's iPhone. Not tried: sharing from another app.
 - [ ] Scroll a list, the pinned views and a wide table with a finger, and zoom in with two fingers.
 
 ### Server
@@ -126,6 +123,7 @@ The phone layout was only seen in a browser pane of 375 and 320 px that emulates
 - [ ] Cover images in lists (`image_url`) still load from the original site. Copies need thumbnails.
 - [ ] Only the `src` of an image is copied, not the variants in `srcset` and `<source>`.
 - [ ] A feed item that waits for its full article behind a bulk move (low priority) does not move up in the queue when someone opens it.
+- [ ] A feed item that goes back to the Feed with an undo keeps its job, so its text can still become the full article.
 - [ ] Images of feed items are not copied while the items are in the Feed.
 - [ ] Images with a `data:` address are removed when a page is saved: the sanitizer does not let them through.
 - [ ] The text of a PDF is extracted once for each document, also when another document has the same file.
@@ -176,7 +174,7 @@ The phone layout was only seen in a browser pane of 375 and 320 px that emulates
 - [ ] A phone on its side is wider than 760 px, so it gets the sidebar and the wide layout, with little height left for the text.
 - [ ] A touch tablet from 900 px has the panel of the reader beside the text and buttons for a finger, so the bar of the reader wraps to two or three rows. Only seen with changed media rules, not on a tablet.
 - [ ] On a touch screen, "Bump to top", "Toggle seen" and "Edit metadata" of a row in a list have no button.
-- [ ] In a list, Enter on a button that has the focus (from Tab) opens the document instead of pressing the button. Only the menu button and the actions button of a row are right.
+- [ ] In a list, Enter on a button that has the focus (from Tab) opens the document instead of pressing the button. Only the menu button, "Bulk actions" and the actions button of a row are right.
 - [ ] The setting "Highlight on selection" does nothing for a finger: a finger selection always waits for the "Highlight" button.
 - [ ] The cover image of some documents is a low quality site logo. Prefer an image from the article.
 
@@ -185,6 +183,9 @@ The phone layout was only seen in a browser pane of 375 and 320 px that emulates
 - [ ] A save of changed keys that fails says nothing. The next save of any setting sends them again.
 - [ ] Undo of an edit that was made before a retry, or before the full article of a feed item came, puts back the values from before that. The title can be the address again.
 - [ ] A row stays where it is after an edit of its metadata, also when it does not match the view or the search any more. The next load of the list moves it.
+- [ ] A change whose answer is lost (the connection breaks after the server did it) has no undo.
+- [ ] The undo of a bulk action skips documents that were deleted for good in the meantime, and still says "Undone". It also moves back documents that were moved again after the action.
+- [ ] The undo of a move of one document does not make it unseen again. The undo of a bulk move does.
 - [ ] A publication date that is not a date (any text from a page) shows as an empty field in "Edit metadata". To remove it, save a date and then clear it.
 
 ### Project
@@ -195,6 +196,5 @@ The phone layout was only seen in a browser pane of 375 and 320 px that emulates
 - [ ] UI tests. The server has unit tests; the UI has none.
 - [ ] `app/src/lib/home.ts` (the ordering rules of Home) and `app/src/lib/shortcuts.ts` (the keys) are pure functions without tests. They are the first candidates when the UI gets a test runner.
 - [ ] CI: build, test and type check on each push. The remote exists now (GitHub, private).
-- [ ] First real installation on the owner's Linux server (Intel NUC). The image was never built for amd64 or run on a Linux host.
 - [ ] The commit author address in the history is the owner's work address. Decide before the repository becomes public.
 - [ ] An administrator can still take over another administrator in two steps: make them a member, then make a reset link. The other one sees it (signed out, no longer an administrator). To close it, a reset would have to start with the user, or the next sign-in should say that an administrator reset the password.
