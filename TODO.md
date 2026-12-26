@@ -34,7 +34,7 @@ BookOrbit is the model for how the project is packaged and run, as well as for t
 - [ ] **X threads.** Save a thread as one article.
 - [ ] **Readwise highlights.** The Readwise Reader export (CSV and ZIP) has no highlights. They need an import of their own.
 - [ ] **Markdown and HTML upload.** Today only PDFs can be uploaded.
-- [ ] **Full article for feed items.** Many feeds carry a summary only. Fetch the full page when an item is opened or moved to the Library.
+- [ ] **Full article for each new feed item.** A setting on a feed to fetch the full article of each new item, and to put new items in the Inbox. A later Instapaper feed needs it.
 - [ ] **Mobile share target.** Comes with the mobile apps.
 
 ### Reading
@@ -101,6 +101,7 @@ No agent can see the app window, so a person must check these.
 
 - [ ] Cover images in lists (`image_url`) still load from the original site. Copies need thumbnails.
 - [ ] Only the `src` of an image is copied, not the variants in `srcset` and `<source>`.
+- [ ] A feed item that waits for its full article behind a bulk move (low priority) does not move up in the queue when someone opens it.
 - [ ] Images of feed items are not copied while the items are in the Feed.
 - [ ] Images with a `data:` address are removed when a page is saved: the sanitizer does not let them through.
 - [ ] The text of a PDF is extracted once for each document, also when another document has the same file.

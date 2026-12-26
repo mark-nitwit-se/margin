@@ -7,7 +7,7 @@
 use crate::auth::{self, User, UserId};
 use crate::error::{ApiResult, AppError};
 use crate::filter::{push, Arg};
-use crate::{accounts, blobs, content, db, feeds, filter, import, jobs, parser, AppState};
+use crate::{accounts, blobs, content, db, feeds, filter, full_text, import, jobs, parser, AppState};
 use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, State};
 use axum::handler::Handler;
@@ -127,6 +127,7 @@ pub fn routes(state: &AppState) -> (Router<AppState>, Vec<Route>) {
         .add(User, DELETE, "/api/documents/{id}", delete_document)
         .add(User, POST, "/api/documents/{id}/restore", restore_document)
         .add(User, POST, "/api/documents/{id}/retry", retry_document)
+        .add(User, POST, "/api/documents/{id}/full-text", ask_full_text)
         .add(User, GET, "/api/documents/{id}/file", document_file)
         .add(User, GET, "/api/documents/{id}/images/{hash}", document_image)
         .add(User, GET, "/api/documents/{id}/highlights", list_doc_highlights)
@@ -191,6 +192,8 @@ pub struct Doc {
     status: String,
     /// Why the processing failed, in words for the user.
     error: Option<String>,
+    /// Of a feed item: if its page replaced the text of the feed. pending | done | kept | failed, or null if nobody asked.
+    full_text: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     content_html: Option<String>,
     /// The images of the article that are stored here. Only together with the content.
@@ -210,7 +213,7 @@ const SELECT_DOC: &str = "SELECT d.id, d.url, d.title, d.author, d.site_name, d.
     d.updated_at, d.last_opened_at, d.deleted_at,
     ARRAY(SELECT name FROM doc_tags t WHERE t.doc_id = d.id ORDER BY name COLLATE \"C\") AS tags,
     (SELECT count(*) FROM highlights h WHERE h.doc_id = d.id) AS highlight_count,
-    d.status, d.error
+    d.status, d.error, d.full_text
     FROM documents d";
 
 fn time(r: &PgRow, col: &str) -> sqlx::Result<Option<String>> {
@@ -246,6 +249,7 @@ fn row_to_doc(r: &PgRow) -> sqlx::Result<Doc> {
         highlight_count: r.try_get("highlight_count")?,
         status: r.try_get("status")?,
         error: r.try_get("error")?,
+        full_text: r.try_get("full_text")?,
         content_html: None,
         images: None,
     })
@@ -592,6 +596,10 @@ struct UpdateBody {
     tags: Option<Vec<String>>,
     /// Moves the document to the top of its list.
     bump: Option<bool>,
+    /// The client shows the text of the feed. If the full page has replaced that text, `reading_progress` is about a
+    /// different text, and is left out.
+    #[serde(default)]
+    feed_text: bool,
 }
 
 async fn update_document(
@@ -615,7 +623,7 @@ async fn update_document(
         "UPDATE documents SET
             location = coalesce($2, location),
             seen = coalesce($3, seen OR $2 IS NOT NULL),
-            reading_progress = coalesce($4, reading_progress),
+            reading_progress = CASE WHEN $13 AND full_text = 'done' THEN reading_progress ELSE coalesce($4, reading_progress) END,
             title = coalesce($5, title),
             author = CASE WHEN $6 THEN $7 ELSE author END,
             note = CASE WHEN $8 THEN $9 ELSE note END,
@@ -635,6 +643,7 @@ async fn update_document(
     .bind(body.bump == Some(true))
     .bind(now)
     .bind(&user.id)
+    .bind(body.feed_text)
     .execute(&mut *tx)
     .await?;
     if title.is_some() || author.is_some() {
@@ -643,10 +652,10 @@ async fn update_document(
     if let Some(tags) = &body.tags {
         set_tags(&mut tx, &id, tags).await?;
     }
-    // The images of a feed item are copied when it moves to the library.
+    // A feed item gets its full page and copies of its images when it moves to the library.
     let kept = before == "feed" && body.location.as_deref().is_some_and(|l| l != "feed");
     if kept {
-        jobs::enqueue_images(&mut tx, &user.id, std::slice::from_ref(&id), jobs::PRIORITY_IMAGES, now).await?;
+        full_text::enter_library(&mut tx, &user.id, std::slice::from_ref(&id), false, now).await?;
     }
     let doc = load_doc(&mut tx, &user.id, &id, false).await?;
     tx.commit().await?;
@@ -680,7 +689,7 @@ async fn bulk_move(State(state): State<AppState>, user: User, Json(body): Json<B
             .await?;
     // The same as for one feed item. These can be many, so they do not go before an import.
     if body.from == "feed" && body.to != "feed" {
-        jobs::enqueue_images(&mut tx, &user.id, &moved, jobs::PRIORITY_IMAGES_LOW, now).await?;
+        full_text::enter_library(&mut tx, &user.id, &moved, true, now).await?;
     }
     tx.commit().await?;
     state.jobs.notify_one();
@@ -747,6 +756,7 @@ async fn restore_document(State(state): State<AppState>, user: User, Path(id): P
     if status == "processing" && !jobs::has_active_job(&mut tx, &id).await? {
         enqueue_for(&mut tx, &user.id, &id, &category).await?;
     }
+    full_text::ask_after_restore(&mut tx, &user.id, &id, Utc::now()).await?;
     jobs::enqueue_images_again(&mut tx, &user.id, &id, Utc::now()).await?;
     let doc = load_doc(&mut tx, &user.id, &id, false).await?;
     tx.commit().await?;
@@ -795,6 +805,30 @@ async fn retry_document(State(state): State<AppState>, user: User, Path(id): Pat
     tx.commit().await?;
     state.jobs.notify_one();
     Ok(Json(doc))
+}
+
+#[derive(Deserialize)]
+struct FullTextParams {
+    /// Asks again after a failure.
+    retry: Option<bool>,
+}
+
+/// Asks for the full page of a feed item, if nobody did yet, and says how far that is. The reader calls this when it opens
+/// an item, and again until the state is final. A document that cannot have a full page has the state null.
+async fn ask_full_text(State(state): State<AppState>, user: User, Path(id): Path<String>, Query(p): Query<FullTextParams>) -> ApiResult<Json<Value>> {
+    let mut tx = state.db.begin().await?;
+    lock_doc(&mut tx, &user.id, &id).await?;
+    let ids = std::slice::from_ref(&id);
+    let mut asked = full_text::ask(&mut tx, &user.id, ids, None, jobs::PRIORITY_NORMAL, Utc::now()).await?;
+    if p.retry == Some(true) {
+        asked += full_text::ask(&mut tx, &user.id, ids, Some("failed"), jobs::PRIORITY_NORMAL, Utc::now()).await?;
+    }
+    let now: Option<String> = sqlx::query_scalar("SELECT full_text FROM documents WHERE id = $1 AND user_id = $2").bind(&id).bind(&user.id).fetch_one(&mut *tx).await?;
+    tx.commit().await?;
+    if asked > 0 {
+        state.jobs.notify_one();
+    }
+    Ok(Json(json!({ "full_text": now })))
 }
 
 async fn empty_trash(State(state): State<AppState>, user: User) -> ApiResult<Json<Value>> {
@@ -891,6 +925,9 @@ struct HighlightBody {
     color: Option<String>,
     #[serde(default)]
     tags: Vec<String>,
+    /// The client shows the text of the feed. If the full page has replaced that text, the offsets are wrong.
+    #[serde(default)]
+    feed_text: bool,
 }
 
 async fn create_highlight(
@@ -909,6 +946,13 @@ async fn create_highlight(
     let now = db::now();
     let mut tx = state.db.begin().await?;
     lock_doc(&mut tx, &user.id, &doc_id).await?;
+    if body.feed_text {
+        let replaced: bool =
+            sqlx::query_scalar("SELECT full_text IS NOT DISTINCT FROM 'done' FROM documents WHERE id = $1 AND user_id = $2").bind(&doc_id).bind(&user.id).fetch_one(&mut *tx).await?;
+        if replaced {
+            return Err(AppError::conflict("The full article has replaced this text. Select the text again."));
+        }
+    }
     sqlx::query(
         "INSERT INTO highlights (id, doc_id, text, note, color, tags, start_offset, end_offset, page, created_at, updated_at)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10)",

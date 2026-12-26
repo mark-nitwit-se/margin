@@ -14,6 +14,10 @@ impl AppError {
     pub fn bad_request(msg: impl Into<String>) -> Self {
         AppError(StatusCode::BAD_REQUEST, msg.into())
     }
+    /// The request was made for something that has changed in the meantime.
+    pub fn conflict(msg: impl Into<String>) -> Self {
+        AppError(StatusCode::CONFLICT, msg.into())
+    }
     /// There is no session. The UI goes to its sign-in screen when it gets this for a request with a token.
     pub fn unauthorized(msg: impl Into<String>) -> Self {
         AppError(StatusCode::UNAUTHORIZED, msg.into())

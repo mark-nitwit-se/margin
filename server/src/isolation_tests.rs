@@ -218,6 +218,7 @@ fn case(route: &Route, target: &Person) -> Case {
         }
         ("POST", "/api/documents/{id}/restore") => Id(t.docs(), Send::Nothing),
         ("POST", "/api/documents/{id}/retry") => Id(of(&[&t.failed]), Send::Nothing),
+        ("POST", "/api/documents/{id}/full-text") => Id(t.docs().into_iter().flat_map(|d| [d.clone(), format!("{d}?retry=true")]).collect(), Send::Nothing),
         ("GET", "/api/documents/{id}/file") => Id(of(&[&t.pdf]), Send::Nothing),
         // Whoever asks has the same image in a document of their own.
         ("GET", "/api/documents/{id}/images/{hash}") => Id(of(&[&t.ready]), Send::Nothing),

@@ -1,5 +1,5 @@
 import type {
-  AccountLink, Counts, Device, Doc, Feed, Highlight, ImportRecord, ImportSummary, Invite, NewLink, Person, Role, SavedView, ServerStatus, Settings, SignedIn, Tag, User,
+  AccountLink, Counts, Device, Doc, Feed, FullText, Highlight, ImportRecord, ImportSummary, Invite, NewLink, Person, Role, SavedView, ServerStatus, Settings, SignedIn, Tag, User,
 } from './types';
 
 export const isTauri = '__TAURI_INTERNALS__' in window;
@@ -136,10 +136,13 @@ export const api = {
     form.append('file', file);
     return req<Doc>('POST', '/api/documents/upload', form);
   },
-  update: (id: string, patch: Partial<Doc> & { bump?: boolean }) => req<Doc>('PATCH', `/api/documents/${id}`, patch),
+  /** `feed_text`: the reader shows the text of a feed item, not its full article. The server then ignores a progress that is about the wrong text. */
+  update: (id: string, patch: Partial<Doc> & { bump?: boolean; feed_text?: boolean }) => req<Doc>('PATCH', `/api/documents/${id}`, patch),
   remove: (id: string, permanent = false) => req<unknown>('DELETE', `/api/documents/${id}` + qs({ permanent: permanent || undefined })),
   restore: (id: string) => req<Doc>('POST', `/api/documents/${id}/restore`),
   retry: (id: string) => req<Doc>('POST', `/api/documents/${id}/retry`),
+  /** Asks for the full article of a feed item, if nobody did yet, and says how far that is. `retry` asks again after a failure. */
+  fullText: (id: string, retry = false) => req<{ full_text: FullText | null }>('POST', `/api/documents/${id}/full-text` + qs({ retry: retry || undefined })),
   emptyTrash: () => req<unknown>('POST', '/api/trash/empty'),
   bulkMove: (from: string, to: string) => req<unknown>('POST', '/api/documents/bulk-move', { from, to }),
   async fileData(id: string) {
@@ -161,7 +164,7 @@ export const api = {
   allHighlights: () => req<Highlight[]>('GET', '/api/highlights'),
   addHighlight: (
     docId: string,
-    h: { text: string; start_offset: number; end_offset: number; page?: number; note?: string; color?: string; tags?: string[] },
+    h: { text: string; start_offset: number; end_offset: number; page?: number; note?: string; color?: string; tags?: string[]; feed_text?: boolean },
   ) =>
     req<Highlight>('POST', `/api/documents/${docId}/highlights`, h),
   updateHighlight: (id: string, patch: { note?: string; color?: string; tags?: string[] }) =>

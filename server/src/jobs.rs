@@ -16,7 +16,7 @@
 //! (`state.jobs.notify_one()`) after the commit, not before: it cannot see the job until then.
 
 use crate::auth::UserId;
-use crate::{blobs, content, db, feeds, images, import, net, parser, pdf, AppState};
+use crate::{blobs, content, db, feeds, full_text, images, import, net, parser, pdf, AppState};
 use chrono::{DateTime, Duration, Utc};
 use serde_json::{json, Value};
 use sqlx::{AssertSqlSafe, PgConnection};
@@ -30,6 +30,9 @@ pub const REFRESH_FEED: &str = "refresh_feed";
 pub const IMPORT_CONTENT: &str = "import_content";
 /// Copies the images of an article to the server. The document is ready already, and this job never changes that.
 pub const FETCH_IMAGES: &str = "fetch_images";
+/// Fetches the page of a feed item, which can replace the text of the feed. The document is ready already, and this job
+/// never changes that. See full_text.rs.
+pub const FETCH_FULL_TEXT: &str = "fetch_full_text";
 
 /// Jobs with a lower number run first.
 pub const PRIORITY_NORMAL: i64 = 0;
@@ -131,9 +134,10 @@ const ADD_IMAGE_JOBS: &str = "INSERT INTO jobs (kind, doc_id, priority, run_afte
     SELECT $1, d.id, $3, $4, $4, d.user_id FROM documents d";
 
 /// The documents of a user ($2) that can have images to copy: articles in the library that are ready and have an image.
-/// One that had such a job ($1 is its kind) or has stored images is not one of them.
+/// One that had such a job ($1 is its kind) or has stored images is not one of them, and neither is a feed item that waits
+/// for its full page: its images are queued when its text is settled.
 const NEEDS_IMAGES: &str = "d.user_id = $2 AND d.status = 'ready' AND d.location != 'feed' AND d.category != 'pdf'
-    AND strpos(d.content_html, '<img ') > 0
+    AND strpos(d.content_html, '<img ') > 0 AND d.full_text IS DISTINCT FROM 'pending'
     AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.doc_id = d.id AND j.kind = $1)
     AND NOT EXISTS (SELECT 1 FROM document_images i WHERE i.doc_id = d.id)";
 
@@ -143,6 +147,17 @@ pub async fn enqueue_images(conn: &mut PgConnection, user: &UserId, ids: &[Strin
     let sql = format!("{ADD_IMAGE_JOBS} WHERE {NEEDS_IMAGES} AND d.id = ANY ($5) ORDER BY d.saved_at DESC, d.id");
     let done = sqlx::query(AssertSqlSafe(sql)).bind(FETCH_IMAGES).bind(user).bind(priority).bind(now).bind(ids).execute(conn).await?;
     Ok(done.rows_affected())
+}
+
+/// The same for a document whose text was replaced. A job that is done was for the images of the old text, so it does not
+/// count. One that still waits reads the new text.
+pub async fn enqueue_images_of_new_text(conn: &mut PgConnection, user: &UserId, id: &str, priority: i64, now: DateTime<Utc>) -> sqlx::Result<()> {
+    let sql = format!(
+        "{ADD_IMAGE_JOBS} WHERE d.id = $5 AND d.user_id = $2 AND d.location != 'feed' AND strpos(d.content_html, '<img ') > 0
+            AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.doc_id = d.id AND j.kind = $1 AND j.status IN ('queued', 'running'))"
+    );
+    sqlx::query(AssertSqlSafe(sql)).bind(FETCH_IMAGES).bind(user).bind(priority).bind(now).bind(id).execute(conn).await?;
+    Ok(())
 }
 
 /// The same for the whole library of a user, without the Trash: articles from before images were copied. These can be
@@ -294,7 +309,7 @@ pub fn kind_for(category: &str) -> &'static str {
 // ---------------------------------------------------------------- worker
 
 /// What a job run gives.
-enum Outcome {
+pub enum Outcome {
     Done(Option<String>),
     /// A failure that can pass, such as a network error.
     Retry(String),
@@ -412,7 +427,7 @@ impl Job {
     }
 
     /// The priority for the images of the page that this job reads: after the other pages of the same kind.
-    fn image_priority(&self) -> i64 {
+    pub fn image_priority(&self) -> i64 {
         if self.priority < PRIORITY_FEED { PRIORITY_IMAGES } else { PRIORITY_IMAGES_LOW }
     }
 
@@ -448,6 +463,9 @@ async fn finish_failure(conn: &mut PgConnection, job: &Job, msg: &str, retryable
         }
         FailOutcome::Failed => {
             tracing::warn!("jobs: {} for {} failed: {msg}", job.kind, job.target());
+            if job.kind == FETCH_FULL_TEXT {
+                return full_text::give_up(conn, job, now).await;
+            }
             // A feed keeps its row. Its `last_error` was set when the fetch failed. An article is good without its images.
             if let Some(doc_id) = job.doc_id.as_ref().filter(|_| job.kind != FETCH_IMAGES) {
                 sqlx::query("UPDATE documents SET status = 'failed', error = $1, updated_at = $2 WHERE id = $3")
@@ -473,6 +491,7 @@ async fn run_job(state: &AppState, config: &Config, job: &Job) -> Outcome {
             // The database or the disk. An image that cannot be fetched is only left out.
             Err(e) => Outcome::Retry(format!("Margin could not store the images ({e:#}).")),
         },
+        FETCH_FULL_TEXT => full_text::run(state, job).await,
         other => Outcome::Fail(format!("Margin does not know the job \"{other}\".")),
     }
 }
@@ -515,6 +534,29 @@ fn classify_fetch_error(e: &anyhow::Error) -> (String, bool) {
     ("Margin could not download the page.".into(), false)
 }
 
+/// Fetches a page and finds the article in it. Returns the address that answered and the article, or how the job ends.
+pub async fn read_page(state: &AppState, url: &str) -> Result<(String, parser::Parsed), Outcome> {
+    let (final_url, html) = parser::fetch_html(&state.http, url).await.map_err(|e| {
+        tracing::debug!("fetch {url}: {e:#}");
+        let (msg, retry) = classify_fetch_error(&e);
+        if retry { Outcome::Retry(msg) } else { Outcome::Fail(msg) }
+    })?;
+    // Article extraction is CPU work. It runs off the async threads.
+    let page_url = final_url.clone();
+    let no_article = || Outcome::Fail("Margin could not find an article on this page.".into());
+    match tokio::task::spawn_blocking(move || parser::parse_article(&html, &final_url)).await {
+        Ok(Ok(parsed)) => Ok((page_url, parsed)),
+        Ok(Err(e)) => {
+            tracing::warn!("could not parse {url}: {e:#}");
+            Err(no_article())
+        }
+        Err(e) => {
+            tracing::warn!("the article parser failed on {url}: {e}");
+            Err(no_article())
+        }
+    }
+}
+
 async fn fetch_article(state: &AppState, job: &Job) -> Outcome {
     let url = match live_doc(state, job.doc()).await {
         Ok(Some((url, _))) => url,
@@ -523,28 +565,10 @@ async fn fetch_article(state: &AppState, job: &Job) -> Outcome {
     };
     let Some(url) = url else { return Outcome::Fail("This document has no address.".into()) };
 
-    let (final_url, html) = match parser::fetch_html(&state.http, &url).await {
+    let (page_url, parsed) = match read_page(state, &url).await {
         Ok(r) => r,
-        Err(e) => {
-            tracing::debug!("fetch {url}: {e:#}");
-            let (msg, retry) = classify_fetch_error(&e);
-            return if retry { Outcome::Retry(msg) } else { Outcome::Fail(msg) };
-        }
+        Err(outcome) => return outcome,
     };
-    // Article extraction is CPU work. It runs off the async threads.
-    let page_url = final_url.clone();
-    let parsed = match tokio::task::spawn_blocking(move || parser::parse_article(&html, &final_url)).await {
-        Ok(Ok(p)) => p,
-        Ok(Err(e)) => {
-            tracing::warn!("could not parse {url}: {e:#}");
-            return Outcome::Fail("Margin could not find an article on this page.".into());
-        }
-        Err(e) => {
-            tracing::warn!("the article parser failed on {url}: {e}");
-            return Outcome::Fail("Margin could not find an article on this page.".into());
-        }
-    };
-
     match store_article(state, job, &url, &page_url, parsed).await {
         Ok(note) => Outcome::Done(note),
         Err(e) => Outcome::Retry(format!("Margin could not store the page ({e}).")),

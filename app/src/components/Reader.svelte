@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte';
-  import { api } from '../lib/api';
+  import { api, ApiError } from '../lib/api';
   import { byPosition, elementOffsets, notebookMarkdown, paint, rangeOffsets } from '../lib/highlight';
   import { prepareArticle, StoredImages } from '../lib/images';
   import type { PageAnchor } from '../lib/pdftext';
@@ -39,11 +39,18 @@
   let blocks: HTMLElement[] = [];
   let restored = false;
   let saveTimer: ReturnType<typeof setTimeout>;
+  /** True while the reader waits for the full article of a feed item. */
+  let loadingFull = $state(false);
+  let fullTimer: ReturnType<typeof setTimeout>;
+  let closed = false;
   const storedImages = new StoredImages((hash) => api.image(id, hash));
 
   const s = $derived(app.settings);
   const active = $derived(popover ? highlights.find((h) => h.id === popover!.hid) : undefined);
   const fontFamily = $derived(s.font === 'serif' ? 'var(--serif)' : s.font === 'mono' ? 'var(--mono)' : 'var(--sans)');
+
+  /** The reader shows the text of the feed. The server can replace that text while the document is open. */
+  const feedText = $derived(doc?.category === 'rss' && doc.full_text !== 'done');
 
   onMount(() => {
     (async () => {
@@ -53,14 +60,18 @@
         doc = d;
         progress = d.reading_progress;
         if (d.category === 'pdf') pdfData = await api.fileData(id);
+        const ask = d.full_text === null && !hl.length && /^https?:/i.test(d.url ?? '');
+        if (d.category === 'rss' && !d.deleted_at && (ask || d.full_text === 'pending')) waitForFullText();
       } catch (e) {
         error = (e as Error).message;
       }
     })();
     return () => {
+      closed = true;
       storedImages.close();
       clearTimeout(saveTimer);
-      if (doc) api.update(id, { reading_progress: progress }).catch(() => {});
+      clearTimeout(fullTimer);
+      if (doc) saveProgress();
     };
   });
 
@@ -89,10 +100,48 @@
     } catch {}
   }
 
+  /** Asks for the full article of a feed item, and looks again every 2 seconds for a minute. Later it shows at the next open. */
+  async function waitForFullText(again = false) {
+    const until = Date.now() + 60_000;
+    loadingFull = true;
+    const look = async (again: boolean) => {
+      try {
+        const { full_text } = await api.fullText(id, again);
+        if (closed || !doc) return;
+        // A highlight that came too late can have brought it already.
+        if (full_text === 'done') {
+          if (feedText) await showFullText();
+        } else doc.full_text = full_text;
+        if (full_text !== 'pending') {
+          loadingFull = false;
+          return;
+        }
+      } catch {
+        // The server may be restarting. The next look can work.
+      }
+      if (closed) return;
+      if (Date.now() < until) fullTimer = setTimeout(() => look(false), 2000);
+      else loadingFull = false;
+    };
+    await look(again);
+  }
+
+  /** Puts the full article in the place of the text of the feed. The reader stays where it is in the page. */
+  async function showFullText() {
+    const d = await api.doc(id);
+    if (closed || !doc) return;
+    popover = null;
+    focusIdx = -1;
+    doc = d;
+    app.patchLocal(d);
+    await tick();
+    onScroll();
+  }
+
   async function retry() {
     if (!doc || doc.status !== 'failed') return;
     const updated = await app.retry(doc);
-    if (updated) doc = { ...updated, content_html: doc.content_html, images: doc.images };
+    if (updated) doc = keepText(updated, doc);
   }
 
   // Renders the article and paints the highlights again when either changes.
@@ -127,7 +176,16 @@
     progress = p;
     popover = null;
     clearTimeout(saveTimer);
-    saveTimer = setTimeout(() => api.update(id, { reading_progress: progress }).catch(() => {}), 900);
+    saveTimer = setTimeout(saveProgress, 900);
+  }
+
+  function saveProgress() {
+    api.update(id, { reading_progress: progress, feed_text: feedText }).catch(() => {});
+  }
+
+  /** A document after a change, which comes without its text. `full_text` is about the text that is shown. */
+  function keepText(updated: Doc, shown: Doc): Doc {
+    return { ...updated, content_html: shown.content_html, images: shown.images, full_text: shown.full_text };
   }
 
   function setZoom(z: number) {
@@ -154,12 +212,14 @@
       const text = page === null ? fullText(start, end) : (pdfView?.pageText(page, start, end) ?? o.text ?? '');
       const color = touching[0]?.color;
       const tags = [...new Set(touching.flatMap((h) => h.tags))];
-      const created = await api.addHighlight(id, { text, start_offset: start, end_offset: end, page: page ?? undefined, note, color, tags });
+      const created = await api.addHighlight(id, { text, start_offset: start, end_offset: end, page: page ?? undefined, note, color, tags, feed_text: feedText });
       await Promise.all(touching.map((h) => api.removeHighlight(h.id)));
       highlights = [...highlights.filter((h) => !touching.includes(h)), created].sort(byPosition);
       return created;
     } catch (e) {
       app.error(e);
+      // The full article arrived in the meantime, so the offsets were those of the old text.
+      if (e instanceof ApiError && e.status === 409) showFullText().catch(() => {});
     }
   }
 
@@ -379,7 +439,7 @@
     if (!doc) return;
     try {
       const updated = await api.update(id, patch);
-      doc = { ...updated, content_html: doc.content_html, images: doc.images };
+      doc = keepText(updated, doc);
       app.patchLocal(updated);
     } catch (e) {
       app.error(e);
@@ -581,6 +641,13 @@
               {#if doc.word_count}<span>{readingTime(doc.word_count)}</span>{/if}
             </div>
           </header>
+          {#if loadingFull && feedText}
+            <p class="full-text" role="status">Loading the full article…</p>
+          {:else if doc.full_text === 'failed' && !highlights.length && !doc.deleted_at}
+            <p class="full-text" role="status">
+              Margin could not load the full article. <button onclick={() => waitForFullText(true)}>Try again</button>
+            </p>
+          {/if}
           <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
           <div class="article" bind:this={articleEl} onmouseup={onMouseUp} onclick={onArticleClick}></div>
           {#if !doc.content_html}
@@ -642,6 +709,10 @@
             {#if doc.word_count}
               <dt>Length</dt>
               <dd>{doc.word_count.toLocaleString()} words · {readingTime(doc.word_count)}</dd>
+            {/if}
+            {#if doc.category === 'rss'}
+              <dt>Text</dt>
+              <dd>{feedText ? 'From the feed' : 'Full article'}</dd>
             {/if}
             {#if doc.images?.length}
               <dt>Images</dt>
@@ -891,6 +962,17 @@
   .by span:not(:first-child)::before {
     content: '·';
     margin-right: 6px;
+  }
+
+  .full-text {
+    margin: 0 0 20px;
+    color: var(--muted);
+    font-size: 13px;
+  }
+  .full-text button {
+    margin-left: 4px;
+    color: var(--accent);
+    font-weight: 600;
   }
 
   .article {

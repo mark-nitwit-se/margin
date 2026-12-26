@@ -8,6 +8,7 @@ mod db;
 mod error;
 mod feeds;
 mod filter;
+mod full_text;
 mod images;
 mod import;
 mod jobs;
@@ -16,6 +17,8 @@ mod parser;
 mod pdf;
 #[cfg(test)]
 mod content_tests;
+#[cfg(test)]
+mod full_text_tests;
 #[cfg(test)]
 mod images_tests;
 #[cfg(test)]
@@ -217,6 +220,10 @@ async fn serve() -> anyhow::Result<()> {
     let reset = jobs::reset_running(&mut conn).await?;
     if reset > 0 {
         tracing::info!("jobs: {reset} interrupted jobs are queued again");
+    }
+    let lost = full_text::settle_lost(&mut conn).await?;
+    if lost > 0 {
+        tracing::warn!("{lost} feed items waited for a full article without a job");
     }
     jobs::prune(&mut conn, 30, chrono::Utc::now()).await?;
     drop(conn);

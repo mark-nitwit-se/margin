@@ -1,5 +1,7 @@
 export type Location = 'inbox' | 'later' | 'shortlist' | 'archive' | 'feed';
 export type DocStatus = 'processing' | 'ready' | 'failed';
+/** `pending` while the server reads the page of a feed item. `done`: the page replaced the text of the feed. `kept`: it did not. */
+export type FullText = 'pending' | 'done' | 'kept' | 'failed';
 export type LibraryMode = 'triage' | 'shortlist' | 'classic';
 
 export interface Doc {
@@ -28,6 +30,8 @@ export interface Doc {
   status: DocStatus;
   /** Why the processing failed, in words for the user. */
   error: string | null;
+  /** Only for items of feeds. `null` if nobody asked for the full article yet. */
+  full_text: FullText | null;
   content_html?: string;
   /** The images of the article that the server has a copy of. Comes together with `content_html`. */
   images?: StoredImage[];
