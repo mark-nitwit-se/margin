@@ -16,7 +16,9 @@ services:
       - "${APP_PORT:-3030}:7878"
     environment:
       # MARGIN_TOKEN is the old name. An .env file from before there were users still works.
-      MARGIN_SETUP_TOKEN: ${MARGIN_SETUP_TOKEN:-${MARGIN_TOKEN:?MARGIN_SETUP_TOKEN is required, set it in .env}}
+      # Do not write `:?` for the inner one: Compose then stops when only the new name is set. Without both, the server
+      # makes a token and prints it in its log.
+      MARGIN_SETUP_TOKEN: ${MARGIN_SETUP_TOKEN:-${MARGIN_TOKEN:-}}
       DATABASE_URL: ${DATABASE_URL:-}
       POSTGRES_HOST: ${POSTGRES_HOST:-postgres}
       POSTGRES_PORT: ${POSTGRES_PORT:-5432}

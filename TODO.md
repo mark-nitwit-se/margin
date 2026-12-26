@@ -115,6 +115,8 @@ No agent can see the app window, so a person must check these.
 - [ ] Import format details not confirmed against real exports: the newer Instapaper `Tags` column, the Raindrop menu path in the help text.
 - [ ] Documents from the content ZIP of an import have no author and no publication date. The export does not have them.
 - [ ] A PDF that got no search text from an older version of the reader stays without it. A document that is ready cannot be read again; only a new upload or import helps.
+- [ ] The PDF reader drops some images, it seems those whose data starts with a line break. The page then counts as failed, and text after the image can be missing. Seen in a generated PDF only.
+- [ ] The last word of a PDF page and the first word of the next become one word when both are on the same height of the page, for example with one line on each page.
 - [ ] No request log. Add a trace layer for debugging.
 - [ ] Only one server can use a database. A second one could take jobs safely, but at its start it also queues the running jobs of the first again (`jobs::reset_running`).
 - [ ] Search results are in the order of the list, not by relevance.
