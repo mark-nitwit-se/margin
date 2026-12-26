@@ -9,6 +9,16 @@ A self-hosted read-later app in the style of Readwise Reader: save links, PDFs a
 - macOS first. Windows, Linux, Android and iOS come later, so do not add macOS-only code to the UI or the server.
 - The look follows BookOrbit: dark navy, cyan accent, glass cards, a serif face for reading and quotes. Reuse the tokens in `app/src/app.css`.
 
+## Direction
+
+These are decided, but not built yet. `TODO.md` (Architecture) has the work.
+
+- **BookOrbit is the model**, for the look and also for packaging, setup, accounts and settings. When such a question comes up, check how BookOrbit does it first (`github.com/bookorbit/bookorbit`).
+- **PostgreSQL will replace SQLite on the server.** Until that move, keep new SQL plain and avoid new SQLite-only features.
+- **One Docker image** (server plus web UI) with a Postgres container, started from a compose file and a `.env` file. The public server runs the same image.
+- **Many users on each server,** self-hosted too. The owner invites others. Do not add code that assumes one user.
+- **Clients will keep a local copy** and sync, so they work offline.
+
 ## Layout
 
 | Path | What it is |

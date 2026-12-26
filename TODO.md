@@ -10,13 +10,15 @@ Larger pieces of work. Each one is its own iteration with a design and a brief. 
 
 ### Architecture
 
-Decide and do these before more features. Each one gets more expensive as the code grows.
+Decide and do these before more features. Each one gets more expensive as the code grows. Do them in this order.
 
-- [ ] **Hosting decision.** Where the public server runs, and which database it uses. Open. The server needs a disk, a long-running worker and child processes, so function hosting (Vercel) does not fit it as it is. Options: one small VM or container with a volume (SQLite), or a managed Postgres. MongoDB means a rewrite of all queries, search and the filter compiler.
-- [ ] **Users and accounts.** People can host their own server, and there will also be a public server with sign-up. Needs a user on each row and in each query, sign-up and sign-in, sessions or tokens per device, password reset, per-user limits and quotas, and account delete and export. A self-hosted server keeps a simple one-user setup.
+BookOrbit is the model for how the project is packaged and run, as well as for the look. When a question comes up about deployment, setup, accounts or settings, check how BookOrbit does it first (`github.com/bookorbit/bookorbit`).
+
+- [ ] **Move to PostgreSQL.** Decided: Postgres replaces SQLite on the server. Rewrite the queries, the search (FTS5 to Postgres full-text search), the filter compiler and the job queue claim. Use a connection pool and numbered migrations from the start. Write a one-time converter for an existing SQLite library. Server tests need a Postgres instance.
+- [ ] **Docker image and compose file, as BookOrbit does it.** One app image (server plus web UI) and a Postgres container. `docker-compose.yml` plus `.env`, bind mounts under `./data`, `APP_URL`, `PUID`/`PGID`, secrets from files (`*_FILE`), `DATABASE_URL` for a user's own Postgres, a read-only root file system and dropped capabilities. The public server runs the same image. Then a self-hosting guide: backups and a reverse proxy.
+- [ ] **Where the public server runs.** Open. A container host with managed Postgres (Fly.io, Railway, a VM). Vercel can host the static web UI and a sign-up site, not the server.
+- [ ] **Users and accounts.** Each server has many users, self-hosted too: the owner invites friends and family. Needs a user on each row and in each query, a bootstrap token for the first admin account, invites, sign-in, sessions or tokens per device, password reset, roles (admin and member), open registration as a setting (off at home, on for the public server), per-user limits and quotas, and account delete and export. Later: magic links and OIDC.
 - [ ] **Offline sync.** Each client keeps a local copy and does not ask the server for each read. Needs a local store on the device, change tracking on the server, a rule for conflicts, and a queue of local changes for when the connection returns.
-- [ ] **Numbered migrations.** Replace the guarded `ALTER TABLE` pattern with a migration tool. Do this before the users change, which touches each table.
-- [ ] **Database connection pool.** Replace the one connection behind a lock. Depends on the database choice.
 - [ ] **Push channel.** Replace polling with server-sent events (or a websocket). Sync needs it too.
 - [ ] **API version.** Put the API under `/api/v1` and state what is stable, before the extension, the command line tool and mobile apps depend on it.
 
@@ -24,7 +26,6 @@ Decide and do these before more features. Each one gets more expensive as the co
 
 - [ ] **Browser extension (save).** Chrome first. Click the icon or press a shortcut to send the page, as the browser shows it, to the server. This is how paywalled and script-built pages get saved. Needs a new server endpoint that accepts HTML, and the server address and token in the extension settings.
 - [ ] **Bulk actions on a list.** Apply a move, a tag or a delete to each document in the current list or view (`Shift+B` in Reader). The pattern is filter first, then act.
-- [ ] **Docker image and a self-hosting guide.** One image for the server that also serves the web UI. Covers the token, the data volume, backups and a reverse proxy.
 
 ### Getting content in
 
