@@ -68,9 +68,19 @@
     }
   }
 
+  /** The feeds that go away just now. Changes that wait have to go first, which can take some seconds. */
+  let removing = $state<string[]>([]);
+
   async function remove(id: string, title: string) {
-    if (!connection.mayChange() || !confirm(`Unsubscribe from "${title}"? Its items in the Feed go away. Items that you moved to the Library stay.`)) return;
-    app.setFeeds(await api.removeFeed(id));
+    if (removing.includes(id) || !connection.mayChange() || !confirm(`Unsubscribe from "${title}"? Its items in the Feed go away. Items that you moved to the Library stay.`)) return;
+    removing.push(id);
+    try {
+      app.setFeeds(await api.removeFeed(id));
+    } catch (err) {
+      return app.error(err);
+    } finally {
+      removing = removing.filter((r) => r !== id);
+    }
     app.refreshMeta();
   }
 </script>
@@ -127,7 +137,7 @@
         <option value="new">New folder…</option>
       </select>
     {/if}
-    <button class="icon-btn" title="Unsubscribe" onclick={() => remove(feed.id, feed.title)}><Trash2 size={15} /></button>
+    <button class="icon-btn" title={removing.includes(feed.id) ? 'Unsubscribing…' : 'Unsubscribe'} disabled={removing.includes(feed.id)} onclick={() => remove(feed.id, feed.title)}><Trash2 size={15} /></button>
   </div>
 {/snippet}
 

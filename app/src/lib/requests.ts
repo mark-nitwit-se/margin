@@ -26,7 +26,7 @@ export class OfflineError extends ApiError {
 
 /** The session changed while the request was on its way. Whatever became of it is about a different user, so nobody gets it. */
 const OTHER_SESSION = -1;
-const otherSession = () => new ApiError(OTHER_SESSION, 'You signed out.');
+export const otherSession = () => new ApiError(OTHER_SESSION, 'You signed out.');
 
 /** True for an error that the user does not have to see: the sign-in screen is there already. */
 export const isSessionError = (e: unknown) => e instanceof ApiError && (e.status === 401 || e.status === OTHER_SESSION);
@@ -38,12 +38,18 @@ export const isAnswer = (e: unknown) => e instanceof ApiError && e.status !== 0;
 
 /** After this time without an answer, a check says if the server is still there. */
 export const SLOW = 4000;
+/** After this, a change that is sent again anyway does not wait for its answer any longer. */
+const HANGS = 120_000;
 
 /** What the requests need of the copy on this device. */
 export interface CopyState {
   readonly ready: boolean;
   /** Ends when the copy is open or cannot be. */
   readonly soon: Promise<unknown>;
+  /** Changes can wait in it, also while it cannot answer. */
+  readonly able: boolean;
+  /** Changes wait in it that the server does not have, so what the lists show comes from the copy, also online. */
+  readonly leads: boolean;
 }
 
 interface Received {
@@ -70,6 +76,7 @@ export class Requests {
     this.reach = reach;
     this.copy = copy;
     reach.hasCopy = () => copy.ready;
+    reach.canKeep = () => copy.able;
     reach.busy = () => this.uploads > 0;
     reach.probe = (signal) => this.whoIsThere(signal);
   }
@@ -93,6 +100,8 @@ export class Requests {
       const res = await (await this.fetcher)(this.base + path, init);
       received = { res, bytes: await this.receive(res) };
     } catch {
+      // This side gave up the request, so it says nothing about the connection.
+      if (init.signal?.aborted) throw noAnswer();
       throw this.lost(sent);
     }
     if (sent !== this.token) throw otherSession();
@@ -139,7 +148,7 @@ export class Requests {
   }
 
   /** One request, without a look at the copy. */
-  async plain<T>(method: string, path: string, body?: unknown): Promise<T> {
+  async plain<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
     const sent = this.token;
     const headers = this.headers();
     let payload: BodyInit | undefined;
@@ -148,7 +157,7 @@ export class Requests {
       headers['Content-Type'] = 'application/json';
       payload = JSON.stringify(body);
     }
-    const { bytes } = await this.fetch(path, { method, headers, body: payload }, sent);
+    const { bytes } = await this.fetch(path, { method, headers, body: payload, signal }, sent);
     let answer: T;
     try {
       answer = JSON.parse(new TextDecoder().decode(bytes));
@@ -202,27 +211,64 @@ export class Requests {
     }
   }
 
-  /** Changes something. All writes go through here. Offline, nothing is sent, and `mayChange` tells the user. */
-  async change<T>(method: string, path: string, body?: unknown): Promise<T> {
-    if (!this.reach.mayChange()) throw new OfflineError();
-    return this.send(method, path, body);
+  /**
+   * Reads something of the library. While changes wait on this device, only the copy has them, so it answers although the server
+   * is there. If it cannot, for example because a text is missing, the server does.
+   */
+  async readLibrary<T>(path: string, local: () => Promise<T>): Promise<T> {
+    if (this.copy.leads && !this.reach.away) {
+      const sent = this.token;
+      try {
+        const answer = await local();
+        if (sent !== this.token) throw otherSession();
+        return answer;
+      } catch (e) {
+        if (isSessionError(e)) throw e;
+        if (e instanceof QueryError) throw new ApiError(400, e.message);
+      }
+    }
+    return this.read(path, local);
   }
 
-  /** Sends a change without a word to the user when the app is offline: the caller asked. */
-  async send<T>(method: string, path: string, body?: unknown): Promise<T> {
+  /** Changes something. All writes go through here. Offline, nothing is sent, and `mayChange` tells the user. */
+  async change<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+    if (!this.reach.mayChange()) throw new OfflineError();
+    return this.send(method, path, body, signal);
+  }
+
+  /** Sends a change without a word to the user when the app is offline: the caller asked. `signal` ends the request, when the change waits in the queue. */
+  async send<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
     const sent = this.token;
     const upload = body instanceof FormData;
     if (upload) this.uploads++;
     // What was sent can arrive, so nothing here gives up on it. A check only says early if the connection is gone.
     const slow = upload ? undefined : setTimeout(() => this.reach.check(), SLOW);
     try {
-      return await this.plain<T>(method, path, body);
+      return await this.plain<T>(method, path, body, signal);
     } catch (e) {
       throw isAnswer(e) ? e : new ApiError(0, 'The server did not answer. The change may have arrived.');
     } finally {
       clearTimeout(slow);
       if (upload) this.uploads--;
       if (sent === this.token) this.onChange(path);
+    }
+  }
+
+  /**
+   * Like `send`, for something that waits on this device and is sent again. So it ends when the app goes away: a request that hangs
+   * would hold up what comes after it, also when the connection is back. If the connection was gone for a moment only, no check
+   * saw it, so there is an end in any case. That loses nothing, because the change still waits here.
+   */
+  async sendWhileThere<T>(method: string, path: string, body?: unknown): Promise<T> {
+    if (this.reach.away) throw noAnswer();
+    const stop = new AbortController();
+    const done = this.reach.whenLost(() => stop.abort());
+    const clock = setTimeout(() => stop.abort(), HANGS);
+    try {
+      return await this.send<T>(method, path, body, stop.signal);
+    } finally {
+      clearTimeout(clock);
+      done();
     }
   }
 

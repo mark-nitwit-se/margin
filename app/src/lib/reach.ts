@@ -5,8 +5,10 @@
  *
  * There are three states:
  * - The server answers.
- * - Away: a start got no answer yet, and the copy on this device shows the library in the meantime. Changes go out.
- * - Offline (and away): a request failed and the check after it too, or a check heard nothing for a long time. Changes are refused.
+ * - Away: a start got no answer yet, and the copy on this device shows the library in the meantime. Changes of a kind that can
+ *   wait go in the queue (`order.ts`), and the others go out.
+ * - Offline (and away): a request failed and the check after it too, or a check heard nothing for a long time. Changes wait on
+ *   this device, or are refused if they are of a kind that cannot wait.
  *
  * A slow server is not one that is gone. So a check that is only late says nothing while bytes of an answer come in or an
  * upload runs, and it waits long. As soon as anything of the server answers, the app is online again (`worked`). An error that
@@ -39,6 +41,8 @@ export class Reach {
   probe: (signal: AbortSignal) => Promise<Answerer> = async () => 'margin';
   /** The copy on this device can answer. */
   hasCopy = () => false;
+  /** Changes can wait on this device. */
+  canKeep = () => false;
   /** An upload runs. It takes the whole connection, and nothing says how far it is. */
   busy = () => false;
   /** Tells the user why nothing happened. The app sets it. */
@@ -171,10 +175,11 @@ export class Reach {
 
   /**
    * Every change of the library, the settings or the account asks here first, in `change` of `requests.ts`. What shows a change
-   * on the screen before it is sent asks here too. Offline, this tells the user and gives false.
+   * on the screen before it is sent asks here too. Offline, this tells the user and gives false. `canWait`: the change is of a
+   * kind that waits in the copy until the server is there again (`queue.ts`), so it is fine if there is a copy.
    */
-  mayChange(): boolean {
-    if (!this.offline) return true;
+  mayChange(canWait = false): boolean {
+    if (!this.offline || (canWait && this.canKeep())) return true;
     this.nudge();
     this.onRefused();
     return false;

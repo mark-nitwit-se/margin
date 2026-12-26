@@ -1,5 +1,6 @@
 import type { Draft } from './drafts';
 import type { Library } from './lists';
+import type { Problem, Queued } from './queue';
 import { extendLease, mayWrite, Superseded, takeLease, type Kept, type Lease, type OfflineProgress, type PlanRow, type Store, type Tables } from './syncrules';
 import type { Doc, Highlight, Settings, StoredImage, User } from './types';
 
@@ -11,7 +12,14 @@ import type { Doc, Highlight, Settings, StoredImage, User } from './types';
  * forms, so an index would not have their order, and a query of a view needs every row.
  */
 
-/** Increase this with a change of the stores, and say in `upgrade` how to get there. Without that, the copy starts again. */
+/**
+ * Increase this with a change of the stores, and say in `upgrade` how to get there. Without that, the copy starts again. What only
+ * this device has stays in any case: see `OWN`.
+ *
+ * Tried in Chromium on 2026-12-26, with changes, the draft of a note, a problem and reading progress that waited: a build with
+ * version 2 opened a database of version 1, and this build then opened the one of version 2. All four were there both times, the
+ * rows were gone, and online each change arrived once. In between, the app cannot start without a connection.
+ */
 const VERSION = 1;
 const PREFIX = 'margin:';
 
@@ -38,6 +46,46 @@ interface Meta {
   asked: boolean;
   /** Notes that the user wrote and the server does not have, by `noteKey`. */
   drafts: Record<string, Draft>;
+  /** The changes that wait for the server, in the order in which the user made them. */
+  queue: Queued[];
+  /** Changes that the server refused, until the user has read of them. */
+  problems: Problem[];
+}
+
+/**
+ * What the server does not have: a new start of the copy must never drop it without a word. A new version of the app that changes
+ * how one of these looks has to read the old form too.
+ */
+const OWN = ['queue', 'drafts', 'problems', 'progress'] as const;
+
+type Own = (typeof OWN)[number];
+
+/**
+ * Says outside of the database that something of the user waits in it. If nobody can read the database any more, this is the only
+ * way to know if something is lost. It has no text of the user.
+ */
+const waitsKey = (name: string) => `margin.waits:${name}`;
+const isEmpty = (value: unknown) => !Object.keys(value ?? {}).length;
+
+function waitingIn(name: string): string[] {
+  try {
+    return (localStorage.getItem(waitsKey(name)) ?? '').split(',').filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
+function noteWaiting(name: string, key: string, waits: boolean) {
+  if (!(OWN as readonly string[]).includes(key)) return;
+  const old = waitingIn(name);
+  if (old.includes(key) === waits) return;
+  const now = waits ? [...old, key] : old.filter((k) => k !== key);
+  try {
+    if (now.length) localStorage.setItem(waitsKey(name), now.join(','));
+    else localStorage.removeItem(waitsKey(name));
+  } catch {
+    // Then a damaged database can lose something without a word.
+  }
 }
 
 /** The key of a draft: the note of a document, or that of a highlight. */
@@ -62,12 +110,36 @@ const finished = (tx: IDBTransaction) =>
 /** The browser has no more space for the copy. */
 export const isFull = (e: unknown) => (e as { name?: string } | null)?.name === 'QuotaExceededError';
 
-function upgrade(db: IDBDatabase, from: number) {
-  // There is no older version that could be kept. What is there goes, and the next sync brings it again.
-  if (from > 0) for (const name of Array.from(db.objectStoreNames)) db.deleteObjectStore(name);
+function upgrade(db: IDBDatabase, tx: IDBTransaction, from: number) {
+  // The rows of an older version go, and the next sync brings them again. In `meta`, what only this device has stays.
+  for (const name of from > 0 ? Array.from(db.objectStoreNames) : []) if (name !== 'meta') db.deleteObjectStore(name);
   for (const name of ['documents', 'feeds', 'views', 'content', 'kept']) db.createObjectStore(name, { keyPath: 'id' });
   db.createObjectStore('highlights', { keyPath: 'id' }).createIndex('doc_id', 'doc_id');
-  db.createObjectStore('meta');
+  if (!db.objectStoreNames.contains('meta')) return void db.createObjectStore('meta');
+  const meta = tx.objectStore('meta');
+  const keys = meta.getAllKeys();
+  keys.onsuccess = () => keys.result.forEach((key) => (OWN as readonly IDBValidKey[]).includes(key) || meta.delete(key));
+}
+
+/** Reads what only this device has from a database that this version cannot use. Null if nobody can read it. */
+async function rescue(name: string): Promise<Partial<Meta> | null> {
+  try {
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      // Without a version, it opens as it is.
+      const opening = indexedDB.open(name);
+      opening.onerror = () => reject(opening.error);
+      opening.onsuccess = () => resolve(opening.result);
+    });
+    try {
+      const meta = db.transaction('meta').objectStore('meta');
+      const values = await Promise.all(OWN.map(async (key) => [key, await request(meta.get(key))]));
+      return Object.fromEntries(values.filter(([, value]) => value !== undefined));
+    } finally {
+      db.close();
+    }
+  } catch {
+    return null;
+  }
 }
 
 /** Can take for ever: another tab with an older version can hold the database, or the browser says nothing. */
@@ -75,7 +147,7 @@ function openDatabase(name: string): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     // In some private windows there is no `indexedDB`, and in others the call fails.
     const opening = indexedDB.open(name, VERSION);
-    opening.onupgradeneeded = (e) => upgrade(opening.result, e.oldVersion);
+    opening.onupgradeneeded = (e) => upgrade(opening.result, opening.transaction!, e.oldVersion);
     opening.onerror = () => reject(opening.error);
     opening.onsuccess = () => resolve(opening.result);
   });
@@ -83,6 +155,11 @@ function openDatabase(name: string): Promise<IDBDatabase> {
 
 export function deleteLocal(name: string): Promise<void> {
   return new Promise((resolve) => {
+    try {
+      localStorage.removeItem(waitsKey(name));
+    } catch {
+      // There is none.
+    }
     try {
       const deleting = indexedDB.deleteDatabase(name);
       // `blocked` only means that it waits for another tab to close it.
@@ -120,6 +197,9 @@ export class LocalStore implements Store {
   /** Who this tab is in the notes of `exclusive`, by what it does. Only where the browser has no locks. */
   private holds = new Map<string, number>();
 
+  /** What only this device has and the browser did not store. Then it is here until the tab closes. */
+  private memory: Partial<Record<Own, unknown>> = {};
+
   private constructor(name: string, db: IDBDatabase) {
     this.name = name;
     this.db = db;
@@ -134,20 +214,50 @@ export class LocalStore implements Store {
     db.onclose = gone;
   }
 
-  static async open(name: string): Promise<LocalStore> {
+  /** `lost`: the database was damaged, and something of the user waited in it. `inMemory`: that is only in this tab now. */
+  static async open(name: string): Promise<{ store: LocalStore; lost: boolean; inMemory: boolean }> {
     try {
       let db: IDBDatabase;
+      let own: Partial<Meta> | null = {};
+      let waited = false;
       try {
-        db = await openDatabase(name);
+        db = await openDatabase(name).catch(async (e) => {
+          // The browser says this also of a disk that is busy or was full for a moment.
+          if (!(e instanceof DOMException) || e.name !== 'UnknownError') throw e;
+          await new Promise((go) => setTimeout(go, 500));
+          return openDatabase(name);
+        });
       } catch (e) {
         // A newer version of the app was here, or it is damaged.
         if (!(e instanceof DOMException) || !['VersionError', 'AbortError', 'UnknownError'].includes(e.name)) throw e;
+        own = await rescue(name);
+        waited = waitingIn(name).length > 0;
         await deleteLocal(name);
         db = await openDatabase(name);
       }
-      return new LocalStore(name, db);
+      const store = new LocalStore(name, db);
+      const inMemory = !(await store.putOwn(own ?? {}));
+      // The note about it can be missing, or from another time.
+      for (const key of OWN) noteWaiting(name, key, !isEmpty(await store.get(key)));
+      return { store, lost: !own && waited, inMemory };
     } catch (e) {
       throw new NoStorage('This browser does not let Margin store data. That is so in some private windows.');
+    }
+  }
+
+  /** Stores what was rescued, all of it or nothing. Gives false if only the memory has it. */
+  private async putOwn(own: Partial<Meta>): Promise<boolean> {
+    const all = Object.entries(own).filter(([, value]) => !isEmpty(value));
+    if (!all.length) return true;
+    try {
+      const tx = this.db.transaction('meta', 'readwrite');
+      for (const [key, value] of all) tx.objectStore('meta').put(value, key);
+      await finished(tx);
+      for (const [key] of all) noteWaiting(this.name, key, true);
+      return true;
+    } catch {
+      this.memory = Object.fromEntries(all);
+      return false;
     }
   }
 
@@ -162,6 +272,7 @@ export class LocalStore implements Store {
   }
 
   async get<K extends keyof Meta>(key: K): Promise<Meta[K] | null> {
+    if (key in this.memory) return this.memory[key as Own] as Meta[K];
     return (await request(this.db.transaction('meta').objectStore('meta').get(key))) ?? null;
   }
 
@@ -169,15 +280,27 @@ export class LocalStore implements Store {
     const tx = this.db.transaction('meta', 'readwrite');
     tx.objectStore('meta').put(value, key);
     await finished(tx);
+    noteWaiting(this.name, key, !isEmpty(value));
   }
 
-  /** Changes a value in one step, so that two tabs do not overwrite each other. */
-  async change<K extends keyof Meta>(key: K, change: (value: Meta[K] | null) => Meta[K]) {
+  /** Changes a value in one step, so that two tabs do not overwrite each other. Gives the new value. */
+  async change<K extends keyof Meta>(key: K, change: (value: Meta[K] | null) => Meta[K]): Promise<Meta[K]> {
     const tx = this.db.transaction('meta', 'readwrite');
     const meta = tx.objectStore('meta');
     const reading = meta.get(key);
-    reading.onsuccess = () => meta.put(change(reading.result ?? null), key);
-    await finished(tx);
+    let next: Meta[K];
+    const old = () => (key in this.memory ? (this.memory[key as Own] as Meta[K]) : (reading.result ?? null));
+    reading.onsuccess = () => meta.put((next = change(old())), key);
+    try {
+      await finished(tx);
+      delete this.memory[key as Own];
+    } catch (e) {
+      // The memory has the only one, so it has to have the change too.
+      if (!(key in this.memory) || this.closed) throw e;
+      this.memory[key as Own] = next = change(old());
+    }
+    noteWaiting(this.name, key, !isEmpty(next!));
+    return next!;
   }
 
   async write(change: (tables: Tables) => void, since: number | null) {

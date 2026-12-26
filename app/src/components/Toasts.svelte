@@ -9,6 +9,7 @@
       {#if t.undo}
         <button onclick={t.undo}>Undo {#if app.keyOf('everywhere.undo')}<kbd>{app.keyOf('everywhere.undo')}</kbd>{/if}</button>
       {/if}
+      {#if t.action}<button onclick={t.action.run}>{t.action.label}</button>{/if}
     </div>
   {/each}
 </div>

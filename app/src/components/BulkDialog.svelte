@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { api, type BulkAction, type ListParams } from '../lib/api';
+  import { StuckError } from '../lib/order';
   import { app, LOCATION_LABEL } from '../lib/state.svelte';
   import { documents } from '../lib/util';
   import { Archive, Clock, Eye, EyeOff, Inbox, Star, Tag, Tags, Trash2, Undo2 } from '@lucide/svelte';
@@ -19,6 +20,8 @@
   let tag = $state('');
   let busy = $state(false);
   let error = $state('');
+  /** The error is about a change that the user can look at. */
+  let stuck = $state(false);
   let pressedBeside = false;
   let dialog: HTMLElement;
 
@@ -73,6 +76,7 @@
   function back() {
     if (busy) return;
     error = '';
+    stuck = false;
     // An answer that is on its way belongs to the question that closes now.
     asking++;
     if (step === 'choose') close();
@@ -108,12 +112,14 @@
     if (busy || !action || !asked) return;
     busy = true;
     error = '';
+    stuck = false;
     try {
       await app.runBulk(list, action);
       busy = false;
       close();
     } catch (e) {
       error = (e as Error).message;
+      stuck = e instanceof StuckError;
     } finally {
       busy = false;
     }
@@ -169,6 +175,7 @@
       {#if error}<div class="err" role="alert">{error}</div>{/if}
       <div class="row">
         <button type="button" class="btn" data-first={asked === 0 || (asked === null && !!error) || undefined} disabled={busy} onclick={back}>Back</button>
+        {#if stuck}<button type="button" class="btn" onclick={() => app.showProblems()}>Show</button>{/if}
         {#if asked !== 0}<button type="button" class={['btn', action && 'delete' in action ? 'destroy' : 'primary']} data-first={!!asked || undefined} disabled={busy || !asked} onclick={run}>{busy ? 'One moment…' : verb}</button>{/if}
       </div>
     {:else if step === 'choose'}

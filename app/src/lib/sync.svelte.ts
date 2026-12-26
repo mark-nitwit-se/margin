@@ -1,13 +1,18 @@
-import { api, ApiError, isSessionError, whenChanged } from './api';
+import { api, ApiError, isSessionError, whenChanged, whenNeeded } from './api';
 import { connection } from './connection.svelte';
 import { copy } from './copy';
+import { isConflict } from './drafts';
 import { isFull, type LocalContent, type LocalStore } from './local';
+import type { Flush } from './order';
+import { before, canGo, documentOf, nextSend, sendQueue, stuck, waiting, type Problem, type Queued, type Scope } from './queue';
+import { syncRound } from './round';
 import { isNews, planContent, pull, sendProgress, Superseded, type Changed, type Keep } from './syncrules';
-import type { User } from './types';
+import type { Highlight, User } from './types';
 
 /**
  * Keeps the local copy current: the rows with `GET /api/sync`, and then the texts that this device keeps for reading
- * offline. The rules are in `syncrules.ts`. Only one tab does this at a time, and tells the others.
+ * offline. The rules are in `syncrules.ts`. What the user changed without a connection goes out in between: a sync, the changes,
+ * and a sync that brings what they became. Only one tab does this at a time, and tells the others.
  */
 
 /** The choice of this device, beside its theme. */
@@ -18,6 +23,8 @@ export const KEEP: Record<Keep, string> = { lists: 'Inbox, Later and Shortlist',
 const EVERY = 30_000;
 /** After a change by this client. */
 const SOON = 1000;
+/** After a new change that has to wait, although the last tries failed. */
+const SOON_AGAIN = 3000;
 const LONGEST_WAIT = 300_000;
 /** How many texts come in one answer. */
 const BATCH = 20;
@@ -53,14 +60,28 @@ class Sync {
   full = $state(false);
   /** Why the last sync did not work. */
   failed = $state('');
+  /** Why the syncs do not work since more than one, although the app is not offline. The lists of the copy are old then, and what waits can wait long. */
+  trouble = $state('');
+  /** How many changes the server does not have, without the notes (`copy.drafts`). */
+  changes = $state(0);
+  /** What the server refused, until the user has read of it. */
+  problems = $state.raw<Problem[]>([]);
+  /** The changes that do not get through although the server is there. */
+  stuck = $state.raw<Queued[]>([]);
   private choice = $state.raw(readChoice());
   /** Tells the app what other clients changed. `lists` is false if the app has it already. */
   onChanged: (changed: Changed, lists: boolean) => void = () => {};
+  /** All that waited is gone, so the server answers again in place of the copy. `sent` and `refused` are of this tab. */
+  onSent: (sent: number, refused: number) => void = () => {};
+  /** A note that waited is on the server. */
+  onNote: (kind: 'document' | 'highlight', id: string, note: string) => void = () => {};
 
   private user: User | null = null;
   private server = '';
   private channel: BroadcastChannel | null = null;
   private timer: ReturnType<typeof setTimeout> | undefined;
+  /** When the next round starts. */
+  private due = 0;
   private again = false;
   private failures = 0;
   /** The time for a sync came while nobody saw the window. */
@@ -73,8 +94,15 @@ class Sync {
   private listsAreNew = false;
   /** The documents and highlights that this client changed since the last sync, or `true` if it changed more than these. */
   private own = new Set<string | true>();
+  /** The answers came from the copy because changes waited, and the app has not loaded its lists again since. */
+  private led = false;
+  /** What this tab sent and what the server refused since the last time that the app heard of it. */
+  private told = { sent: 0, refused: 0 };
+  /** How many syncs of this tab came to an end, with or without an error. */
+  private rounds = 0;
 
   constructor() {
+    whenNeeded((scope, how) => this.flush(scope, how));
     whenChanged((path) => {
       const one = /^\/api\/(?:documents\/(?!bulk|upload)([^/?]+)(?:\/highlights)?|highlights\/([^/?]+))$/.exec(path);
       this.own.add(one ? (one[1] ?? one[2]) : true);
@@ -88,6 +116,16 @@ class Sync {
     };
     window.addEventListener('focus', look);
     document.addEventListener('visibilitychange', look);
+    copy.onQueue = () => {
+      this.showQueue();
+      this.channel?.postMessage({ queue: true });
+      if (this.hasWork && !this.failures && !this.running) this.schedule(SOON);
+    };
+    copy.onKept = () => {
+      // The user goes on, so the server can be fine again.
+      if (this.running) this.again = true;
+      else if (this.failures && this.due > Date.now() + SOON_AGAIN) this.schedule(SOON_AGAIN);
+    };
     copy.onProblem = () => this.show();
     copy.onLost = () => {
       this.show();
@@ -166,14 +204,50 @@ class Sync {
     this.channel = null;
     this.at = null;
     this.ready = this.full = this.again = false;
-    this.problem = this.failed = '';
+    this.problem = this.failed = this.trouble = '';
     this.failures = 0;
     this.own.clear();
+    this.changes = 0;
+    this.problems = [];
+    this.stuck = [];
+    this.led = false;
+    this.told = { sent: 0, refused: 0 };
+  }
+
+  /** Something waits that can go to the server. A note that somebody else changed waits for the user. */
+  private get hasWork(): boolean {
+    return waiting(copy.queue).length > 0 || copy.drafts.size > 0;
+  }
+
+  private showQueue() {
+    this.changes = waiting(copy.queue).length;
+    this.problems = copy.problems;
+    this.stuck = stuck(copy.queue);
+    this.led ||= copy.leads;
+  }
+
+  /** Tells the app when nothing waits any more. */
+  private finish() {
+    this.showQueue();
+    const { sent, refused } = this.told;
+    if (copy.leads || !(this.led || sent || refused)) return;
+    this.led = false;
+    this.told = { sent: 0, refused: 0 };
+    this.onSent(sent, refused);
+  }
+
+  /** The user gives up what waits. */
+  async discard() {
+    await copy.discard();
+    // Without a connection, the copy still answers.
+    this.led = true;
+    this.finish();
   }
 
   private show() {
     this.ready = copy.ready;
     this.problem = this.off ? 'You removed the copy from this device.' : copy.problem;
+    this.showQueue();
   }
 
   /** Deletes the copy, and makes no new one until the user wants it. */
@@ -198,27 +272,62 @@ class Sync {
   /** The connection is there again. */
   back() {
     this.failures = 0;
-    this.listsAreNew = true;
+    this.led = copy.leads;
+    // While changes wait, the lists are still those of the copy.
+    this.listsAreNew = !this.led;
     this.schedule(0);
   }
 
   /** The user asks for a sync. */
-  now() {
+  async now() {
     this.failures = 0;
     this.full = false;
     this.toPlan = 'all';
+    await copy.tryNow().catch(() => {});
     this.schedule(0);
+  }
+
+  /** Sends the queue now, because something has to go after what is in `scope`. See `Order.flush`. */
+  private async flush(scope: Scope, { patience, retry }: Flush): Promise<'sent' | 'stuck' | 'waits'> {
+    const left = () => before(copy.queue, scope);
+    const result = () => (!left().length ? 'sent' : stuck(left()).length ? 'stuck' : 'waits');
+    if (!left().length) return 'sent';
+    const { turn } = this;
+    const until = Date.now() + patience;
+    if (retry) await copy.tryNow(scope).catch(() => {});
+    // Nothing of it is sent before its time.
+    else if (!canGo(copy.queue, scope, Date.now())) return result();
+    if (turn !== this.turn) return 'waits';
+    // The one that runs now can be past the queue already.
+    const enough = this.rounds + (this.running ? 2 : 1);
+    this.failures = 0;
+    this.again = this.running;
+    if (!this.running) this.schedule(0);
+    while (left().length) {
+      if (turn !== this.turn) return 'waits';
+      if (connection.offline || this.rounds >= enough || Date.now() > until) return result();
+      await new Promise((go) => setTimeout(go, 50));
+    }
+    return 'sent';
+  }
+
+  /** The user gives up a change that does not get through. */
+  async giveUp(id: string) {
+    await copy.giveUp(id);
+    this.led = true;
+    this.finish();
   }
 
   private schedule(wait: number) {
     clearTimeout(this.timer);
+    this.due = Date.now() + wait;
     if (this.user) this.timer = setTimeout(() => this.round(), wait);
   }
 
   private async round() {
     const [store, user] = [copy.store, this.user];
     // `online`, the focus and the end of the connection problem start it again.
-    this.slept = document.hidden;
+    this.slept = document.hidden && !this.hasWork;
     if (!store || !user || connection.away || this.slept) return;
     if (this.running) {
       this.again = true;
@@ -231,20 +340,28 @@ class Sync {
       // Another tab that does it just now can have started before the last change here.
       if (!(await store.exclusive('sync', () => this.sync(store)))) wait = 3000;
       if (turn !== this.turn) return;
+      if (wait === EVERY) this.rounds++;
       this.failures = 0;
-      this.failed = '';
+      this.failed = this.trouble = '';
+      this.finish();
     } catch (e) {
       if (turn !== this.turn || isSessionError(e)) return;
       if (e instanceof Superseded) wait = SOON;
       else {
+        this.rounds++;
         if (isFull(e)) this.full = true;
         wait = Math.min(LONGEST_WAIT, 5000 * 2 ** this.failures++);
         this.failed = isFull(e) ? 'There is no space left on this device.' : (e as Error).message;
+        if (this.failures > 1 || isFull(e)) this.trouble = this.failed;
       }
+      // What waited can be sent all the same. Then the lists come from the server again.
+      this.finish();
     } finally {
       if (turn === this.turn) {
         this.running = false;
-        this.schedule(this.again && !this.failures ? 0 : wait);
+        // The user can have changed something after the last look at the queue. What failed on its own waits for its time.
+        if (wait === EVERY) wait = Math.min(EVERY, nextSend(copy.queue, Date.now()) ?? EVERY);
+        this.schedule(!this.again ? wait : this.failures ? Math.min(wait, SOON_AGAIN) : 0);
         this.again = false;
       }
     }
@@ -252,11 +369,34 @@ class Sync {
   }
 
   private async sync(store: LocalStore) {
+    const { turn } = this;
+    const mayGo = () => turn === this.turn && !store.closed;
+    await syncRound({
+      pull: () => this.pullRows(store),
+      waits: () => waiting(copy.queue).length > 0,
+      send: () => sendQueue(copy.sender(store), { request: (r) => api.sendQueued(r), isThere: async () => !(await connection.check()), mayGo, now: Date.now }),
+      notes: () => this.sendNotes(store),
+      lostNotes: async () => void (this.told.refused += await copy.lostNotes(store)),
+      progress: () => this.sendProgress(store),
+      isFull,
+      isAway: () => connection.check(),
+      mayGo,
+      told: (sent, refused) => {
+        this.told.sent += sent;
+        this.told.refused += refused;
+      },
+    });
+  }
+
+  private async pullRows(store: LocalStore) {
     const own = this.own;
     this.own = new Set();
     const { turn } = this;
     // Without its last highlight, a document has another count, and the server names only the document.
     for (const id of await store.documentsOf([...own].filter((id) => id !== true))) own.add(id);
+    const owners = await copy.noteOwners().catch(() => undefined);
+    // These have all that the server has by now, so the rows that come have it too.
+    const sent = new Set(copy.queue.filter((e) => e.sent).map((e) => e.id));
     const listsAreNew = this.listsAreNew;
     const wasReady = copy.ready;
     let changed: Changed;
@@ -275,19 +415,89 @@ class Sync {
     if (turn !== this.turn) return;
     this.listsAreNew = false;
     const at = Date.now();
-    await store.set('syncedAt', at);
+    // Only for the screen after the next start, so a full device does not stop the rest.
+    await store.set('syncedAt', at).catch((e) => {
+      if (store.closed) throw e;
+    });
     if (turn !== this.turn) return;
     this.at = at;
     copy.ready = this.ready = true;
     const { deleted } = changed;
-    if (changed.everything || changed.other || changed.documents.length + changed.highlights.length + deleted.documents.length + deleted.highlights.length) {
-      copy.synced(changed);
+    const news = changed.everything || changed.other || changed.documents.length + changed.highlights.length + deleted.documents.length + deleted.highlights.length;
+    if (news) this.told.refused += copy.synced(changed, owners);
+    await copy.arrived(store, sent);
+    if (turn !== this.turn) return;
+    if (news) {
       if (changed.everything) this.toPlan = 'all';
       else if (this.toPlan !== 'all') for (const id of changed.documents) this.toPlan.add(id);
       this.channel?.postMessage({ at, changed });
       this.tell(changed, own, wasReady && !listsAreNew);
     } else this.channel?.postMessage({ at });
-    await this.sendProgress(store);
+  }
+
+  /**
+   * Sends the notes that wait. One that somebody else changed in the meantime stays, and its field asks the user. One that does
+   * not get through does not hold up the others.
+   */
+  private async sendNotes(store: LocalStore): Promise<{ sent: number; error?: unknown }> {
+    let sent = 0;
+    let error: unknown;
+    const { turn } = this;
+    for (const [key, draft] of [...copy.drafts]) {
+      if (turn !== this.turn) break;
+      if (copy.sending.has(key) || draft.refused) continue;
+      const kind = key.startsWith('highlight:') ? 'highlight' : 'document';
+      const id = key.slice(kind.length + 1);
+      const rows = kind === 'document' ? (await store.rows([id], [])).documents : (await store.rows([], [id])).highlights;
+      if (turn !== this.turn) break;
+      // A highlight that was just made comes with the next sync.
+      if (!rows.length) continue;
+      const stored = rows[0].note ?? '';
+      if (draft.text.trim() === stored) copy.setDraft(key, null);
+      else if (!isConflict(draft, stored)) {
+        copy.sendDraft(key, draft);
+        let arrived = false;
+        try {
+          await api.sendNote(kind, id, draft.text);
+          arrived = true;
+          sent++;
+          // Before the draft goes, or the field would show the old note for a moment.
+          this.onNote(kind, id, draft.text.trim());
+        } catch (e) {
+          if (isSessionError(e)) throw e;
+          if (!(e instanceof ApiError) || e.status < 400 || e.status >= 500) {
+            error ??= e;
+            if (connection.away) break;
+            continue;
+          }
+          // One that is gone goes with the next sync, which says so.
+          if (e.status !== 404 && copy.drafts.get(key)?.text === draft.text) {
+            copy.setDraft(key, { ...draft, refused: true });
+            const title = (await store.document(kind === 'document' ? id : (rows[0] as Highlight).doc_id))?.title ?? '';
+            await copy.noteRefused(store, key, title, draft.text, e.message);
+            this.told.refused++;
+          }
+        } finally {
+          copy.draftSent(key, draft.text, arrived);
+        }
+      }
+    }
+    return { sent, error };
+  }
+
+  /** What the other tabs changed in the queue, for the screen of this one. */
+  private async heardQueue() {
+    const before = copy.queue;
+    await copy.readAgain().catch(() => {});
+    this.showQueue();
+    if (this.hasWork && !this.failures && !this.running) this.schedule(SOON);
+    if (this.led && !copy.leads && !connection.away && !this.running) return this.finish();
+    const ids = (queue: Queued[]) => new Set(queue.map((e) => e.id));
+    const [old, now] = [ids(before), ids(copy.queue)];
+    const changed = [...before.filter((e) => !now.has(e.id)), ...copy.queue.filter((e) => !old.has(e.id))];
+    if (!changed.length) return;
+    const documents = changed.flatMap((e) => (e.kind === 'seen' ? e.ids : [documentOf(e)]));
+    this.onChanged({ everything: false, documents, highlights: [], other: false, deleted: { documents: [], highlights: [] } }, true);
   }
 
   /** The app shows its own changes already. A new load of the list could take a row away that the user just marked. */
@@ -301,8 +511,9 @@ class Sync {
   }
 
   /** Another tab brought the copy up to date. */
-  private heard({ at, changed, emptied }: { at: number; changed?: Changed; emptied?: boolean }) {
+  private heard({ at, changed, emptied, queue }: { at: number; changed?: Changed; emptied?: boolean; queue?: boolean }) {
     if (!copy.store) return;
+    if (queue) return void this.heardQueue();
     if (emptied) return this.emptied();
     this.at = at;
     // So one tab does the regular syncs for all. With a change of its own, this one still has something to fetch.
@@ -316,18 +527,27 @@ class Sync {
 
   /** Sends what the user read without a connection. The rows are current just now, so they have the progress of other devices. */
   private async sendProgress(store: LocalStore) {
+    const { turn } = this;
+    let error: unknown;
     for (const [id, p] of Object.entries((await store.get('progress')) ?? {})) {
       const row = await store.document(id);
+      if (turn !== this.turn) return;
       if (row && sendProgress(p, row.reading_progress)) {
         try {
-          await api.update(id, { reading_progress: p.progress, feed_text: p.feed_text });
+          await api.sendProgress(id, p.progress, p.feed_text);
         } catch (e) {
           // The server refuses it, for example because the document is gone. Later it would do so again.
-          if (!(e instanceof ApiError) || e.status < 400 || e.status >= 500) throw e;
+          if (isSessionError(e)) throw e;
+          if (!(e instanceof ApiError) || e.status < 400 || e.status >= 500) {
+            error ??= e;
+            if (connection.away) break;
+            continue;
+          }
         }
       }
       await copy.dropProgress(id);
     }
+    if (error) throw error;
   }
 
   // -------------------------------------------------------------- texts for reading offline

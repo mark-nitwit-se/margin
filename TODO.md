@@ -18,7 +18,8 @@ BookOrbit is the model for how the project is packaged and run, as well as for t
 - [ ] **Where the public server runs.** Open. A container host with managed Postgres (Fly.io, Railway, a VM). Vercel can host the static web UI and a sign-up site, not the server.
 - [ ] **More for accounts.** Email (invitations, password reset, confirming an address), magic links, OIDC, two-factor sign-in, a change of email address, limits and quotas per user, and an export of all data of a user. Needed before a public server: email and quotas.
 - [ ] **Offline sync.** The server part and reading offline are done (see `docs/DECISIONS.md`). Left:
-  - [ ] **Changes made offline.** A queue on the device, sent in order. First make the routes that add something safe to send twice: a new highlight, view, uploaded PDF or import is there twice when the first answer was lost. They need an id from the client.
+  - [ ] **Add a link offline.** The entry in the queue is easy (`queue.ts`), and a link is safe to send twice because one address is one document. It needs a row for a document that the server does not know yet: the overlay must make one with status `processing`, and what the user does with it offline (tags, moving) needs its id. So the client must choose the id of the document too, and `POST /api/documents` must say what happens when the address is there already under another id. Views, feeds and uploads need an id from the client as well.
+  - [ ] **Keep unsent changes across a new sign-in.** For the owner to decide. When a session ends (after 90 days, or removed on another device), the copy is deleted with all changes that wait, and the sign-in screen says how many of each kind are lost. Margin could keep them for the same user until the next sign-in. The price: what a user wrote stays on a device where nobody is signed in.
   - [ ] **PDFs and images offline.** The copy has only text. Both need a limit on the space that they take.
   - [ ] **Full text search offline,** with the results of the server. Today it looks in titles, authors, sites, summaries, notes and tags.
   - [ ] **The Daily Digest offline,** and the filters `import:` and `published:`. A sync does not have the columns `import_id` and `published_time`, nor the digest.
@@ -108,7 +109,7 @@ No agent can see the app window, so a person must check these.
 - [ ] `Ctrl+F` in the reader in Firefox (`⌘F` on a Mac): the matches are marked in an article and in a PDF, Enter and Escape work, and typing with pauses keeps every letter. Do it once in a Firefox before 140 too, which has no CSS Custom Highlight API and selects the match.
 - [ ] `Shift+T` after a highlight opens its tags, and the arrow keys and Enter take a suggestion.
 
-- [ ] Offline in the app: with the server stopped, Margin.app starts and shows the library, a kept article opens, "Offline" is in the sidebar, and all goes back to normal when the server runs again. The app has no service worker and needs none.
+- [ ] Offline in the app: with the server stopped, Margin.app starts and shows the library, a kept article opens, "Offline" is in the sidebar, a change waits (move, tag, highlight, note), and all goes back to normal and the changes arrive when the server runs again. The app has no service worker and needs none.
 
 ### To check by hand in Chrome
 
@@ -201,10 +202,16 @@ The phone layout was only seen in a browser pane of 375 and 320 px that emulates
 - [ ] A change that waits for a server that hangs shows nothing until the answer or the end of the connection, which can take minutes.
 - [ ] With 50,000 documents on the device (measured on the Mac of the owner in Chromium), an offline list takes 80 to 140 ms and the first search after a start 220 ms, all on the main thread. The next searches take 60 ms. A phone is slower, and was not measured.
 - [ ] The offline lists compare text with `toLowerCase` of JavaScript, and the server with `lower()` of PostgreSQL. For unusual letters (the Turkish İ, for example) the results can differ.
-- [ ] After a long time without a connection, a document opened from the copy can show old tags until the server answers. Tags are sent as a whole list, so an edit in that moment takes back what another device changed.
+- [ ] While the server is there, the order of changes counts inside one tab only. Two tabs that change the same document in the same second can go out in either order.
+- [ ] While the copy is made again and changes wait, the lists of the server have the waiting changes on their rows, but the counts and the list of tags do not.
+- [ ] A highlight that does not get through also holds up the deletion of those that it replaces, and the number in the sidebar counts only the first.
 - [ ] A window that closes while the focus is still in the field of a note loses what was typed: the draft is stored when the user leaves the field.
 - [ ] "Remove the copy from this device" also forgets a reading progress that was not sent yet, without a word. An invitation link that another person uses in a browser where somebody is signed in does the same, also with notes.
-- [ ] A note that did not reach the server stays on the device as a draft, and nothing sends it by itself. That comes with the changes made offline.
+- [ ] If the browser cannot store what waited after it made a damaged or newer copy again, the changes are only in that tab, and the app says so. Nobody has seen this in a browser: only the normal cases were tried (an older and a newer database).
+- [ ] A highlight made offline gets the time when it was sent, not when it was made. The queue has the time (`at`).
+- [ ] A highlight that reached the server, whose answer was lost, and that another device then deleted, is made again when the queue is sent.
+- [ ] A note with a conflict waits for the user, but only its own field and the number in Settings, Offline say so. A user who does not open the document again does not see it.
+- [ ] Any open tab can send the queue, also a hidden one. Then the message "3 changes sent" shows in that tab, and the others only update. What could not be saved shows in all tabs.
 - [ ] A plain http address has no service worker, so the web UI cannot start there without a connection. Reading goes on while the page is open.
 - [ ] Texts of opened documents stay on the device without a limit.
 - [ ] A full disk was only simulated in a browser (an aborted transaction with `QuotaExceededError`), never with a disk that is really full.
@@ -237,7 +244,7 @@ The phone layout was only seen in a browser pane of 375 and 320 px that emulates
 - [ ] Undo of an edit that was made before a retry, or before the full article of a feed item came, puts back the values from before that. The title can be the address again.
 - [ ] A row stays where it is after an edit of its metadata, also when it does not match the view or the search any more. The next load of the list moves it.
 - [ ] A row that is archived while a refresh of the list is still running can show again until the next refresh, because the older answer has it. Seen in the code only.
-- [ ] A change whose answer is lost (the connection breaks after the server did it) has no undo.
+- [ ] A change of a kind that cannot wait, whose answer is lost (the connection breaks after the server did it), has no undo.
 - [ ] The undo of a bulk action skips documents that were deleted for good in the meantime, and still says "Undone". It also moves back documents that were moved again after the action.
 - [ ] The undo of a move of one document does not make it unseen again. The undo of a bulk move does.
 - [ ] A publication date that is not a date (any text from a page) shows as an empty field in "Edit metadata". To remove it, save a date and then clear it.

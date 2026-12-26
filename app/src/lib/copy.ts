@@ -1,13 +1,15 @@
 import { SvelteMap } from 'svelte/reactivity';
-import { unsaved, type Draft } from './drafts';
+import { orphans, unsaved, type Draft } from './drafts';
 import * as lists from './lists';
 import { deleteLocal, deleteOthers, localName, LocalStore, noteKey, type LocalContent } from './local';
+import { apply, atOnce, documentOf, enqueue, newId, problemOf, record, sameDocument, waiting, without, type Change, type Problem, type Queued, type QueueStore, type Scope } from './queue';
 import type { Changed } from './syncrules';
 import type { Doc, Highlight, ListParams, User } from './types';
 
 /**
- * The local copy of the user who is signed in: the open store, and the answers that it gives when the server cannot. The
- * loop in `sync.svelte.ts` fills it.
+ * The local copy of the user who is signed in: the open store, the answers that it gives when the server cannot, and the
+ * changes that wait for the server (`queue.ts`). The loop in `sync.svelte.ts` fills the copy and sends the changes. Only a sync
+ * writes rows: the answers are the rows of the last one with the waiting changes on top.
  */
 
 /** Something is not in the copy. The message is for the user. */
@@ -44,17 +46,62 @@ class Copy {
   readonly drafts = new SvelteMap<string, Draft>();
   /** The texts of the drafts that are on their way just now. */
   readonly sending = new SvelteMap<string, string>();
+  /** The changes that wait for the server, and those that it has but no sync brought yet. */
+  queue: Queued[] = [];
+  /** What the server refused, until the user has read of it. */
+  problems: Problem[] = [];
+  /** The queue, the problems or the drafts changed here. The other tabs have to hear of it. */
+  onQueue = () => {};
+  /** The user made a change that waits. */
+  onKept = () => {};
   /** Ends when the copy is open or cannot be, but at the latest after a second. */
   soon: Promise<unknown> = Promise.resolve();
   /** The database of the user, also while it opens. */
   private name = '';
   private opening: Promise<void> = Promise.resolve();
-  private rows: Promise<lists.Library> | null = null;
+  /** The rows of the last sync, and the same with the waiting changes. */
+  private synchronized: Promise<lists.Library> | null = null;
+  private shown: Promise<lists.Library> | null = null;
   private epoch = 0;
   /** Ends when the copy of the user before is gone. */
   private forgetting: Promise<unknown> = Promise.resolve();
+  /**
+   * Changes of the queue that the browser could not store, because the device is full. Memory has them. They are put on what is
+   * stored with each read, and with the next write that works.
+   */
+  private behind: ((queue: Queued[]) => Queued[])[] = [];
+  /** The notes without a document or a highlight at the last look. */
+  private orphans = new Set<string>();
+  /** The notes whose end is being told just now. */
+  private telling = new Set<string>();
   /** The reading progress of documents that the server is known to have. It can be newer than the row in the copy. */
   private known = new Map<string, number>();
+
+  private get rows() {
+    return this.synchronized;
+  }
+  private set rows(rows) {
+    this.synchronized = rows;
+    this.shown = null;
+  }
+
+  /**
+   * Something waits, so every change of these kinds goes behind it, also while the copy cannot answer. What the server has already
+   * does not count: it stays in the queue only until a sync brings the rows, which can fail for long.
+   */
+  get holds(): boolean {
+    return !!this.store && waiting(this.queue).length > 0;
+  }
+
+  /** Changes can wait here. While the rows come again after a reset, only behind others: then the order counts more. */
+  get able(): boolean {
+    return !!this.store && (this.ready || this.holds);
+  }
+
+  /** Changes wait here, so what the lists show comes from the copy, also when the server is there. */
+  get leads(): boolean {
+    return this.ready && this.holds;
+  }
 
   /** Opens the copy of a user. It stays closed if the browser cannot store it, and `problem` says why. */
   open(server: string, user: string): Promise<void> {
@@ -83,9 +130,10 @@ class Copy {
       await Promise.race([this.forgetting, after(3000)]);
       if (epoch !== this.epoch) return;
       deleteOthers((other) => other === this.name || this.inUse(other));
-      const store = await LocalStore.open(name);
-      const [cursor, drafts] = await Promise.all([store.cursor(), store.get('drafts')]);
+      const { store, lost, inMemory } = await LocalStore.open(name);
+      const [cursor, drafts, queue, problems] = await Promise.all([store.cursor(), store.get('drafts'), store.get('queue'), store.get('problems')]);
       if (epoch !== this.epoch) return store.close();
+      const mine = [...this.drafts];
       for (const [key, draft] of Object.entries(drafts ?? {})) if (!this.drafts.has(key)) this.drafts.set(key, draft);
       store.onclosed = () => {
         if (this.store !== store) return;
@@ -95,7 +143,10 @@ class Copy {
         this.onLost();
       };
       [this.store, this.ready, this.problem] = [store, cursor !== null, ''];
-      if (this.drafts.size) this.storeDrafts();
+      [this.queue, this.problems] = [queue ?? [], problems ?? []];
+      for (const [key, draft] of mine) this.storeDraft(key, draft);
+      if (inMemory) await this.addProblem(store, { id: newId(), text: 'The browser could not store the changes that wait. They are only in this tab now, so keep it open until they are sent.' }).catch(() => {});
+      if (lost) await this.addProblem(store, { id: newId(), text: 'The copy on this device was damaged and started again. Changes that waited in it are lost.' }).catch(() => {});
     } catch (e) {
       if (epoch === this.epoch) this.problem = (e as Error).message;
     } finally {
@@ -112,6 +163,9 @@ class Copy {
     this.ready = false;
     this.problem = '';
     this.rows = null;
+    [this.queue, this.problems, this.behind] = [[], [], []];
+    this.orphans.clear();
+    this.telling.clear();
     this.known.clear();
   }
 
@@ -153,7 +207,8 @@ class Copy {
   setDraft(key: string, draft: Draft | null) {
     if (draft) this.drafts.set(key, draft);
     else if (!this.drafts.delete(key)) return;
-    this.storeDrafts();
+    this.shown = null;
+    this.storeDraft(key, draft);
   }
 
   /** A note is about to be sent. It is safe here until the server has it. */
@@ -178,13 +233,201 @@ class Copy {
 
   /** What only this device has, in words, or nothing. It asks the copy at once, so a call just before `forget` works. */
   async unsaved(): Promise<string> {
-    const notes = this.drafts.size;
+    const [changes, notes, problems] = [waiting(this.queue).length, this.drafts.size, this.problems.length];
     const progress = await this.store?.get('progress').catch(() => null);
-    return unsaved(notes, Object.keys(progress ?? {}).length);
+    return unsaved({ changes, notes, places: Object.keys(progress ?? {}).length, problems });
   }
 
-  private storeDrafts() {
-    this.store?.set('drafts', Object.fromEntries(this.drafts)).catch(() => {});
+  /** Only this one, because another tab can have written another note. */
+  private storeDraft(key: string, draft: Draft | null) {
+    this.store
+      ?.change('drafts', (all) => {
+        const { [key]: _, ...others } = all ?? {};
+        return draft ? { ...others, [key]: draft } : others;
+      })
+      .then(() => this.onQueue(), () => {});
+  }
+
+  // -------------------------------------------------------------- changes that wait
+
+  /**
+   * Keeps a change until the server is there. Gives false if that cannot be: there is no copy, or the document is not in it yet.
+   * `at` is when the user made it. `tried`: it was sent, and nobody knows if it arrived.
+   */
+  async keep(change: Change, { at, tried = false }: { at: string; tried?: boolean }): Promise<boolean> {
+    const { store } = this;
+    if (!store || !this.able) return false;
+    const title = await this.titleOf(store, change);
+    // While the rows come again, nobody knows which documents there are. The title comes with them.
+    if (title === undefined && this.ready) return false;
+    // The parts can be a state of Svelte, which the browser cannot store.
+    const plain: Change = JSON.parse(JSON.stringify(change));
+    try {
+      await this.changeQueue(store, (queue) => enqueue(queue, plain, { id: newId(), at, title: title ?? '', tried }), true);
+    } catch (e) {
+      throw new Error('This device could not keep the change. There can be too little space on it.');
+    }
+    this.onKept();
+    return true;
+  }
+
+  private async titleOf(store: LocalStore, change: Change): Promise<string | undefined> {
+    if (change.kind === 'seen') return '';
+    const id = documentOf(change);
+    return (await store.document(id))?.title ?? this.queue.find((e) => e.title && documentOf(e) === id)?.title;
+  }
+
+  /**
+   * The server has a change that went past the queue. An older one of the same thing can still be on top of the rows here, so this
+   * one has to be too, until a sync brings it.
+   */
+  async record(change: Change, at: string) {
+    const { store } = this;
+    if (!store || !this.queue.length) return;
+    const title = (await this.titleOf(store, change).catch(() => '')) ?? '';
+    const [plain, id]: [Change, string] = [JSON.parse(JSON.stringify(change)), newId()];
+    await this.changeQueue(store, (queue) => record(queue, plain, { id, at, title }));
+  }
+
+  waitsFor = (change: Change) => waiting(this.queue).some((e) => sameDocument(e, change));
+
+  /** Changes the queue in one step. If the browser cannot store it, memory has it all the same, unless it `must` be stored. */
+  private async changeQueue(store: LocalStore, change: (queue: Queued[]) => Queued[], must = false): Promise<Queued[]> {
+    // The steps are the same each time, so nothing in them may be random.
+    const { behind } = this;
+    let queue: Queued[];
+    try {
+      queue = await store.change('queue', (all) => [...behind, change].reduce((q, step) => step(q), all ?? []));
+      if (this.behind === behind) this.behind = [];
+    } catch (e) {
+      if (must || store.closed) throw e;
+      this.behind = [...this.behind, change];
+      queue = change(this.queue);
+    }
+    if (this.store === store) {
+      this.queue = queue;
+      this.shown = null;
+      this.onQueue();
+    }
+    return queue;
+  }
+
+  private async storedQueue(store: LocalStore): Promise<Queued[]> {
+    return this.behind.reduce((q, step) => step(q), (await store.get('queue')) ?? []);
+  }
+
+  private async addProblem(store: LocalStore, problem: Problem) {
+    // One and the same can come twice, if the app stopped before the change was taken out of the queue.
+    const add = (all: Problem[]) => [...all.filter((p) => p.id !== problem.id), problem];
+    const problems = await store.change('problems', (all) => add(all ?? [])).catch((e) => {
+      if (store.closed) throw e;
+      // The device is full. Memory is better than nothing.
+      return add(this.problems);
+    });
+    if (this.store !== store) return;
+    this.problems = problems;
+    this.onQueue();
+  }
+
+  /** The user has read these. Others can have come in the meantime. */
+  async forgetProblems(ids: Set<string>) {
+    const left = (all: Problem[]) => all.filter((p) => !ids.has(p.id));
+    this.problems = left(this.problems);
+    this.onQueue();
+    const { store } = this;
+    const problems = await store?.change('problems', (all) => left(all ?? []));
+    if (!problems || this.store !== store) return;
+    this.problems = problems;
+    this.onQueue();
+  }
+
+  /** The user does not want to wait for the next try of what failed, of all or of what is in this scope. */
+  async tryNow(scope: Scope = {}) {
+    if (this.store && this.queue.some((e) => e.failed)) await this.changeQueue(this.store, (queue) => atOnce(queue, scope));
+  }
+
+  /** The user gives up one change that does not get through. */
+  async giveUp(id: string) {
+    const { store } = this;
+    if (store) await this.changeQueue(store, (queue) => queue.reduce((q, e) => (e.id === id ? without(q, e) : q), queue));
+  }
+
+  /** What the sender needs. */
+  sender(store: LocalStore): QueueStore {
+    return {
+      queue: () => this.storedQueue(store),
+      change: (change) => this.changeQueue(store, change),
+      refused: async (e, status, message) => {
+        // A note for a highlight that was not made has no other place.
+        const key = e.kind === 'highlight' ? noteKey('highlight', e.target) : '';
+        const title = e.title || ((await this.titleOf(store, e).catch(() => '')) ?? '');
+        await this.addProblem(store, problemOf({ ...e, title }, status, message, this.drafts.get(key)?.text));
+        this.setDraft(key, null);
+      },
+    };
+  }
+
+  /** A sync brought the rows of these entries, so nothing has to be put on top of them any more. */
+  async arrived(store: LocalStore, ids: Set<string>) {
+    if (ids.size) await this.changeQueue(store, (queue) => queue.filter((e) => !ids.has(e.id)));
+  }
+
+  /** Gives up all that waits: the changes and the notes. What the server has already stays until the next sync. */
+  async discard() {
+    for (const key of [...this.drafts.keys()]) this.setDraft(key, null);
+    if (this.store) await this.changeQueue(this.store, (queue) => queue.filter((e) => e.sent));
+  }
+
+  /** Another tab changed the queue, the problems or the drafts. */
+  async readAgain() {
+    const { store } = this;
+    if (!store) return;
+    const [queue, problems, drafts] = await Promise.all([this.storedQueue(store), store.get('problems'), store.get('drafts')]);
+    if (this.store !== store) return;
+    [this.queue, this.problems, this.shown] = [queue, problems ?? [], null];
+    for (const key of [...this.drafts.keys()]) if (!drafts?.[key] && !this.sending.has(key)) this.drafts.delete(key);
+    for (const [key, draft] of Object.entries(drafts ?? {})) {
+      const mine = this.drafts.get(key);
+      if (!this.sending.has(key) && (mine?.text !== draft.text || mine.base !== draft.base)) this.drafts.set(key, draft);
+    }
+  }
+
+  /** The document of each note that waits, by the key of the note. Asked before a sync, which can delete the document. */
+  async noteOwners(): Promise<Map<string, { doc: string; title: string }>> {
+    const owners = new Map<string, { doc: string; title: string }>();
+    if (!this.drafts.size) return owners;
+    const { documents, highlights } = await this.library();
+    const titles = new Map(documents.map((d) => [d.id, d.title]));
+    const add = (key: string, doc: string) => this.drafts.has(key) && owners.set(key, { doc, title: titles.get(doc) ?? '' });
+    for (const id of titles.keys()) add(noteKey('document', id), id);
+    for (const h of highlights) add(noteKey('highlight', h.id), h.doc_id);
+    return owners;
+  }
+
+  /** The items of the Feed that nobody opened yet, of one feed or folder or of all. */
+  async unseen({ feed_id, folder }: { feed_id?: string; folder?: string }): Promise<string[]> {
+    const { documents, feeds } = await this.library();
+    const inFolder = new Set(feeds.filter((f) => f.folder === folder).map((f) => f.id));
+    return documents.filter((d) => d.location === 'feed' && !d.seen && d.deleted_at === null && (!feed_id || d.feed_id === feed_id) && (!folder || inFolder.has(d.feed_id ?? ''))).map((d) => d.id);
+  }
+
+  /** A document of the server with the changes that wait. It has those that were sent already, and maybe newer ones of another device. */
+  withChanges = (doc: Doc): Doc => apply({ documents: [doc], highlights: [], feeds: [], views: [] }, waiting(this.queue)).documents[0];
+
+  /** The same for the highlights of a document. */
+  marksWithChanges = (docId: string, highlights: Highlight[]): Highlight[] =>
+    lists.inTextOrder(apply({ documents: [], highlights, feeds: [], views: [] }, waiting(this.queue)).highlights.filter((h) => h.doc_id === docId));
+
+  /**
+   * A document after a change that waits: what the server would answer. `shown` is the one on the screen. It can be newer than the
+   * row here, and the row can be missing while the copy is made again.
+   */
+  async after(shown: Doc, change: Change): Promise<Doc> {
+    const row = await this.store?.document(shown.id).catch(() => null);
+    if (row && row.rev >= shown.rev) return apply({ documents: [row], highlights: [], feeds: [], views: [] }, this.queue).documents[0];
+    const { content_html, images, ...doc } = JSON.parse(JSON.stringify(shown)) as Doc;
+    const entry: Queued = { ...change, id: '', at: new Date().toISOString(), title: '' };
+    return apply({ documents: [doc as Doc], highlights: [], feeds: [], views: [] }, [entry]).documents[0];
   }
 
   private get theStore(): LocalStore {
@@ -192,8 +435,17 @@ class Copy {
     return this.store;
   }
 
-  /** All rows, with the reading progress from the time without a connection. */
+  /** All rows, with the changes and the notes that wait. */
   library(): Promise<lists.Library> {
+    if (this.shown) return this.shown;
+    const shown = this.withProgress().then((library) => apply(library, this.queue, this.drafts));
+    shown.catch(() => this.shown === shown && (this.shown = null));
+    this.shown = shown;
+    return shown;
+  }
+
+  /** The rows of the last sync, with the reading progress from the time without a connection. */
+  private withProgress(): Promise<lists.Library> {
     if (this.rows) return this.rows;
     const store = this.theStore;
     const rows = Promise.all([store.library(), store.get('progress')]).then(([library, progress]) => {
@@ -227,8 +479,11 @@ class Copy {
 
   /** The row of a document, its highlights, and its text if the copy has the current one. */
   async forReader(id: string): Promise<{ row: Doc | null; kept: Doc | null; highlights: Highlight[] }> {
-    const { row, content, highlights, progress } = await this.theStore.forReader(id);
-    if (row && progress) row.reading_progress = progress.progress;
+    const { row: stored, content, highlights: marks, progress } = await this.theStore.forReader(id);
+    if (stored && progress) stored.reading_progress = progress.progress;
+    const shown = apply({ documents: stored ? [stored] : [], highlights: marks, feeds: [], views: [] }, this.queue);
+    const row = shown.documents[0] ?? null;
+    const highlights = shown.highlights.filter((h) => h.doc_id === id);
     const kept = row && content && content.content_rev >= row.content_rev ? { ...row, content_html: content.content_html, images: content.images } : null;
     return { row, kept, highlights: lists.inTextOrder(highlights) };
   }
@@ -261,14 +516,59 @@ class Copy {
     this.store.putContent([content], true).catch(() => {});
   }
 
-  /** A sync brought new rows. */
-  synced(changed: Changed) {
+  /**
+   * A sync brought new rows. `owners` comes from before it, in the tab that did the sync: a note that went with its document is
+   * told. Gives how many notes that were.
+   */
+  synced(changed: Changed, owners?: Map<string, { doc: string; title: string }>): number {
+    let lost = 0;
     for (const id of changed.documents) this.known.delete(id);
-    // Nobody can see these notes any more.
-    for (const id of changed.deleted.documents) this.setDraft(noteKey('document', id), null);
-    for (const id of changed.deleted.highlights) this.setDraft(noteKey('highlight', id), null);
+    const [documents, highlights] = [new Set(changed.deleted.documents), new Set(changed.deleted.highlights)];
+    for (const [key, draft] of [...this.drafts]) {
+      const id = key.slice(key.indexOf(':') + 1);
+      const owner = owners?.get(key);
+      if (this.telling.has(key)) continue;
+      const gone = key === noteKey('document', id) ? documents.has(id) : highlights.has(id) || documents.has(owner?.doc ?? '');
+      // The note of a highlight that still waits is told together with it.
+      if (!gone || waiting(this.queue).some((e) => e.kind === 'highlight' && e.target === id)) continue;
+      // Nobody can see the note any more.
+      if (owner && this.store) {
+        lost++;
+        this.tellNote(this.store, key, `A note could not be saved: ${highlights.has(id) ? `its highlight in "${owner.title}"` : `"${owner.title}"`} was deleted on another device.`, draft.text);
+      } else this.setDraft(key, null);
+    }
     if (changed.everything || changed.documents.length + changed.highlights.length > MANY) this.changed();
     else this.patch(changed);
+    return lost;
+  }
+
+  /** Tells the user of a note that is lost. The draft goes only when that is stored. */
+  private tellNote(store: LocalStore, key: string, text: string, note: string) {
+    this.telling.add(key);
+    this.addProblem(store, { id: `note:${key}`, text, note }).then(
+      () => this.store === store && this.setDraft(key, null),
+      () => {},
+    ).finally(() => this.telling.delete(key));
+  }
+
+  /** The server refused a note. It stays in its field, and the user hears of it also elsewhere. */
+  noteRefused(store: LocalStore, key: string, title: string, note: string, message: string) {
+    return this.addProblem(store, { id: `note:${key}`, text: `A note in ${title ? `"${title}"` : 'a document'} was not saved: ${message}`, note });
+  }
+
+  /**
+   * After a sync: tells of the notes whose document or highlight is not there any more. A sync of the whole library names no
+   * deletions, so this is how their end shows. Gives how many that were.
+   */
+  async lostNotes(store: LocalStore): Promise<number> {
+    const drafts = [...this.drafts].filter(([key]) => !this.telling.has(key));
+    if (!drafts.length) return 0;
+    const ids = (kind: string) => drafts.flatMap(([key]) => (key.startsWith(`${kind}:`) ? [key.slice(kind.length + 1)] : []));
+    const { documents, highlights } = await store.rows(ids('document'), ids('highlight'));
+    const there = new Set([...documents.map((d) => noteKey('document', d.id)), ...highlights.map((h) => noteKey('highlight', h.id)), ...this.queue.map((e) => noteKey('highlight', e.target))]);
+    const gone = orphans(drafts.flatMap(([key]) => (there.has(key) ? [] : [key])), this.orphans);
+    for (const key of gone) this.tellNote(store, key, `A note could not be saved: its ${key.startsWith('document:') ? 'document' : 'highlight'} is not there any more.`, this.drafts.get(key)!.text);
+    return gone.length;
   }
 
   /** The server has this progress now, so one from before is of no use. */
@@ -297,6 +597,7 @@ class Copy {
     await store.change('progress', (all) => ({ ...all, [id]: { progress, feed_text, base: all?.[id]?.base ?? this.known.get(id) ?? row.reading_progress } }));
     const shown = this.rows && (await this.rows).documents.find((d) => d.id === id);
     if (shown) shown.reading_progress = progress;
+    this.shown = null;
   }
 }
 

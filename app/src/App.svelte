@@ -17,6 +17,7 @@
   import MetadataDialog from './components/MetadataDialog.svelte';
   import Palette from './components/Palette.svelte';
   import Help from './components/Help.svelte';
+  import Problems from './components/Problems.svelte';
   import Toasts from './components/Toasts.svelte';
   import FeedsView from './components/FeedsView.svelte';
   import HighlightsView from './components/HighlightsView.svelte';
@@ -188,9 +189,10 @@
   {#if app.bulkList}<BulkDialog list={app.bulkList} />{/if}
   {#if app.leaving}
     <ConfirmDialog title="Sign out" action="Sign out" danger onconfirm={app.leaving.go} onclose={() => (app.leaving = null)}>
-      <p>Not saved yet: {app.leaving.lost}. This is only on this device, and it is lost if you sign out.</p>
+      <p>Not on the server: {app.leaving.lost}. This is only on this device, and it is lost if you sign out.</p>
     </ConfirmDialog>
   {/if}
+  {#if app.problemsOpen}<Problems />{/if}
   <Toasts />
 {/if}
 

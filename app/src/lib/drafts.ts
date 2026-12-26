@@ -4,6 +4,8 @@ export interface Draft {
   text: string;
   /** The note that the server had when the user wrote this one. */
   base: string;
+  /** The server refused it, so only the user sends it again. */
+  refused?: boolean;
 }
 
 /** The note on the server is not the one that the user saw while writing, so somebody changed it on another device. */
@@ -23,10 +25,26 @@ export function leaveField(typed: string, shown: string, stored: string, base: s
   return base === stored || shown === stored ? 'send' : 'keep';
 }
 
-const count = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
+export const count = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
 
-/** What is lost with the copy of this device, in words. Empty if there is nothing. */
-export function unsaved(notes: number, places: number): string {
-  const parts = [notes && count(notes, 'note'), places && `how far you read in ${count(places, 'document')}`].filter(Boolean);
-  return parts.join(' and ');
+/** What is lost with the copy of this device, in words. Empty if there is nothing. `problems`: what the server refused, which only the list on this device has. */
+export function unsaved({ changes = 0, notes = 0, places = 0, problems = 0 }: { changes?: number; notes?: number; places?: number; problems?: number }): string {
+  const parts = [
+    changes && count(changes, 'change'),
+    notes && count(notes, 'note'),
+    places && `how far you read in ${count(places, 'document')}`,
+    problems && `the list of ${count(problems, 'change')} that could not be saved`,
+  ].filter(Boolean);
+  return parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}` : parts.join('');
+}
+
+/**
+ * The notes that have no place any more. `without` are the drafts whose document or highlight is not in the copy after a sync. One
+ * that is missing once can be new, or it changed between two pages. After a second sync it is gone. `seen` keeps the first look.
+ */
+export function orphans(without: string[], seen: Set<string>): string[] {
+  const gone = without.filter((key) => seen.has(key));
+  seen.clear();
+  for (const key of without) seen.add(key);
+  return gone;
 }

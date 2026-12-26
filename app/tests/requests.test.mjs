@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { beforeEach, mock, test } from 'node:test';
-import { isConflict, leaveField, unsaved } from '../src/lib/drafts.ts';
+import { isConflict, leaveField, orphans, unsaved } from '../src/lib/drafts.ts';
+import { QueryError } from '../src/lib/filter.ts';
 import { Reach } from '../src/lib/reach.ts';
 import { ApiError, isSessionError, OfflineError, Requests } from '../src/lib/requests.ts';
 
@@ -29,7 +30,7 @@ function setUp(answers, { ready = true } = {}) {
   const log = [];
   const state = { away: false, offline: false, stranger: false };
   const reach = new Reach(state);
-  const copy = { ready, soon: Promise.resolve() };
+  const copy = { ready, able: ready, soon: Promise.resolve(), leads: false };
   const told = { back: 0, refused: 0, ended: 0, changed: [] };
   reach.onBack = () => told.back++;
   reach.onRefused = () => told.refused++;
@@ -205,7 +206,50 @@ test('what happens when the user leaves the field of a note', () => {
 });
 
 test('what is lost, in words', () => {
-  assert.equal(unsaved(0, 0), '');
-  assert.equal(unsaved(1, 0), '1 note');
-  assert.equal(unsaved(2, 1), '2 notes and how far you read in 1 document');
+  assert.equal(unsaved({}), '');
+  assert.equal(unsaved({ notes: 1 }), '1 note');
+  assert.equal(unsaved({ notes: 2, places: 1 }), '2 notes and how far you read in 1 document');
+  assert.equal(unsaved({ changes: 3, notes: 1 }), '3 changes and 1 note');
+  assert.equal(unsaved({ changes: 3, notes: 1, places: 2 }), '3 changes, 1 note and how far you read in 2 documents');
+  // The list of what the server refused is only here too.
+  assert.equal(unsaved({ problems: 1 }), 'the list of 1 change that could not be saved');
+  assert.equal(unsaved({ changes: 3, notes: 1, places: 2, problems: 2 }), '3 changes, 1 note, how far you read in 2 documents and the list of 2 changes that could not be saved');
+});
+
+test('a note without its document is lost after the second sync, not the first', () => {
+  const seen = new Set();
+  assert.deepEqual(orphans(['document:a', 'highlight:h'], seen), []);
+  // The highlight was new and is there now. Another one is missing for the first time.
+  assert.deepEqual(orphans(['document:a', 'document:b'], seen), ['document:a']);
+  assert.deepEqual(orphans([], seen), []);
+  assert.deepEqual(orphans(['document:b'], seen), []);
+});
+
+test('while changes wait, the copy answers for the library although the server is there', async () => {
+  const s = setUp({ '/x': () => Response.json('server'), '/api/health': health });
+  const local = async () => 'copy';
+  assert.equal(await s.requests.readLibrary('/x', local), 'server');
+  s.copy.leads = true;
+  assert.equal(await s.requests.readLibrary('/x', local), 'copy');
+  // What is not about the library comes from the server.
+  assert.equal(await s.requests.read('/x', local), 'server');
+  // A text that is not on the device.
+  assert.equal(await s.requests.readLibrary('/x', async () => { throw new Error('not here'); }), 'server');
+  await assert.rejects(s.requests.readLibrary('/x', async () => { throw new QueryError('bad query'); }), (e) => e.status === 400 && e.message === 'bad query');
+  assert.deepEqual(s.log, ['GET /x', 'GET /x', 'GET /x']);
+});
+
+test('offline, only a change that can wait goes on', async () => {
+  const s = setUp({ '/x': broken, '/api/health': broken });
+  assert.equal(s.reach.mayChange(true), true);
+  await watch(s.requests.read('/x', async () => 'copy'));
+  await settle();
+  assert.deepEqual([s.reach.offline, s.reach.mayChange(true), s.told.refused], [true, true, 0]);
+  assert.deepEqual([s.reach.mayChange(), s.told.refused], [false, 1]);
+  // Changes can wait behind others while the copy is made again.
+  s.copy.ready = false;
+  assert.equal(s.reach.mayChange(true), true);
+  // Without a copy that can keep it, it is refused too.
+  s.copy.able = false;
+  assert.deepEqual([s.reach.mayChange(true), s.told.refused], [false, 2]);
 });

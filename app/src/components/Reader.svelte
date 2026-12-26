@@ -1,6 +1,6 @@
 <script lang="ts">
   import { flushSync, onMount, tick, untrack } from 'svelte';
-  import { api, ApiError, isSessionError } from '../lib/api';
+  import { api, ApiError, isAnswer, isSessionError, madeOf, settled } from '../lib/api';
   import { connection } from '../lib/connection.svelte';
   import { copy as localCopy, NotHere } from '../lib/copy';
   import { ArticleFinder, isFindSelection, NOTHING, type Finder, type FindState } from '../lib/find';
@@ -8,6 +8,7 @@
   import { adoptCopies, prepareArticle, StoredImages } from '../lib/images';
   import { narrow, phone, shortBar, tightBar } from '../lib/layout.svelte';
   import type { PageAnchor } from '../lib/pdftext';
+  import { applyTags, newId, tagChange } from '../lib/queue';
   import { isFindKey } from '../lib/shortcuts';
   import { app, LOCATION_LABEL, type OpenReader } from '../lib/state.svelte';
   import { noteKey } from '../lib/local';
@@ -72,7 +73,9 @@
   let pressed = false;
   /** When the user made, changed or deleted a highlight, by its id. */
   const touched = new Map<string, number>();
-  const touchedSince = (time: number) => new Set([...touched].filter(([, at]) => at >= time).map(([id]) => id));
+  /** The new highlights whose request has no answer yet, and those that they replace. */
+  const making = new Set<string>();
+  const touchedSince = (time: number) => new Set([...making, ...[...touched].filter(([, at]) => at >= time).map(([id]) => id)]);
   let saveTimer: ReturnType<typeof setTimeout>;
   /** True while the reader waits for the full article of a feed item. */
   let loadingFull = $state(false);
@@ -101,6 +104,7 @@
       find: openFind,
       synced,
       back,
+      noteSent,
     };
     app.reader = handle;
     load();
@@ -189,6 +193,13 @@
       if (!img.dataset.stored) img.src = img.src;
     }
     storedImages.show(articleEl, scrollEl ?? null);
+  }
+
+  function noteSent(kind: 'document' | 'highlight', of: string, note: string) {
+    if (kind === 'highlight') {
+      touched.set(of, Date.now());
+      highlights = highlights.map((h) => (h.id === of ? { ...h, note: note || null } : h));
+    } else if (doc?.id === of) doc.note = note || null;
   }
 
   /** Shows what another device changed. */
@@ -355,7 +366,8 @@
 
   function setProgress(p: number) {
     progress = p;
-    popover = null;
+    // Not while the user writes in it: focus alone can scroll the text on a phone, and what comes next would go nowhere.
+    if (document.activeElement !== popNoteEl && (popNoteEl?.value ?? '') === (active ? (draftOf('highlight', active.id)?.text ?? active.note ?? '') : '')) popover = null;
     clearTimeout(saveTimer);
     saveTimer = setTimeout(saveProgress, 900);
   }
@@ -430,34 +442,55 @@
       .sort(byPosition);
     const start = Math.min(o.start, ...touching.map((h) => h.start_offset));
     const end = Math.max(o.end, ...touching.map((h) => h.end_offset));
+    const note = touching.map((h) => draftOf('highlight', h.id)?.text ?? h.note).filter(Boolean).join('\n') || undefined;
+    const text = page === null ? fullText(start, end) : (pdfView?.pageText(page, start, end) ?? o.text ?? '');
+    const tags = [...new Set(touching.flatMap((h) => h.tags))];
+    const body = { text, start_offset: start, end_offset: end, page: page ?? undefined, note, color: touching[0]?.color, tags, feed_text: feedText };
+    const hid = newId();
+    const old = touching.map((h) => h.id);
+    const changing = [hid, ...old];
+    // The mark is there before the answer. Without it, the user would select the text again.
+    for (const x of changing) making.add(x);
+    highlights = [...highlights.filter((h) => !old.includes(h.id)), madeOf(id, hid, body)].sort(byPosition);
+    lastMade = hid;
+    const putBack = (list: Highlight[]) => (highlights = [...highlights, ...list.filter((h) => !highlights.some((x) => x.id === h.id))].sort(byPosition));
     try {
-      const note = touching.map((h) => draftOf('highlight', h.id)?.text ?? h.note).filter(Boolean).join('\n') || undefined;
-      const text = page === null ? fullText(start, end) : (pdfView?.pageText(page, start, end) ?? o.text ?? '');
-      const color = touching[0]?.color;
-      const tags = [...new Set(touching.flatMap((h) => h.tags))];
-      const created = await api.addHighlight(id, { text, start_offset: start, end_offset: end, page: page ?? undefined, note, color, tags, feed_text: feedText });
-      await Promise.all(touching.map((h) => api.removeHighlight(h.id)));
-      const gone = new Set([created.id, ...touching.map((h) => h.id)]);
-      for (const hid of gone) touched.set(hid, Date.now());
-      // Their notes are in the new one.
-      for (const h of touching) localCopy.setDraft(noteKey('highlight', h.id), null);
-      highlights = [...highlights.filter((h) => !gone.has(h.id)), created].sort(byPosition);
-      lastMade = created.id;
-      return created;
+      const { created_at, updated_at } = await api.addHighlight(id, hid, body, old);
+      showChange(hid, { created_at, updated_at });
+      for (const h of touching) {
+        try {
+          await api.removeHighlight(h);
+          // Its note is in the new one.
+          localCopy.setDraft(noteKey('highlight', h.id), null);
+        } catch (e) {
+          // One that is gone already is fine.
+          if (e instanceof ApiError && e.status === 404) continue;
+          putBack([h]);
+          app.error(e);
+        }
+      }
+      return highlights.find((h) => h.id === hid);
     } catch (e) {
+      highlights = highlights.filter((h) => h.id !== hid);
+      putBack(touching);
       app.error(e);
       // The full article arrived in the meantime, so the offsets were those of the old text.
       if (e instanceof ApiError && e.status === 409) showFullText().catch(() => {});
+    } finally {
+      for (const x of changing) {
+        making.delete(x);
+        touched.set(x, Date.now());
+      }
     }
   }
 
   async function removeHighlight(h: Highlight) {
-    if (!connection.mayChange()) return;
+    if (!connection.mayChange(true)) return;
     popover = null;
     touched.set(h.id, Date.now());
     highlights = highlights.filter((x) => x.id !== h.id);
     try {
-      await api.removeHighlight(h.id);
+      await api.removeHighlight(h);
       localCopy.setDraft(noteKey('highlight', h.id), null);
     } catch (e) {
       app.error(e);
@@ -466,38 +499,44 @@
     }
   }
 
-  /** Changes a highlight. Errors go to the caller. */
-  async function patchHighlight(hid: string, patch: { note?: string; color?: string }) {
-    const { note, color, updated_at } = await api.updateHighlight(hid, patch);
-    // Only what this changed. The answer can be older than another change, such as new tags.
+  async function setColor(h: Highlight, color: string) {
+    try {
+      const { updated_at } = await api.updateHighlight(h, { color });
+      showChange(h.id, { updated_at, color });
+    } catch (e) {
+      app.error(e);
+    }
+  }
+
+  /** Only what a request changed. Its answer can be older than another change, such as new tags. */
+  function showChange(hid: string, changed: Partial<Highlight>) {
     touched.set(hid, Date.now());
-    const changed = { updated_at, ...('note' in patch && { note }), ...('color' in patch && { color }) };
     highlights = highlights.map((x) => (x.id === hid ? { ...x, ...changed } : x));
   }
 
-  /** The last tags of each highlight that were sent, and those that the server has. */
+  /** The last tags of each highlight that were sent. */
   const sentTags = new Map<string, string[]>();
-  const storedTags = new Map<string, string[]>();
   let tagSaves: Promise<unknown> = Promise.resolve();
 
   /** Shows the new tags at once, so that a second tag adds to the first one, and saves them in the same order. */
   function setHighlightTags(h: Highlight, tags: string[]) {
-    if (!connection.mayChange()) return;
+    if (!connection.mayChange(true)) return;
     touched.set(h.id, Date.now());
-    // Before the first change, the server has what is shown.
-    if (!storedTags.has(h.id)) storedTags.set(h.id, $state.snapshot(h.tags));
-    const show = (tags: string[]) => (highlights = highlights.map((x) => (x.id === h.id ? { ...x, tags } : x)));
+    // What was on the screen, which a sync can have changed since the last time. Only the difference is sent.
+    const before = $state.snapshot(h.tags);
+    const { add, remove } = tagChange(before, tags);
+    const show = (change: (tags: string[]) => string[]) => (highlights = highlights.map((x) => (x.id === h.id ? { ...x, tags: change(x.tags) } : x)));
     sentTags.set(h.id, tags);
-    show(tags);
+    show(() => tags);
     tagSaves = tagSaves.then(async () => {
       try {
-        const updated = await api.updateHighlight(h.id, { tags });
-        storedTags.set(h.id, updated.tags);
+        const updated = await api.updateHighlight({ ...h, tags: before }, { tags });
         touched.set(h.id, Date.now());
-        if (sentTags.get(h.id) === tags) show(updated.tags);
+        // The server can know tags of another device. This one alone cannot.
+        if (sentTags.get(h.id) === tags && !connection.offline && !localCopy.holds) show(() => updated.tags);
         if (!closed) await app.loadHighlightTags();
       } catch (e) {
-        if (sentTags.get(h.id) === tags) show(storedTags.get(h.id)!);
+        show((now) => applyTags(now, { add: remove, remove: add }));
         app.error(e);
       }
     });
@@ -553,7 +592,7 @@
     const c = scrollEl.getBoundingClientRect();
     popover = {
       hid,
-      x: Math.max(8, Math.min(m.left - c.left, c.width - 308)) + scrollEl.scrollLeft,
+      x: Math.max(8, Math.min(m.left - c.left, scrollEl.clientWidth - 308)) + scrollEl.scrollLeft,
       y: m.bottom - c.top + scrollEl.scrollTop + 8,
     };
     if (focusNote) tick().then(() => popNoteEl?.focus());
@@ -831,14 +870,29 @@
     for (const h of highlights) if (draftOf('highlight', h.id)?.text === (h.note ?? '')) localCopy.setDraft(noteKey('highlight', h.id), null);
   }
 
-  /** Sends a note. Until the server has it, the device keeps it as a draft, also when the window closes in the meantime. */
+  /**
+   * Sends a note. Until the server has it, the device keeps it as a draft, also when the window closes in the meantime. Without
+   * a connection it stays one, and the next sync sends it.
+   */
   async function saveNote(kind: 'document' | 'highlight', of: string, text: string, base: string) {
     const key = noteKey(kind, of);
+    // While other changes wait, the highlight of the note can be one of them.
+    const waits = () => localCopy.able && (connection.offline || localCopy.holds);
+    localCopy.setDraft(key, { text, base });
+    if (waits()) return;
+    const saved = localCopy.drafts.get(key);
+    // The highlight can be on its way to the server just now.
+    await settled(of);
+    // It waits now, or the user wrote something else or is gone.
+    if (waits() || localCopy.drafts.get(key) !== saved) return;
     localCopy.sendDraft(key, { text, base });
     try {
-      if (kind === 'highlight') await patchHighlight(of, { note: text });
+      if (kind === 'highlight') {
+        const { note, updated_at } = await api.sendNote('highlight', of, text);
+        showChange(of, { note, updated_at });
+      }
       else {
-        const updated = await api.update(of, { note: text });
+        const updated = await api.sendNote('document', of, text);
         takeFields(updated);
         app.patchLocal(updated);
       }
@@ -849,7 +903,8 @@
       localCopy.draftSent(key, text, false);
       // Nobody can see the note of something that is gone.
       if (e instanceof ApiError && e.status === 404) localCopy.setDraft(key, null);
-      app.error(e);
+      // Without an answer, the next sync sends it again.
+      if (!localCopy.ready || isAnswer(e)) app.error(e);
     }
   }
   const saveDocumentNote = (of: string, note: string, base: string) => saveNote('document', of, note, base);
@@ -930,7 +985,7 @@
       {/key}
       <div class="pop-row">
         {#each COLORS as c}
-          <button class="dot hl-{c}" class:on={active.color === c} aria-label={c} onclick={() => patchHighlight(active!.id, { color: c }).catch((e) => app.error(e))}></button>
+          <button class="dot hl-{c}" class:on={active.color === c} aria-label={c} onclick={() => setColor(active!, c)}></button>
         {/each}
         <span class="spacer"></span>
         <button class="icon-btn" title={app.withKey('Tags', 'reading.highlightTags')} onclick={() => tagHighlight(active!.id)}><Tag size={14} /></button>
@@ -1581,6 +1636,7 @@
     position: absolute;
     z-index: 15;
     width: 300px;
+    max-width: calc(100% - 16px);
     padding: 9px;
     display: grid;
     gap: 7px;

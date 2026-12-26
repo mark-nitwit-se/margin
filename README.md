@@ -209,9 +209,11 @@ curl -X POST https://your-server/api/documents \
 
 ## Read offline
 
-Margin keeps a copy of your library on each device where you sign in. Without a connection you see your lists, tags, views and highlights, and you can read the articles in Inbox, Later and Shortlist, and all that you opened on this device. In Settings, General, Offline you can keep the whole library, or remove the copy. The copy is not encrypted, and it is deleted when you sign out. If a note or your reading progress has not reached the server yet, Margin asks first.
+Margin keeps a copy of your library on each device where you sign in. Without a connection you see your lists, tags, views and highlights, and you can read the articles in Inbox, Later and Shortlist, and all that you opened on this device. In Settings, General, Offline you can keep the whole library, or remove the copy. The copy is not encrypted, and it is deleted when you sign out. If something has not reached the server yet, Margin asks first.
 
-What needs a connection: every change (your reading progress is kept and sent later), PDFs, images, the Daily Digest, and search in the full text.
+You can also change things without a connection: move documents, tag them, edit their metadata, write notes, highlight, mark feed items as seen, and use the Trash. The changes wait on the device, and Margin sends them when the server is there again. If the same tags changed on another device, both changes count. If a note changed there, Margin shows you both. A change that could not be saved, for example because the document was deleted, is listed with its text.
+
+What needs a connection: adding links, files and feeds, bulk actions, views, settings, deleting for good, PDFs, images, the Daily Digest, and search in the full text.
 
 The web app can start without a connection only if the address of your server starts with `https` (or is `localhost`). Browsers demand this. On an iPhone, open your server in Safari and choose Share, Add to Home Screen. In Chrome, choose Install in the menu.
 
@@ -229,6 +231,6 @@ The web app can start without a connection only if the address of your server st
 - Document tags, document notes, favourites, full text search, Trash, undo
 - Filtered views: saved queries such as `tag:favorite AND words__lt:1500`, pinned to the sidebar or to Home. The app has a query reference on the Views screen.
 - A layout for phones in the web UI, which can be added to the Home Screen
-- Reading offline, from a copy on the device
+- Reading, highlighting and sorting offline, with a copy on the device
 - Exports: documents as CSV, feeds as OPML, highlights as Markdown, uploaded files as a ZIP
 - Command palette and single-key shortcuts (press `?` in the app), which can be changed in Settings

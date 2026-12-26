@@ -320,3 +320,20 @@ async fn the_names_of_the_fields_are_columns() {
         sqlx::query(sqlx::AssertSqlSafe(sql)).execute(&t.pool).await.unwrap();
     }
 }
+
+/// The cases that the app checks itself while it is offline. Its test reads the same file.
+#[test]
+fn what_is_refused() {
+    let cases: Value = serde_json::from_str(include_str!("metadata_cases.json")).unwrap();
+    for c in cases["cases"].as_array().unwrap() {
+        let mut body = c["set"].clone();
+        body["as_found"] = c["found"].clone();
+        assert_eq!(json!(crate::api::metadata_problem(body)), c["error"], "{c}");
+    }
+    for c in cases["lengths"].as_array().unwrap() {
+        let field = c["field"].as_str().unwrap();
+        let found = if c["found"] == json!(true) { json!([field]) } else { json!([]) };
+        let text = "é".repeat(c["length"].as_u64().unwrap() as usize);
+        assert_eq!(json!(crate::api::metadata_problem(json!({ field: text, "as_found": found }))), c["error"], "{c}");
+    }
+}

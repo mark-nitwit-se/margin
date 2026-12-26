@@ -1,12 +1,14 @@
 import { connection } from './connection.svelte';
 import { copy, NotHere } from './copy';
-import { isAnswer, OfflineError, Requests } from './requests';
+import { NOT_YET, Order, type Flush } from './order';
+import { cleanTags, inScope, metadataProblem, scopeOfBulk, scopeOfList, tagChange, waiting, type Change, type NewHighlight, type QueueRequest, type Scope } from './queue';
+import { ApiError, isAnswer, OfflineError, Requests } from './requests';
 import type {
-  AccountLink, ApiToken, Counts, Device, Digest, Doc, ExportCounts, ExportKind, Feed, FullText, Highlight, ImportRecord, ImportSummary, Invite, ListParams, Location, NewLink, Person, Role, SavedView, ServerStatus, Settings, SignedIn, SyncAnswer, SyncContent, Tag, User,
+  AccountLink, ApiToken, Counts, Device, Digest, Doc, ExportCounts, ExportKind, Feed, FullText, Highlight, ImportRecord, ImportSummary, Invite, ListParams, Location, Metadata, NewLink, Person, Role, SavedView, ServerStatus, Settings, SignedIn, SyncAnswer, SyncContent, Tag, User,
 } from './types';
 
 export type { ListParams };
-export { ApiError, isSessionError, OfflineError } from './requests';
+export { ApiError, isAnswer, isSessionError, OfflineError } from './requests';
 
 export const isTauri = '__TAURI_INTERNALS__' in window;
 
@@ -44,6 +46,25 @@ export function whenChanged(run: (path: string) => void) {
 const req = requests.plain.bind(requests);
 const read = requests.read.bind(requests);
 const change = requests.change.bind(requests);
+/** For what the waiting changes are part of. */
+const readLibrary = requests.readLibrary.bind(requests);
+
+const order = new Order(connection, copy, () => requests.token);
+/** A change of a kind that can wait, see `order.ts`. */
+const canWait = order.run.bind(order);
+/** A change that cannot wait and is about documents that the server chooses, or is for good. What waits and matters for it goes first. */
+const after = order.after.bind(order);
+
+/** Sets how the queue is sent when something has to go after it. */
+export function whenNeeded(flush: (scope: Scope, how: Flush) => Promise<'sent' | 'stuck' | 'waits'>) {
+  order.flush = flush;
+}
+
+/** The session ended, so the changes that are on their way end too. */
+export const dropChanges = () => order.reset();
+
+/** Ends when no request about this document or highlight is on its way any more. */
+export const settled = (id: string) => order.settledFor(id);
 
 type Params = Record<string, string | number | boolean | undefined>;
 
@@ -78,17 +99,16 @@ export interface BulkAnswer {
   made_seen?: string[];
 }
 
-/** Only asks, although it is a POST. */
-function count(body: unknown) {
-  if (connection.offline) throw new OfflineError();
-  return req<BulkAnswer>('POST', '/api/documents/bulk', body);
-}
-
-async function bulk(select: BulkSelect, action: BulkAction | { count: true }) {
+async function bulk(select: BulkSelect, action: BulkAction) {
   // The same parameters as in `docs`, so that this is the same list.
   if ('list' in select) select = { list: Object.fromEntries(given({ ...select.list })) };
-  const body = { select, action };
-  return 'count' in action ? count(body) : change<BulkAnswer>('POST', '/api/documents/bulk', body);
+  return after(scopeOfBulk(select, action), () => change<BulkAnswer>('POST', '/api/documents/bulk', { select, action }));
+}
+
+/** What the server answers to a new highlight. */
+export function madeOf(docId: string, id: string, { text, note, color, tags, start_offset, end_offset, page }: NewHighlight): Highlight {
+  const at = new Date().toISOString();
+  return { id, doc_id: docId, text, note: note ?? null, color: color ?? 'yellow', tags: cleanTags(tags ?? []), start_offset, end_offset, page: page ?? null, created_at: at, updated_at: at };
 }
 
 export const api = {
@@ -124,32 +144,70 @@ export const api = {
   serverSettings: () => read<{ registration_open: boolean }>('/api/admin/settings'),
   saveServerSettings: (patch: { registration_open: boolean }) => change<{ registration_open: boolean }>('PATCH', '/api/admin/settings', patch),
 
-  counts: () => read<Counts>('/api/counts', copy.counts),
+  counts: () => readLibrary<Counts>('/api/counts', copy.counts),
   /** `day` is the date here, such as 2026-01-31: the server does not know the time zone. */
   digest: (day: string) => read<Digest>('/api/digest' + qs({ day })),
-  docs: (p: ListParams = {}) => read<Doc[]>('/api/documents' + qs({ ...p }), () => copy.docs(p)),
+  /** The copy does not have the texts for a search, so the server answers one as long as it is there. Then a document that a waiting change takes out of the list can still be in it. */
+  docs: async (p: ListParams = {}) => {
+    let local = false;
+    const docs = await (p.q ? read<Doc[]> : readLibrary<Doc[]>)('/api/documents' + qs({ ...p }), async () => {
+      const docs = await copy.docs(p);
+      local = true;
+      return docs;
+    });
+    // The rows of the copy have the changes already, and a new highlight must not count twice.
+    return copy.holds && !local ? docs.map(copy.withChanges) : docs;
+  },
   /** A document with its text, for the reader. The server notes that it was opened, and the copy keeps the text. */
   async doc(id: string) {
     let local = false;
-    const doc = await read<Doc>(`/api/documents/${id}`, () => ((local = true), copy.doc(id)));
+    const doc = await readLibrary<Doc>(`/api/documents/${id}`, async () => {
+      const doc = await copy.doc(id);
+      local = true;
+      return doc;
+    });
     if (!local) {
       copy.loaded(doc);
       requests.onChange(`/api/documents/${id}`);
+      return copy.holds ? copy.withChanges(doc) : doc;
     }
-    return doc;
+    // The server does this by itself when it gives the document.
+    const mark = !doc.seen && !doc.deleted_at && (connection.offline || copy.leads);
+    return mark && (await copy.keep({ kind: 'seen', target: '', ids: [id], seen: true }, { at: order.time() }).catch(() => false)) ? { ...doc, seen: true } : doc;
   },
-  save: (url: string, location: string, tags: string[] = []) => change<Doc>('POST', '/api/documents', { url, location, tags }),
+  /** An address that is there already moves to the top, so what waits goes first if it can. */
+  save: (url: string, location: string, tags: string[] = []) => after({ kinds: ['move', 'seen', 'tags', 'trash'] }, () => change<Doc>('POST', '/api/documents', { url, location, tags }), false),
   upload: (file: File) => {
     const form = new FormData();
     form.append('file', file);
     return change<Doc>('POST', '/api/documents/upload', form);
   },
-  /**
-   * `as_found`: the metadata in this patch that is not an edit but what Margin found, for an undo.
-   * `feed_text`: the reader shows the text of a feed item, not its full article. The server then ignores a progress that is about the wrong text.
-   */
-  update: (id: string, patch: Partial<Doc> & { bump?: boolean; feed_text?: boolean; as_found?: string[] }) => change<Doc>('PATCH', `/api/documents/${id}`, patch),
-  /** Offline, the copy keeps the progress, and the next sync sends it. */
+  /** To the top of its list. */
+  bump: (id: string) => change<Doc>('PATCH', `/api/documents/${id}`, { bump: true }),
+  /** The note waits as a draft, see `copy.drafts`, so the request ends with the connection. */
+  sendNote: <K extends 'document' | 'highlight'>(kind: K, id: string, note: string) => requests.sendWhileThere<K extends 'document' ? Doc : Highlight>('PATCH', `/api/${kind}s/${id}`, { note }),
+  move: (doc: Doc, to: Location) => {
+    const c: Change = { kind: 'move', target: doc.id, to, from: doc.location };
+    return canWait(c, (signal) => change<Doc>('PATCH', `/api/documents/${doc.id}`, { location: to }, signal), () => copy.after(doc, c));
+  },
+  setTags: (doc: Doc, tags: string[]) => {
+    const { add, remove } = tagChange(doc.tags, tags);
+    const c: Change = { kind: 'tags', target: doc.id, add, remove };
+    return canWait(c, (signal) => change<Doc>('PATCH', `/api/documents/${doc.id}`, { add_tags: add, remove_tags: remove }, signal), () => copy.after(doc, c));
+  },
+  setSeen: (doc: Doc, seen: boolean) => {
+    const c: Change = { kind: 'seen', target: '', ids: [doc.id], seen };
+    return canWait(c, (signal) => change<Doc>('PATCH', `/api/documents/${doc.id}`, { seen }, signal), () => copy.after(doc, c));
+  },
+  /** `found`: the fields that are not an edit but go back to what Margin found, for an undo. `before` is what the user saw. */
+  editMetadata: (doc: Doc, set: Partial<Metadata>, found: string[], before: { values: Partial<Metadata>; edited: string[] }) => {
+    // The change can wait, also when it does not look like it yet, and then nobody else says it before the user is gone.
+    const problem = metadataProblem(set, found);
+    if (problem) return Promise.reject(new ApiError(400, problem));
+    const c: Change = { kind: 'metadata', target: doc.id, set, found, before };
+    return canWait(c, (signal) => change<Doc>('PATCH', `/api/documents/${doc.id}`, { ...set, as_found: found }, signal), () => copy.after(doc, c));
+  },
+  /** Offline, the copy keeps the progress, and the next sync sends it. `feed_text`: the reader shows the text of a feed item, not its full article. The server then ignores a progress that is about the wrong text. */
   async saveProgress(id: string, reading_progress: number, feed_text: boolean) {
     try {
       if (connection.offline) throw new OfflineError();
@@ -160,20 +218,33 @@ export const api = {
       await copy.keepProgress(id, reading_progress, feed_text);
     }
   },
-  remove: (id: string, permanent = false) => change<unknown>('DELETE', `/api/documents/${id}` + qs({ permanent: permanent || undefined })),
-  restore: (id: string) => change<Doc>('POST', `/api/documents/${id}/restore`),
+  /** Sends the progress from the time without a connection. */
+  sendProgress: (id: string, reading_progress: number, feed_text: boolean) => requests.sendWhileThere<Doc>('PATCH', `/api/documents/${id}`, { reading_progress, feed_text }),
+  /** To the Trash. */
+  trash: (id: string) => canWait<unknown>({ kind: 'trash', target: id, trashed: true }, (signal) => change('DELETE', `/api/documents/${id}`, undefined, signal), () => null),
+  /** For good. This cannot wait: nobody could take it back. */
+  remove: (id: string) => after({ ids: [id] }, () => change<unknown>('DELETE', `/api/documents/${id}?permanent=true`)),
+  restore: (id: string) => canWait<unknown>({ kind: 'trash', target: id, trashed: false }, (signal) => change('POST', `/api/documents/${id}/restore`, undefined, signal), () => null),
   retry: (id: string) => change<Doc>('POST', `/api/documents/${id}/retry`),
   /** Asks for the full article of a feed item, if nobody did yet, and says how far that is. `retry` asks again after a failure. */
   fullText: async (id: string, retry = false) => {
     // The reader asks by itself, so there is nothing to tell the user.
     if (connection.offline) throw new OfflineError();
+    // The server replaces the text only while the document has no highlights, and one can wait here. The reader asks again and again,
+    // so this is no reason to try a change that does not get through.
+    const mine: Scope = { kinds: ['highlight'], ids: [id] };
+    if (waiting(copy.queue).some((e) => inScope(e, mine)) && (await order.flush(mine, { patience: 4000, retry: false })) !== 'sent') throw new Error(NOT_YET);
     return requests.send<{ full_text: FullText | null }>('POST', `/api/documents/${id}/full-text` + qs({ retry: retry || undefined }));
   },
-  emptyTrash: () => change<unknown>('POST', '/api/trash/empty'),
+  emptyTrash: () => after({ kinds: ['trash'] }, () => change<unknown>('POST', '/api/trash/empty')),
   bulk: (select: BulkSelect, action: BulkAction) => bulk(select, action),
-  /** How many documents a list has. */
-  countDocs: async (list: ListParams) => (await bulk({ list }, { count: true })).count,
-  bulkMove: (from: string, to: string) => change<unknown>('POST', '/api/documents/bulk-move', { from, to }),
+  /** How many documents a list has. It only asks, although it is a POST, so what waits goes first if it can, and else it counts without that. */
+  countDocs: async (list: ListParams) => {
+    if (connection.offline) throw new OfflineError();
+    list = Object.fromEntries(given({ ...list }));
+    return (await after(scopeOfList(list), () => requests.whileOnline(req<BulkAnswer>('POST', '/api/documents/bulk', { select: { list }, action: { count: true } })), false)).count;
+  },
+  bulkMove: (from: string, to: string) => after({ kinds: ['move', 'seen', 'trash'] }, () => change<unknown>('POST', '/api/documents/bulk-move', { from, to })),
   async fileData(id: string) {
     const { bytes } = await requests.file(`/api/documents/${id}/file`, 'The file is not available.', () => new NotHere('This PDF is not on this device', 'Margin does not keep PDFs for reading offline. It opens when you are online again.'));
     return bytes.buffer;
@@ -183,33 +254,56 @@ export const api = {
     const { res, bytes } = await requests.file(`/api/documents/${docId}/images/${hash}`, 'The image is not available.', () => new OfflineError());
     return new Blob([bytes], { type: res.headers.get('Content-Type') ?? '' });
   },
-  highlights: (docId: string) => read<Highlight[]>(`/api/documents/${docId}/highlights`, () => copy.highlights(docId)),
+  async highlights(docId: string) {
+    const answer = await readLibrary<Highlight[]>(`/api/documents/${docId}/highlights`, () => copy.highlights(docId));
+    return copy.holds ? copy.marksWithChanges(docId, answer) : answer;
+  },
   /** The newest 500, also with a tag. */
-  allHighlights: (tag?: string) => read<Highlight[]>('/api/highlights' + qs({ tag }), () => copy.allHighlights(tag)),
+  allHighlights: (tag?: string) => readLibrary<Highlight[]>('/api/highlights' + qs({ tag }), () => copy.allHighlights(tag)),
   /** The tags in use on highlights. */
-  highlightTags: () => read<Tag[]>('/api/highlights/tags', copy.highlightTags),
-  addHighlight: (
-    docId: string,
-    h: { text: string; start_offset: number; end_offset: number; page?: number; note?: string; color?: string; tags?: string[]; feed_text?: boolean },
-  ) =>
-    change<Highlight>('POST', `/api/documents/${docId}/highlights`, h),
-  updateHighlight: (id: string, patch: { note?: string; color?: string; tags?: string[] }) =>
-    change<Highlight>('PATCH', `/api/highlights/${id}`, patch),
-  removeHighlight: (id: string) => change<unknown>('DELETE', `/api/highlights/${id}`),
-  tags: () => read<Tag[]>('/api/tags', copy.tags),
-  views: () => read<SavedView[]>('/api/views', copy.views),
+  highlightTags: () => readLibrary<Tag[]>('/api/highlights/tags', copy.highlightTags),
+  /**
+   * `id` comes from `newId`, so that a second request for the same highlight does not make a second one, and so that the reader can show
+   * it before the answer. `replaces`: the highlights that it is merged from, which the caller deletes after this.
+   */
+  addHighlight: (docId: string, id: string, body: NewHighlight, replaces: string[]) =>
+    canWait(
+      { kind: 'highlight', target: id, doc: docId, body, replaces },
+      (signal) => change<Highlight>('POST', `/api/documents/${docId}/highlights`, { ...body, id }, signal),
+      () => madeOf(docId, id, body),
+    ),
+  /** `h` is the highlight as the user saw it. */
+  updateHighlight: (h: Highlight, patch: { color?: string; tags?: string[] }) => {
+    const { add, remove } = patch.tags ? tagChange(h.tags, patch.tags) : { add: [], remove: [] };
+    return canWait<Highlight>(
+      { kind: 'mark', target: h.id, doc: h.doc_id, quote: h.text, color: patch.color, from: h.color, add, remove },
+      (signal) => change('PATCH', `/api/highlights/${h.id}`, { color: patch.color, add_tags: add, remove_tags: remove }, signal),
+      () => ({ ...h, ...patch, updated_at: new Date().toISOString() }),
+    );
+  },
+  removeHighlight: (h: Highlight) => canWait<unknown>({ kind: 'unmark', target: h.id, doc: h.doc_id }, (signal) => change('DELETE', `/api/highlights/${h.id}`, undefined, signal), () => null),
+  /** Sends a change that waited. */
+  sendQueued: ({ method, path, body }: QueueRequest) => requests.sendWhileThere<unknown>(method, path, body),
+  tags: () => readLibrary<Tag[]>('/api/tags', copy.tags),
+  views: () => readLibrary<SavedView[]>('/api/views', copy.views),
   createView: (v: Partial<SavedView>) => change<{ id: string; views: SavedView[] }>('POST', '/api/views', v),
   orderViews: (ids: string[]) => change<SavedView[]>('POST', '/api/views/order', { ids }),
   updateView: (id: string, patch: Partial<SavedView>) => change<SavedView[]>('PATCH', `/api/views/${id}`, patch),
   removeView: (id: string) => change<SavedView[]>('DELETE', `/api/views/${id}`),
-  feeds: () => read<Feed[]>('/api/feeds', copy.feeds),
+  feeds: () => readLibrary<Feed[]>('/api/feeds', copy.feeds),
   addFeed: (url: string) => change<Feed[]>('POST', '/api/feeds', { url }),
   /** An empty folder name takes the feed out of its folder. */
   updateFeed: (id: string, patch: { folder: string }) => change<Feed[]>('PATCH', `/api/feeds/${id}`, patch),
   renameFolder: (from: string, to: string) => change<Feed[]>('POST', '/api/feeds/rename-folder', { from, to }),
-  removeFeed: (id: string) => change<Feed[]>('DELETE', `/api/feeds/${id}`),
+  /** The items that are still in the Feed go with it, so a move out of there has to be first. */
+  removeFeed: (id: string) => after({ kinds: ['move'] }, () => change<Feed[]>('DELETE', `/api/feeds/${id}`)),
   refreshFeeds: () => change<{ added: number }>('POST', '/api/feeds/refresh'),
-  markFeedSeen: (only: { feed_id?: string; folder?: string }) => change<unknown>('POST', '/api/feed/mark-seen', only),
+  /** Without a connection these are the items that are here now, not those that come until it is back. */
+  markFeedSeen(only: { feed_id?: string; folder?: string }) {
+    // The copy reads all its rows for this, so only if the change has to wait.
+    const find = async (): Promise<Change | null> => (copy.ready ? { kind: 'seen', target: '', ids: await copy.unseen(only), seen: true } : null);
+    return canWait<unknown>(find, (signal) => change('POST', '/api/feed/mark-seen', only, signal), () => null);
+  },
   /** `content` is the ZIP file of a Readwise Reader export. The server reads it as it arrives, so it goes last. */
   importFile: (file: File, opts: { location: string; locations: string[]; dryRun: boolean; content?: File | null }) => {
     const form = new FormData();
@@ -218,16 +312,19 @@ export const api = {
     form.append('dry_run', String(opts.dryRun));
     form.append('file', file);
     if (opts.content && !opts.dryRun) form.append('content', opts.content);
-    return change<ImportSummary>('POST', '/api/import', form);
+    const send = () => change<ImportSummary>('POST', '/api/import', form);
+    // Links that are in the library already can change.
+    return opts.dryRun ? send() : after({ kinds: ['move', 'seen', 'tags', 'trash'] }, send, false);
   },
   imports: () => read<ImportRecord[]>('/api/imports'),
   retryImportFailed: (id: number) => change<{ retried: number }>('POST', `/api/imports/${id}/retry-failed`),
-  deleteImportFailed: (id: number) => change<{ deleted: number }>('DELETE', `/api/imports/${id}/failed`),
+  /** Not those in the Trash. */
+  deleteImportFailed: (id: number) => after({ kinds: ['trash'] }, () => change<{ deleted: number }>('DELETE', `/api/imports/${id}/failed`)),
   exports: () => read<ExportCounts>('/api/exports'),
   /** The address of a download. It works once, and only for a minute. Give it to `download` in util.ts at once, and keep it nowhere. */
   exportUrl: async (what: ExportKind) => {
     const server = requests.base;
-    return server + (await change<{ url: string }>('POST', '/api/exports', { what })).url;
+    return server + (await after({}, () => change<{ url: string }>('POST', '/api/exports', { what }), false)).url;
   },
   /** How many articles have images without copies, and how many wait for their copies already. */
   missingImages: () => read<{ documents: number; running: number }>('/api/images/missing'),

@@ -71,6 +71,15 @@ function tokenize(input: string): Tok[] {
   return toks;
 }
 
+/** The fields that a query asks for. Null if the query is not valid. */
+export function fieldsOf(query: string): string[] | null {
+  try {
+    return tokenize(query).flatMap((t) => (t.kind === 'term' ? [t.field] : []));
+  } catch {
+    return null;
+  }
+}
+
 const not = (a: Answer): Answer => (a === null ? null : !a);
 
 /** False if one is false, else null if one is null. */

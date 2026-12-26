@@ -9,6 +9,8 @@
 
   let searchInput = $state<HTMLInputElement>();
   let refreshing = $state(false);
+  /** Changes that wait have to go first, which can take some seconds. */
+  let emptying = $state(false);
   let searchTimer: ReturnType<typeof setTimeout>;
 
   const v = $derived(app.view);
@@ -121,15 +123,26 @@
   }
 
   async function markAllSeen() {
-    await api.markFeedSeen(v.kind === 'feed' ? { feed_id: v.feedId, folder: v.folder } : {});
+    try {
+      await api.markFeedSeen(v.kind === 'feed' ? { feed_id: v.feedId, folder: v.folder } : {});
+    } catch (e) {
+      return app.error(e);
+    }
     app.toast('Marked all as seen');
     app.loadDocs();
     app.refreshMeta();
   }
 
   async function emptyTrash() {
-    if (!connection.mayChange() || !confirm('Delete all documents in the Trash? You cannot undo this.')) return;
-    await api.emptyTrash();
+    if (emptying || !connection.mayChange() || !confirm('Delete all documents in the Trash? You cannot undo this.')) return;
+    emptying = true;
+    try {
+      await api.emptyTrash();
+    } catch (e) {
+      return app.error(e);
+    } finally {
+      emptying = false;
+    }
     app.loadDocs();
     app.refreshMeta();
   }
@@ -250,7 +263,7 @@
       <button class="btn" onclick={refreshFeeds} disabled={refreshing}><RefreshCw size={14} /> {refreshing ? 'Refreshing…' : 'Refresh'}</button>
     {/if}
     {#if v.kind === 'trash' && app.docs.length}
-      <button class="btn danger" onclick={emptyTrash}><Trash2 size={14} /> Empty Trash</button>
+      <button class="btn danger" onclick={emptyTrash} disabled={emptying}><Trash2 size={14} /> {emptying ? 'Emptying…' : 'Empty Trash'}</button>
     {/if}
     {#if app.canBulk}
       <button class="icon-btn bulk" title={app.withKey('Bulk actions', 'lists.bulk')} aria-label="Bulk actions" onclick={() => app.openBulk()}><ListChecks size={16} /></button>

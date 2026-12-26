@@ -173,6 +173,16 @@ async fn a_rollback_gives_its_number_back() {
     assert_eq!((t.upto().await, t.since(start).await), (taken, changes(&["d2"], &[], &[])));
 }
 
+/// Waits until the server has stored what `get_document` left for later: that a document was opened while the user was busy.
+/// It is a change like any other and comes with the next sync, so a test that compares after its last sync has to wait for it.
+async fn marks_are_stored(s: &TestServer, user: &str) {
+    while s.state.opened.count() > 0 {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    // The task takes the marks when it has the turn, and keeps the turn until they are stored.
+    drop(db::change(&s.state, &user.into()).await.unwrap());
+}
+
 /// Writers of every kind at the same time, and a client that never stops asking. No request fails, which also says that
 /// they do not stop each other (see `db::change`), and in the end the client has everything.
 #[tokio::test(flavor = "multi_thread")]
@@ -214,6 +224,7 @@ async fn writers_and_a_client_at_the_same_time() {
         done.store(true, std::sync::atomic::Ordering::Relaxed);
     };
     tokio::join!(reading, writing);
+    marks_are_stored(&t.s, "a").await;
     client.sync(&t.s, &t.token, 1000).await;
     client.is_like_the_lists(&t.s, &t.token).await;
 }
@@ -772,6 +783,148 @@ async fn requests_that_change_documents() {
     t.after("POST", "/api/documents", json!({ "url": "https://x.example.com/new" }), changes(&[&saved], &[], &[])).await;
 }
 
+/// A client that got no answer sends its new highlight again.
+#[tokio::test]
+async fn a_highlight_with_an_id_of_the_client_is_made_once() {
+    let t = setup().await;
+    documents(&t.s, "a", "d", 2, "inbox", None).await;
+    let id = "0b6f7a3e-5a1c-4c55-9d0e-0123456789ab";
+    let body = json!({ "id": id, "text": "x", "note": "n", "tags": ["b", "a"], "start_offset": 0, "end_offset": 3 });
+    let path = "/api/documents/d1/highlights";
+    let start = t.upto().await;
+    let made = t.call("POST", path, body.clone()).await;
+    assert_eq!((&made["id"], &made["tags"]), (&json!(id), &json!(["a", "b"])));
+    assert_eq!(t.since(start).await, changes(&["d1"], &[], &[&format!("highlights:{id}")]));
+    let rev = t.upto().await;
+    // The same again, also in another spelling of the id, is the same row with the same number.
+    assert_eq!(t.call("POST", path, body.clone()).await, made);
+    let mut upper = body.clone();
+    upper["id"] = json!(id.to_uppercase());
+    assert_eq!(t.call("POST", path, upper).await, made);
+    // What changed in the meantime stays.
+    let changed = t.call("PATCH", &format!("/api/highlights/{id}"), json!({ "note": "new" })).await;
+    assert_ne!(t.upto().await, rev);
+    let rev = t.upto().await;
+    assert_eq!(t.call("POST", path, body.clone()).await, changed);
+    assert_eq!(t.upto().await, rev);
+    assert_eq!(t.s.db.count("SELECT count(*) FROM highlights").await, 1);
+
+    // An id of another document, of another user, and one that is no UUID: one answer for all, and nothing changes.
+    let other = t.s.db.user("b").await;
+    let token = t.s.session(&other).await;
+    documents(&t.s, "b", "bd", 1, "inbox", None).await;
+    let theirs = call(&t.s, &token, "GET", "/api/sync", json!(null)).await["upto"].clone();
+    let mut wrong = body.clone();
+    wrong["id"] = json!("not-a-uuid");
+    let mut answers = vec![t.s.json(Some(&token), "POST", "/api/documents/bd1/highlights", body.clone()).await];
+    answers.push(t.s.json(Some(&token), "POST", "/api/documents/bd1/highlights", wrong).await);
+    let own = t.s.session(&auth::UserId::from("a")).await;
+    answers.push(t.s.json(Some(&own), "POST", "/api/documents/d2/highlights", body.clone()).await);
+    for answer in answers {
+        assert_eq!(answer, (400, json!({ "error": "The id of the highlight is not valid." })));
+    }
+    assert_eq!(t.s.json(Some(&token), "POST", path, body).await.0, 404);
+    assert_eq!(t.upto().await, rev);
+    assert_eq!(call(&t.s, &token, "GET", "/api/sync", json!(null)).await["upto"], theirs);
+    assert_eq!(t.s.db.count("SELECT count(*) FROM highlights").await, 1);
+}
+
+/// Two requests for the same new highlight at the same time: the first one has no answer yet, and the client sends it again.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_same_highlight_twice_at_the_same_time() {
+    let t = setup().await;
+    documents(&t.s, "a", "d", 1, "inbox", None).await;
+    for i in 0..20 {
+        let body = json!({ "id": format!("0b6f7a3e-5a1c-4c55-9d0e-0123456789{i:02}"), "text": "x", "start_offset": i, "end_offset": i + 1 });
+        let make = || t.call("POST", "/api/documents/d1/highlights", body.clone());
+        let (one, two, three) = tokio::join!(make(), make(), make());
+        assert_eq!((&one, &one), (&two, &three));
+        assert_eq!(t.call("GET", "/api/documents?limit=1", json!(null)).await[0]["highlight_count"], json!(i + 1));
+    }
+    assert_eq!(t.s.db.count("SELECT count(*) FROM highlights").await, 20);
+}
+
+/// A client says which tags it adds and removes. It need not know the others, and they stay, also those of another device.
+#[tokio::test]
+async fn tags_that_are_added_and_removed() {
+    let t = setup().await;
+    documents(&t.s, "a", "d", 1, "inbox", None).await;
+    let doc = "/api/documents/d1";
+    let h = t.call("POST", "/api/documents/d1/highlights", json!({ "text": "x", "start_offset": 0, "end_offset": 3 })).await;
+    let mark = format!("/api/highlights/{}", h["id"].as_str().unwrap());
+    for path in [doc, &mark] {
+        let tags = async |body: Value| t.call("PATCH", path, body).await["tags"].clone();
+        tags(json!({ "tags": ["theirs", "old"] })).await;
+        assert_eq!(tags(json!({ "add_tags": [" Mine ", "theirs", ""], "remove_tags": ["OLD", "never"] })).await, json!(["mine", "theirs"]));
+        // Nothing to change is no change of the tags. A tag that is in both is added.
+        assert_eq!(tags(json!({ "add_tags": [], "remove_tags": [] })).await, json!(["mine", "theirs"]));
+        assert_eq!(tags(json!({ "add_tags": ["mine"], "remove_tags": ["mine"] })).await, json!(["mine", "theirs"]));
+        // Together with all tags, these come after them.
+        assert_eq!(tags(json!({ "tags": ["a", "b"], "add_tags": ["c"], "remove_tags": ["a"] })).await, json!(["b", "c"]));
+    }
+    // Also in the Trash, where a bulk action would leave the document out.
+    t.call("DELETE", doc, json!(null)).await;
+    assert_eq!(t.call("PATCH", doc, json!({ "add_tags": ["x"] })).await["tags"], json!(["b", "c", "x"]));
+    // Another user has none of this.
+    let other = t.s.session(&t.s.db.user("b").await).await;
+    for path in [doc, &mark] {
+        assert_eq!(t.s.json(Some(&other), "PATCH", path, json!({ "add_tags": ["y"] })).await.0, 404);
+    }
+    assert_eq!(t.s.db.count("SELECT count(*) FROM doc_tags WHERE name = 'y'").await, 0);
+}
+
+/// The changes that a client keeps while it is offline. It sends one again when it got no answer, and nothing else may come of that.
+#[tokio::test]
+async fn changes_that_wait_on_a_device_are_safe_to_send_twice() {
+    let t = setup().await;
+    documents(&t.s, "a", "d", 2, "inbox", None).await;
+    feed(&t.s, "a", "f", "https://x.example.com/rss").await;
+    documents(&t.s, "a", "i", 3, "feed", Some("f")).await;
+    let h = t.call("POST", "/api/documents/d1/highlights", json!({ "text": "x", "start_offset": 0, "end_offset": 3 })).await["id"].as_str().unwrap().to_string();
+    let state = async || {
+        let page = t.call("GET", "/api/sync", json!(null)).await;
+        let mut rows: Vec<Value> = ["documents", "highlights"].iter().flat_map(|k| page[k].as_array().unwrap().clone()).collect();
+        for row in &mut rows {
+            let row = row.as_object_mut().unwrap();
+            let trashed = row.get("deleted_at").is_some_and(|t| !t.is_null());
+            // Only the times and the numbers of the changes may differ.
+            for field in ["updated_at", "deleted_at", "rev", "content_rev"] {
+                row.remove(field);
+            }
+            row.insert("trashed".into(), json!(trashed));
+        }
+        rows.sort_by_key(|r| r["id"].to_string());
+        rows
+    };
+    let jobs = || t.s.db.count("SELECT count(*) FROM jobs");
+    let mut before = state().await;
+    for (method, path, body) in [
+        ("PATCH", "/api/documents/d1".to_string(), json!({ "location": "archive" })),
+        // Out of the Feed: this one also asks for the full page.
+        ("PATCH", "/api/documents/i1".into(), json!({ "location": "later" })),
+        ("PATCH", "/api/documents/d1".into(), json!({ "tags": ["b", "a"] })),
+        ("PATCH", "/api/documents/d1".into(), json!({ "note": "n" })),
+        ("PATCH", "/api/documents/d1".into(), json!({ "title": "New", "author": "A" })),
+        ("PATCH", "/api/documents/d1".into(), json!({ "title": "Old", "as_found": ["title"] })),
+        ("POST", "/api/documents/bulk".into(), json!({ "select": { "ids": ["i2", "i3", "gone"] }, "action": { "seen": true } })),
+        ("DELETE", "/api/documents/d2".into(), json!(null)),
+        ("POST", "/api/documents/d2/restore".into(), json!(null)),
+        ("PATCH", format!("/api/highlights/{h}"), json!({ "color": "blue", "tags": ["t"], "note": "n" })),
+        ("PATCH", "/api/documents/d1".into(), json!({ "add_tags": ["c"], "remove_tags": ["a"] })),
+        ("PATCH", format!("/api/highlights/{h}"), json!({ "add_tags": ["u"], "remove_tags": ["t"] })),
+    ] {
+        t.call(method, &path, body.clone()).await;
+        let (once, queued) = (state().await, jobs().await);
+        assert_ne!(once, before, "{method} {path} {body}");
+        t.call(method, &path, body.clone()).await;
+        assert_eq!((state().await, jobs().await), (once.clone(), queued), "{method} {path} {body}");
+        before = once;
+    }
+    let highlight = format!("/api/highlights/{h}");
+    assert_eq!(t.s.json(Some(&t.token), "DELETE", &highlight, json!(null)).await.0, 200);
+    assert_eq!(t.s.json(Some(&t.token), "DELETE", &highlight, json!(null)).await.0, 404);
+}
+
 #[tokio::test]
 async fn requests_that_change_other_things() {
     let t = setup().await;
@@ -1272,6 +1425,24 @@ struct Client {
     content: BTreeMap<String, Value>,
 }
 
+/// Fails with the fields that are different, and not with two whole libraries.
+fn same_rows(what: &str, client: &BTreeMap<String, Value>, server: &BTreeMap<String, Value>) {
+    let ids: BTreeSet<&String> = client.keys().chain(server.keys()).collect();
+    let mut different = vec![];
+    for id in ids {
+        match (client.get(id), server.get(id)) {
+            (Some(c), Some(s)) if c == s => {}
+            (Some(c), Some(s)) => {
+                let fields: BTreeSet<&String> = [c, s].iter().flat_map(|r| r.as_object().unwrap().keys()).collect();
+                different.extend(fields.into_iter().filter(|f| c[*f] != s[*f]).map(|f| format!("{id}.{f}: the client has {}, the server {}", c[f], s[f])));
+            }
+            (Some(_), None) => different.push(format!("{id}: only the client has it")),
+            _ => different.push(format!("{id}: only the server has it")),
+        }
+    }
+    assert!(different.is_empty(), "the {what} are not the same:\n{}", different.join("\n"));
+}
+
 impl Client {
     fn apply(&mut self, page: &Value) {
         let deleted = |kind: &str| page["deleted"][kind].as_array().cloned().unwrap_or_default().into_iter().map(|v| v.as_str().unwrap().to_string()).collect::<Vec<_>>();
@@ -1341,13 +1512,13 @@ impl Client {
             let list = call(s, token, "GET", &format!("/api/documents?location={location}&limit=1000"), json!(null)).await;
             documents.extend(list.as_array().unwrap().iter().map(|d| (d["id"].as_str().unwrap().to_string(), d.clone())));
         }
-        assert_eq!(self.documents, documents);
+        same_rows("documents", &self.documents, &documents);
         let mut highlights = BTreeMap::new();
         for id in documents.keys() {
             let list = call(s, token, "GET", &format!("/api/documents/{id}/highlights"), json!(null)).await;
             highlights.extend(list.as_array().unwrap().iter().map(|h| (h["id"].as_str().unwrap().to_string(), h.clone())));
         }
-        assert_eq!(self.highlights, highlights);
+        same_rows("highlights", &self.highlights, &highlights);
         // In the order of the lists, and without the numbers that a client counts itself. The time of the last fetch can be
         // old, see the trigger.
         let list = |v: Value, without: &[&str]| -> Vec<Value> {

@@ -491,6 +491,19 @@ async fn set_tags(tx: &mut PgConnection, doc_id: &str, tags: &[String]) -> sqlx:
     Ok(())
 }
 
+/// Takes tags away from a document and adds others. Its other tags stay, also those that the client does not know of. Lock the
+/// document first (`lock_doc`).
+async fn change_tags(tx: &mut PgConnection, doc_id: &str, add: &[String], remove: &[String]) -> sqlx::Result<()> {
+    let (add, remove) = (db::clean_tags(add), db::clean_tags(remove));
+    if !remove.is_empty() {
+        sqlx::query("DELETE FROM doc_tags WHERE doc_id = $1 AND name = ANY ($2)").bind(doc_id).bind(remove).execute(&mut *tx).await?;
+    }
+    if !add.is_empty() {
+        sqlx::query("INSERT INTO doc_tags (doc_id, name) SELECT $1, unnest($2::text[]) ON CONFLICT DO NOTHING").bind(doc_id).bind(add).execute(tx).await?;
+    }
+    Ok(())
+}
+
 #[derive(Deserialize)]
 struct SaveBody {
     url: String,
@@ -841,7 +854,13 @@ struct UpdateBody {
     as_found: Vec<String>,
     note: Option<String>,
     seen: Option<bool>,
+    /// All tags that the document has from now on.
     tags: Option<Vec<String>>,
+    /// Only what changes, after `tags`. A client that was offline does not know the tags of now.
+    #[serde(default)]
+    add_tags: Vec<String>,
+    #[serde(default)]
+    remove_tags: Vec<String>,
     /// Moves the document to the top of its list.
     bump: Option<bool>,
     /// The client shows the text of the feed. If the full page has replaced that text, `reading_progress` is about a
@@ -897,6 +916,12 @@ fn metadata_edits(body: &mut UpdateBody) -> ApiResult<Vec<Edit>> {
         edits.push(Edit { column, value, by_user });
     }
     Ok(edits)
+}
+
+/// What is wrong with the metadata in the body of a request.
+#[cfg(test)]
+pub fn metadata_problem(body: Value) -> Option<String> {
+    metadata_edits(&mut serde_json::from_value(body).unwrap()).err().map(|e| e.1)
 }
 
 fn is_web_address(s: &str) -> bool {
@@ -971,6 +996,7 @@ async fn update_document(
     if let Some(tags) = &body.tags {
         set_tags(&mut tx, &id, tags).await?;
     }
+    change_tags(&mut tx, &id, &body.add_tags, &body.remove_tags).await?;
     // A feed item gets its full page and copies of its images when it moves to the library.
     let kept = before == "feed" && body.location.as_deref().is_some_and(|l| l != "feed");
     if kept {
@@ -1311,6 +1337,8 @@ async fn list_highlight_tags(State(state): State<AppState>, user: User) -> ApiRe
 
 #[derive(Deserialize)]
 struct HighlightBody {
+    /// A UUID that the client made, so that it can send the same highlight again when it got no answer.
+    id: Option<String>,
     text: String,
     start_offset: i64,
     end_offset: i64,
@@ -1337,10 +1365,25 @@ async fn create_highlight(
     if body.page.is_some_and(|p| p < 1) {
         return Err(AppError::bad_request("the page number must be 1 or more"));
     }
-    let id = uuid::Uuid::new_v4().to_string();
+    // One answer for an id that is no UUID and for one that belongs to something else, so it says nothing about the other highlight.
+    let not_valid = || AppError::bad_request("The id of the highlight is not valid.");
+    let id = match &body.id {
+        Some(id) => uuid::Uuid::parse_str(id).map_err(|_| not_valid())?,
+        None => uuid::Uuid::new_v4(),
+    }
+    .to_string();
     let now = db::now();
     let mut tx = db::change(&state, &user.id).await?;
     lock_doc(&mut tx, &user.id, &doc_id).await?;
+    if body.id.is_some() {
+        match load_highlight(&mut tx, &user.id, &id).await {
+            // It came before, and only the answer was lost. What changed since then stays.
+            Ok(highlight) if highlight.doc_id == doc_id => return Ok(Json(highlight)),
+            Ok(_) => return Err(not_valid()),
+            Err(sqlx::Error::RowNotFound) => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
     if body.feed_text {
         let replaced: bool =
             sqlx::query_scalar("SELECT full_text IS NOT DISTINCT FROM 'done' FROM documents WHERE id = $1 AND user_id = $2").bind(&doc_id).bind(&user.id).fetch_one(&mut *tx).await?;
@@ -1348,9 +1391,9 @@ async fn create_highlight(
             return Err(AppError::conflict("The full article has replaced this text. Select the text again."));
         }
     }
-    sqlx::query(
+    let made = sqlx::query(
         "INSERT INTO highlights (id, doc_id, text, note, color, tags, start_offset, end_offset, page, created_at, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10)",
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10) ON CONFLICT (id) DO NOTHING",
     )
     .bind(&id)
     .bind(&doc_id)
@@ -1364,6 +1407,10 @@ async fn create_highlight(
     .bind(now)
     .execute(&mut *tx)
     .await?;
+    // Another user has it. The transaction ends here, so nothing changed.
+    if made.rows_affected() == 0 {
+        return Err(not_valid());
+    }
     sqlx::query("UPDATE documents SET updated_at = $1 WHERE id = $2 AND user_id = $3").bind(now).bind(&doc_id).bind(&user.id).execute(&mut *tx).await?;
     let highlight = load_highlight(&mut tx, &user.id, &id).await?;
     tx.commit().await?;
@@ -1374,7 +1421,13 @@ async fn create_highlight(
 struct HighlightPatch {
     note: Option<String>,
     color: Option<String>,
+    /// All tags that the highlight has from now on.
     tags: Option<Vec<String>>,
+    /// Only what changes, after `tags`. The other tags stay.
+    #[serde(default)]
+    add_tags: Vec<String>,
+    #[serde(default)]
+    remove_tags: Vec<String>,
 }
 
 async fn update_highlight(
@@ -1385,6 +1438,24 @@ async fn update_highlight(
 ) -> ApiResult<Json<Highlight>> {
     let note = body.note.map(|n| Some(db::clean(n).trim().to_string()).filter(|n| !n.is_empty()));
     let mut tx = db::change(&state, &user.id).await?;
+    // The answer has the row as it is now, so nothing changes it between the statements.
+    sqlx::query("SELECT 1 FROM highlights h JOIN documents d ON d.id = h.doc_id WHERE h.id = $1 AND d.user_id = $2 FOR NO KEY UPDATE OF h")
+        .bind(&id)
+        .bind(&user.id)
+        .fetch_one(&mut *tx)
+        .await?;
+    let tags = if body.tags.is_none() && body.add_tags.is_empty() && body.remove_tags.is_empty() {
+        None
+    } else {
+        let mut tags = match body.tags {
+            Some(tags) => db::clean_tags(&tags),
+            None => load_highlight(&mut tx, &user.id, &id).await?.tags,
+        };
+        let remove = db::clean_tags(&body.remove_tags);
+        tags.retain(|t| !remove.contains(t));
+        tags.extend(body.add_tags);
+        Some(db::clean_tags(&tags))
+    };
     sqlx::query(
         "UPDATE highlights SET note = CASE WHEN $2 THEN $3 ELSE note END, color = coalesce($4, color), tags = coalesce($5, tags), updated_at = $6
          WHERE id = $1 AND EXISTS (SELECT 1 FROM documents d WHERE d.id = doc_id AND d.user_id = $7)",
@@ -1393,7 +1464,7 @@ async fn update_highlight(
     .bind(note.is_some())
     .bind(note.flatten())
     .bind(body.color)
-    .bind(body.tags.map(|t| db::clean_tags(&t)))
+    .bind(tags)
     .bind(db::now())
     .bind(&user.id)
     .execute(&mut *tx)

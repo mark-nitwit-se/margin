@@ -4,10 +4,11 @@
   import { copy } from '../lib/copy';
   import { isConflict, leaveField } from '../lib/drafts';
   import { noteKey } from '../lib/local';
+  import { sync } from '../lib/sync.svelte';
 
   /**
    * The field for a note of a document or a highlight. It sends the note when the user leaves it. A note that did not reach the
-   * server stays in the field as a draft, and below it is how to send it. What another device changes never replaces what the
+   * server stays in the field as a draft until a sync sends it, and below it is what the user can do. What another device changes never replaces what the
    * user is typing.
    */
   let {
@@ -105,9 +106,9 @@
       <p>Not saved. This note was changed on another device{note ? ':' : ': it is empty there.'}</p>
       {#if note}<blockquote>{note}</blockquote>{/if}
     {:else}
-      <p>Not saved yet. The note is only on this device.</p>
+      <p>{connection.offline ? 'This note waits on this device until you are online again.' : sync.changes ? 'Waits to be sent, after the other changes on this device.' : 'Not saved yet. The note is only on this device.'}</p>
     {/if}
-    <button onclick={() => connection.mayChange() && send(of, draft.text, note)}>{conflict ? 'Save this one' : 'Save'}</button>
+    {#if conflict || !(connection.offline || sync.changes)}<button onclick={() => send(of, draft.text, note)}>{conflict ? 'Save this one' : 'Save'}</button>{/if}
     <button onclick={() => copy.setDraft(key, null)}>Discard</button>
   </div>
 {/if}

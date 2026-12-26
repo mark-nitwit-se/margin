@@ -1,5 +1,8 @@
 <script lang="ts">
   import { connection } from '../lib/connection.svelte';
+  import { copy } from '../lib/copy';
+  import { count } from '../lib/drafts';
+  import { app } from '../lib/state.svelte';
   import { KEEP, sync } from '../lib/sync.svelte';
   import type { Keep } from '../lib/syncrules';
   import { clock, documents, fileSize } from '../lib/util';
@@ -8,6 +11,8 @@
 
   let numbers = $state<{ kept: number; bytes: number | null; persisted: boolean | null } | null>(null);
   let removing = $state(false);
+  let discarding = $state(false);
+  const waiting = $derived(sync.changes + copy.drafts.size);
 
   // While the texts come in, the numbers grow.
   $effect(() => {
@@ -50,6 +55,18 @@
         {#if numbers.bytes}Margin uses about {fileSize(numbers.bytes)} here.{/if}
       {/if}
     </p>
+    {#if waiting}
+      <div class="row waiting">
+        <p role="status">{count(waiting, 'change')} {waiting === 1 ? 'waits' : 'wait'} on this device{connection.offline ? ' until you are online again' : ''}.</p>
+        <button class="btn" onclick={() => (discarding = true)}>Discard changes</button>
+      </div>
+    {/if}
+    {#if sync.problems.length || sync.stuck.length}
+      <div class="row waiting">
+        <p role="status">{[sync.stuck.length && `${count(sync.stuck.length, 'change')} not sent, although the server answers.`, sync.problems.length && `${count(sync.problems.length, 'change')} could not be saved.`].filter(Boolean).join(' ')}</p>
+        <button class="btn" onclick={() => (app.problemsOpen = true)}>Show</button>
+      </div>
+    {/if}
     {#if sync.full}
       <p class="problem" role="status">There is no space left for more. Choose less above, or free some space and press Sync now.</p>
     {:else if numbers?.kept && numbers.persisted !== null}
@@ -65,7 +82,15 @@
 
 {#if removing}
   <ConfirmDialog title="Remove the copy from this device" action="Remove" danger onconfirm={() => sync.remove()} onclose={() => (removing = false)}>
+    {#if waiting}<p>{count(waiting, 'change')} {waiting === 1 ? 'has' : 'have'} not reached the server. {waiting === 1 ? 'It is' : 'They are'} lost with the copy, except your notes.</p>{/if}
+    {#if sync.problems.length}<p>The list of {count(sync.problems.length, 'change')} that could not be saved goes too, with the texts in it.</p>{/if}
     <p>Your library stays on the server. {connection.offline ? 'You are offline, so you cannot read here until the connection is back.' : 'Without the copy, Margin needs a connection on this device.'}</p>
+  </ConfirmDialog>
+{/if}
+
+{#if discarding}
+  <ConfirmDialog title="Discard changes" action="Discard" danger onconfirm={() => sync.discard()} onclose={() => (discarding = false)}>
+    <p>{count(waiting, 'change')} {waiting === 1 ? 'is' : 'are'} only on this device: what you moved, tagged, highlighted or wrote without a connection. You cannot undo this.</p>
   </ConfirmDialog>
 {/if}
 
@@ -84,6 +109,10 @@
     display: flex;
     flex-wrap: wrap;
     gap: 8px;
+  }
+  .waiting {
+    align-items: center;
+    gap: 8px 12px;
   }
   .problem {
     color: var(--danger);

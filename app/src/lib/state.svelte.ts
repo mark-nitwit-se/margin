@@ -1,11 +1,13 @@
-import { api, ApiError, configure, defaultServer, isSessionError, OfflineError, servedByServer, whenSessionEnds, type BulkAction, type BulkAnswer, type ListParams } from './api';
+import { api, ApiError, configure, defaultServer, dropChanges, isSessionError, OfflineError, servedByServer, whenSessionEnds, type BulkAction, type BulkAnswer, type ListParams } from './api';
 import { connection, NEEDS_CONNECTION } from './connection.svelte';
 import { copy } from './copy';
 import { NeedsServer } from './filter';
 import { hideSection, homeSections, moveSection, putViewLast, readLayout, type HomeSection } from './home';
 import { findAction, mainKeySign, readShortcuts, resolveKeys, type ActionId, type Scope } from './shortcuts';
 import type { AccountLink, Counts, Digest, Doc, Feed, FeedFolder, HomeLayout, ImportRecord, LibraryMode, Location, Metadata, SavedView, Settings, Shortcuts, SignedIn, Tag, User, View } from './types';
+import { count } from './drafts';
 import { localName } from './local';
+import { StuckError } from './order';
 import { sync } from './sync.svelte';
 import type { Changed } from './syncrules';
 import { applyTheme, readTheme } from './theme';
@@ -105,6 +107,8 @@ interface Toast {
   text: string;
   kind: 'info' | 'error';
   undo?: () => void;
+  /** Another button. */
+  action?: { label: string; run: () => void };
 }
 
 /** One thing that can be undone. Its `run` can run again after an error, also when the server did all or a part of it. */
@@ -112,6 +116,8 @@ interface Undo {
   id: number;
   label: string;
   run: () => Promise<void>;
+  /** It works without a connection too. */
+  canWait: boolean;
 }
 
 /** The same request can work later: there was no answer, or the server or a proxy had a problem. Another refusal stays one. */
@@ -139,6 +145,8 @@ export interface OpenReader {
   synced(changed: Changed): void;
   /** The connection is there again. */
   back(): void;
+  /** A note that waited on this device is on the server. */
+  noteSent(kind: 'document' | 'highlight', id: string, note: string): void;
 }
 
 /** What the window shows: the steps before a user is signed in, and then the app. */
@@ -259,6 +267,8 @@ class AppState {
   bulkList = $state.raw<ListParams | null>(null);
   /** The question before a sign-out that would lose something: what that is, and what happens after a yes. */
   leaving = $state.raw<{ lost: string; go: () => Promise<void> } | null>(null);
+  /** The dialog with what the server refused. */
+  problemsOpen = $state(false);
   reader = $state.raw<OpenReader | null>(null);
   /** Ends when the last save of metadata has its answer. */
   private metadataSave: Promise<void> = Promise.resolve();
@@ -298,6 +308,17 @@ class AppState {
       if (!this.connected) return;
       this.reader?.synced(changed);
       if (lists) this.refreshAll();
+    };
+    sync.onSent = (sent, refused) => {
+      if (!this.connected) return;
+      this.showServer();
+      if (!sent && !refused) return;
+      const done = sent ? `${count(sent, 'change')} sent.` : '';
+      this.toast([done, refused && `${sent ? refused : count(refused, 'change')} could not be applied.`].filter(Boolean).join(' '), refused ? 'error' : 'info');
+    };
+    sync.onNote = (kind, id, note) => {
+      this.reader?.noteSent(kind, id, note);
+      if (kind === 'document') this.docs = this.docs.map((d) => (d.id === id ? { ...d, note } : d));
     };
     copy.inUse = (name) => {
       const { server, token, user } = this.stored();
@@ -366,7 +387,7 @@ class AppState {
 
   /** A dialog or the menu is open, so the keys of the screen behind it do nothing. */
   get dialogOpen(): boolean {
-    return this.menuOpen || this.addOpen || this.paletteOpen || this.helpOpen || !!this.editing || !!this.bulkList || !!this.leaving;
+    return this.menuOpen || this.addOpen || this.paletteOpen || this.helpOpen || !!this.editing || !!this.bulkList || !!this.leaving || this.problemsOpen;
   }
 
   // ------------------------------------------------------------ connection
@@ -508,10 +529,16 @@ class AppState {
   private back() {
     sync.back();
     if (!this.connected) return;
-    this.reader?.back();
-    this.refreshAll();
     this.held ??= {};
     this.refreshAccount();
+    // Changes that wait go first, and until then the lists stay as the user left them. `sync.onSent` says when.
+    if (!copy.leads) this.showServer();
+  }
+
+  /** Loads what the server has now in place of what the copy showed. */
+  private showServer() {
+    this.reader?.back();
+    this.refreshAll();
   }
 
   /** Gets the user and the settings of the server, and saves what the user changed until they came. */
@@ -642,6 +669,7 @@ class AppState {
   private reset(keepCopy = false): boolean {
     let deleted = false;
     sync.stop();
+    dropChanges();
     connection.stop();
     clearTimeout(this.startTimer);
     // The next user of this device must not find it.
@@ -695,7 +723,7 @@ class AppState {
     this.progressSave = Promise.resolve();
     this.digest = null;
     this.digestSeq++;
-    this.menuOpen = this.addOpen = this.paletteOpen = this.helpOpen = false;
+    this.menuOpen = this.addOpen = this.paletteOpen = this.helpOpen = this.problemsOpen = false;
     this.editing = this.reader = this.bulkList = this.leaving = null;
     this.toasts = [];
     return deleted;
@@ -983,8 +1011,7 @@ class AppState {
     this.fromList = i >= 0;
     if (i >= 0) {
       this.focusIndex = this.place = i;
-      // Offline, the server does not hear of it.
-      if (!connection.offline) this.docs[i].seen = true;
+      this.docs[i].seen = true;
     }
     this.openDocId = doc.id;
   }
@@ -1065,7 +1092,7 @@ class AppState {
 
   async upload(file: File) {
     const doc = await api.upload(file);
-    if (this.saveLocation !== 'inbox') await api.update(doc.id, { location: this.saveLocation });
+    if (this.saveLocation !== 'inbox') await api.move(doc, this.saveLocation);
     this.toast(`Uploaded "${doc.title}"`);
     this.afterChange();
   }
@@ -1083,7 +1110,7 @@ class AppState {
     const from = doc.location;
     if (from === to) return doc;
     try {
-      const updated = await api.update(doc.id, { location: to });
+      const updated = await api.move(doc, to);
       const v = this.view;
       const leavesList = (v.kind === 'library' && v.location !== to) || (v.kind === 'feed' && to !== 'feed');
       if (leavesList) this.dropLocal(doc.id);
@@ -1091,10 +1118,10 @@ class AppState {
       this.revision++;
       this.refreshMeta();
       const undo = async () => {
-        await api.update(doc.id, { location: from });
+        await api.move({ ...updated, location: to }, from);
         this.afterChange();
       };
-      this.pushUndo(`Moved to ${LOCATION_LABEL[to]}`, undo);
+      this.pushUndo(`Moved to ${LOCATION_LABEL[to]}`, undo, true);
       return updated;
     } catch (e) {
       this.error(e);
@@ -1106,16 +1133,17 @@ class AppState {
   async trash(doc: Doc): Promise<boolean> {
     try {
       if (doc.deleted_at) {
-        await api.remove(doc.id, true);
+        await api.remove(doc.id);
         this.dropLocal(doc.id);
         this.toast('Deleted');
       } else {
-        await api.remove(doc.id);
+        await api.trash(doc.id);
         this.dropLocal(doc.id);
-        this.pushUndo('Moved to Trash', async () => {
+        const undo = async () => {
           await api.restore(doc.id);
           this.afterChange();
-        });
+        };
+        this.pushUndo('Moved to Trash', undo, true);
       }
       this.revision++;
       this.refreshMeta();
@@ -1127,7 +1155,11 @@ class AppState {
   }
 
   async restore(doc: Doc) {
-    await api.restore(doc.id);
+    try {
+      await api.restore(doc.id);
+    } catch (e) {
+      return this.error(e);
+    }
     this.dropLocal(doc.id);
     this.toast('Restored');
     this.refreshMeta();
@@ -1135,7 +1167,7 @@ class AppState {
 
   async setTags(doc: Doc, tags: string[]) {
     try {
-      const updated = await api.update(doc.id, { tags });
+      const updated = await api.setTags(doc, tags);
       this.patchLocal(updated);
       this.tags = await api.tags();
       return updated;
@@ -1156,7 +1188,7 @@ class AppState {
 
   /** Opens the dialog, after a save that still runs: an edit in the Info panel can have ended just now. */
   async editMetadata(doc: Doc | null | undefined) {
-    if (!doc || !connection.mayChange()) return;
+    if (!doc || !connection.mayChange(true)) return;
     const open = this.openDocId;
     await this.metadataSave;
     const now = this.latest(doc);
@@ -1173,16 +1205,18 @@ class AppState {
   private async storeMetadata(doc: Doc, changes: Partial<Metadata>) {
     // A job can have changed the document since the edit began, and the undo must not take that away.
     const before = $state.snapshot(this.latest(doc));
-    const send = async (patch: Partial<Metadata> & { as_found?: string[] }) => {
-      const updated = await api.update(doc.id, patch);
+    /** `from`: the values that this replaces. */
+    const send = async (set: Partial<Metadata>, found: string[], from: Partial<Metadata>, edited: string[]) => {
+      const updated = await api.editMetadata(before, set, found, { values: from, edited });
       this.patchLocal(updated);
       if (this.reader?.doc?.id === doc.id) this.reader.update(updated);
       this.revision++;
     };
-    await send(changes);
     const fields = Object.keys(changes) as (keyof Metadata)[];
-    const old = Object.fromEntries(fields.map((f) => [f, before[f] ?? '']));
-    this.pushUndo('Metadata saved', () => send({ ...old, as_found: fields.filter((f) => !before.edited_fields.includes(f)) }));
+    const old: Partial<Metadata> = Object.fromEntries(fields.map((f) => [f, before[f] ?? '']));
+    await send(changes, [], old, before.edited_fields);
+    const found = fields.filter((f) => !before.edited_fields.includes(f));
+    this.pushUndo('Metadata saved', () => send(old, found, changes, [...new Set([...before.edited_fields, ...fields])]), true);
   }
 
   /**
@@ -1242,14 +1276,17 @@ class AppState {
   }
 
   async bump(doc: Doc) {
-    await api.update(doc.id, { bump: true });
+    await api.bump(doc.id);
     this.toast('Moved to the top');
     this.loadDocs();
   }
 
   async toggleSeen(doc: Doc) {
-    const updated = await api.update(doc.id, { seen: !doc.seen });
-    this.patchLocal(updated);
+    try {
+      this.patchLocal(await api.setSeen(doc, !doc.seen));
+    } catch (e) {
+      return this.error(e);
+    }
     this.refreshMeta();
   }
 
@@ -1259,7 +1296,13 @@ class AppState {
     const keep = MODES[mode].locations;
     // Documents in a location that the new mode does not have move to the nearest one.
     for (const loc of MODES[old].locations) {
-      if (!keep.includes(loc)) await api.bulkMove(loc, loc === 'inbox' ? 'later' : keep[0]);
+      if (keep.includes(loc)) continue;
+      try {
+        await api.bulkMove(loc, loc === 'inbox' ? 'later' : keep[0]);
+      } catch (e) {
+        // The mode stays, so the documents that did not move are still in a list.
+        return this.error(e);
+      }
     }
     this.updateSettings({ libraryMode: mode });
     this.toast(`Library mode: ${MODES[mode].label}`);
@@ -1524,14 +1567,14 @@ class AppState {
 
   // ------------------------------------------------------------ undo and toasts
 
-  private pushUndo(label: string, run: () => Promise<void>) {
-    this.undoStack.push({ id: ++this.undoId, label, run });
+  private pushUndo(label: string, run: () => Promise<void>, canWait = false) {
+    this.undoStack.push({ id: ++this.undoId, label, run, canWait });
     if (this.undoStack.length > 50) this.undoStack.shift();
     this.toast(label, 'info', () => this.undo());
   }
 
   async undo() {
-    if (this.undoStack.length && !connection.mayChange()) return;
+    if (this.undoStack.length && !connection.mayChange(this.undoStack.at(-1)!.canWait)) return;
     const last = this.undoStack.pop();
     if (!last) return this.toast('Nothing to undo');
     const epoch = this.epoch;
@@ -1542,15 +1585,16 @@ class AppState {
       if (epoch !== this.epoch || !canTryAgain(e)) return this.error(e);
       // Back in its place: there can be a newer one by now.
       this.undoStack = [...this.undoStack, last].sort((a, b) => a.id - b.id);
+      if (e instanceof StuckError) return this.sayStuck(`Not undone: ${last.label}. ${e.message}`);
       this.toast(`Not undone: ${last.label}. ${(e as Error).message}`, 'error', () => this.undo());
     }
   }
 
-  toast(text: string, kind: 'info' | 'error' = 'info', undo?: () => void) {
+  toast(text: string, kind: 'info' | 'error' = 'info', undo?: () => void, action?: Toast['action']) {
     const id = ++this.toastId;
-    this.toasts = [...this.toasts.slice(-2), { id, text, kind, undo }];
-    // A toast with Undo stays longer: on a phone it is the fastest way to undo.
-    setTimeout(() => (this.toasts = this.toasts.filter((t) => t.id !== id)), undo ? 8000 : kind === 'error' ? 6000 : 3500);
+    this.toasts = [...this.toasts.slice(-2), { id, text, kind, undo, action }];
+    // A toast with a button stays longer: on a phone Undo here is the fastest way to undo.
+    setTimeout(() => (this.toasts = this.toasts.filter((t) => t.id !== id)), undo || action ? 8000 : kind === 'error' ? 6000 : 3500);
   }
 
   /** Says it once, not for each key press. */
@@ -1558,9 +1602,20 @@ class AppState {
     if (!this.toasts.some((t) => t.text === NEEDS_CONNECTION)) this.toast(NEEDS_CONNECTION);
   }
 
+  private sayStuck(text: string) {
+    this.toast(text, 'error', undefined, { label: 'Show', run: () => this.showProblems() });
+  }
+
+  /** Opens the list of what is not sent. It takes the place of a dialog that is open. */
+  showProblems() {
+    this.bulkList = null;
+    this.problemsOpen = true;
+  }
+
   error(e: unknown) {
     if (isSessionError(e)) return;
     if (e instanceof OfflineError) return this.sayOffline();
+    if (e instanceof StuckError) return this.sayStuck(e.message);
     this.toast((e as Error).message || 'Something went wrong.', 'error');
   }
 }
