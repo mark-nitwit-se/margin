@@ -95,8 +95,8 @@ class AppState {
 
   /** Past imports, with live progress. Loaded by the Import screen and kept current by the processing poll. */
   imports = $state<ImportRecord[]>([]);
-  /** A file that was dropped on the window, for the Import screen to read. */
-  importFile = $state<File | null>(null);
+  /** Files that were dropped on the window, for the Import screen to read. */
+  importFiles = $state.raw<File[]>([]);
 
   addOpen = $state(false);
   paletteOpen = $state(false);
@@ -299,7 +299,7 @@ class AppState {
     this.feeds = [];
     this.views = [];
     this.imports = [];
-    this.importFile = null;
+    this.importFiles = [];
     this.settings = { ...DEFAULT_SETTINGS };
     this.addOpen = this.paletteOpen = this.helpOpen = false;
     this.toasts = [];
@@ -324,9 +324,9 @@ class AppState {
     }
   }
 
-  /** Opens the Import screen. A file given here goes straight to the review step. */
-  openImport(file?: File) {
-    this.importFile = file ?? null;
+  /** Opens the Import screen. Files given here go straight to the review step. */
+  openImport(files: File[] = []) {
+    this.importFiles = files;
     if (this.view.kind !== 'import' || this.openDocId) this.navigate({ kind: 'import' });
   }
 

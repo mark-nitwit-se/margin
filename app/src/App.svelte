@@ -76,11 +76,11 @@
     const url = e.dataTransfer?.getData('text/uri-list') || '';
     const files = Array.from(e.dataTransfer?.files ?? []);
     if (files.length) {
-      // PDFs are saved. Any other file is an export of another app: the Import screen reads it.
+      // PDFs are saved. Other files are an export of another app: the Import screen reads them.
       const pdfs = files.filter(isPdf);
-      const other = files.find((f) => !isPdf(f));
+      const others = files.filter((f) => !isPdf(f));
       if (pdfs.length) uploadFiles(pdfs);
-      if (other) app.openImport(other);
+      if (others.length) app.openImport(others);
     } else if (url.startsWith('http')) app.save(url).catch((err) => app.error(err));
   }
 </script>

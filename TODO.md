@@ -32,6 +32,7 @@ BookOrbit is the model for how the project is packaged and run, as well as for t
 - [ ] **Email.** Two personal addresses, one that files into the Library and one into the Feed, for newsletters and forwarding. Newsletters keep the original layout as a second view.
 - [ ] **YouTube.** Save a video with its transcript, play it beside the synced transcript, and follow a channel as a feed.
 - [ ] **X threads.** Save a thread as one article.
+- [ ] **Readwise highlights.** The Readwise Reader export (CSV and ZIP) has no highlights. They need an import of their own.
 - [ ] **Markdown and HTML upload.** Today only PDFs can be uploaded.
 - [ ] **Full article for feed items.** Many feeds carry a summary only. Fetch the full page when an item is opened or moved to the Library.
 - [ ] **Mobile share target.** Comes with the mobile apps.
@@ -89,6 +90,7 @@ No agent can see the app window, so a person must check these.
 - [ ] The app connects to a server, signs in and loads the library (requests go through the Tauri HTTP plugin). An invitation link works in the server address field.
 - [ ] PDF text selection and highlights in the macOS WebKit engine. All tests so far were in Chromium.
 - [ ] PDF upload and import file choice through the app (multipart upload through the HTTP plugin).
+- [ ] A large import upload: the CSV and the ZIP file (hundreds of MB) of Readwise Reader. The HTTP plugin may hold all of it in memory.
 - [ ] A file dropped on the app window reaches the page (PDF and import files).
 - [ ] `confirm()` dialogs work in the app (Empty Trash, delete view, unsubscribe). If not, replace them with an in-app dialog.
 - [ ] External links open in the system browser.
@@ -100,7 +102,11 @@ No agent can see the app window, so a person must check these.
 - [ ] Feed polling and the Subscribe button do not use the job queue.
 - [ ] Duplicate detection is an exact URL match. Tracking parameters (`utm_*`) and a trailing slash make a second copy.
 - [ ] "Retry failed" on an import runs at low priority, so it can wait a long time behind a backlog.
-- [ ] Import format details not confirmed against real exports: the newer Instapaper `Tags` column, the Readwise Reader CSV headers, the Raindrop menu path in the help text.
+- [ ] Import format details not confirmed against real exports: the newer Instapaper `Tags` column, the Raindrop menu path in the help text.
+- [ ] Documents from the content ZIP of an import have no author and no publication date. The export does not have them.
+- [ ] The PDF text reader stops with an error on some PDFs (exit status 101; 2 of 71 in a real Readwise Reader export). The PDF opens, but it has no text for search and its job says "no text".
+- [ ] "Retry failed" and "Delete failed" on an import leave out PDFs, which can now come from a content ZIP. Retry on the document itself works.
+- [ ] The plain text of an article joins the last word of a block to the first of the next when the HTML has no space between them (`parser::html_to_text`). Search misses such words.
 - [ ] No request log. Add a trace layer for debugging.
 - [ ] Only one server can use a database. A second one could take jobs safely, but at its start it also queues the running jobs of the first again (`jobs::reset_running`).
 - [ ] Search results are in the order of the list, not by relevance.

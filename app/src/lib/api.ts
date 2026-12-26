@@ -169,12 +169,14 @@ export const api = {
   removeFeed: (id: string) => req<Feed[]>('DELETE', `/api/feeds/${id}`),
   refreshFeeds: () => req<{ added: number }>('POST', '/api/feeds/refresh'),
   markFeedSeen: (feed_id?: string) => req<unknown>('POST', '/api/feed/mark-seen', { feed_id }),
-  importFile: (file: File, opts: { location: string; locations: string[]; dryRun: boolean }) => {
+  /** `content` is the ZIP file of a Readwise Reader export. The server reads it as it arrives, so it goes last. */
+  importFile: (file: File, opts: { location: string; locations: string[]; dryRun: boolean; content?: File | null }) => {
     const form = new FormData();
     form.append('location', opts.location);
     form.append('locations', opts.locations.join(','));
     form.append('dry_run', String(opts.dryRun));
     form.append('file', file);
+    if (opts.content && !opts.dryRun) form.append('content', opts.content);
     return req<ImportSummary>('POST', '/api/import', form);
   },
   imports: () => req<ImportRecord[]>('GET', '/api/imports'),

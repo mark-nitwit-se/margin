@@ -32,7 +32,8 @@ A self-hosted read-later app in the style of Readwise Reader: save links, PDFs a
 | `server/src/parser.rs` | Page fetch, article extraction (dom_smoothie), HTML sanitising (ammonia) |
 | `server/src/feeds.rs` | RSS and Atom polling |
 | `server/src/import.rs` | Import parsers (OPML, Pocket, Instapaper, Raindrop, CSV, text). Pure functions with tests. |
-| `server/src/jobs.rs` | Background job queue and its one worker (page fetch, PDF text extraction) |
+| `server/src/content.rs` | The content ZIP of a Readwise Reader import: storing, reading and deleting it |
+| `server/src/jobs.rs` | Background job queue and its one worker (page fetch, PDF text extraction, `import_content`) |
 | `server/src/pdf.rs` | PDF text and title extraction. Runs in a child process (`margin-server extract-pdf`). |
 | `server/src/auth.rs` | Who asks: sessions, tokens, password hashes, limits on attempts, and the gates in front of the routes |
 | `server/src/accounts.rs` | Handlers for setup, sign-in, invitations, reset links, the own account, and the admin section |

@@ -135,6 +135,20 @@ pub enum Send {
     Json(serde_json::Value),
     /// A form with these fields. A field with a file name is a file.
     Form(Vec<(&'static str, Option<&'static str>, String)>),
+    /// The same with files that are not text.
+    Bytes(Vec<(&'static str, Option<&'static str>, Vec<u8>)>),
+}
+
+fn form(fields: Vec<(&str, Option<&str>, Vec<u8>)>) -> (&'static str, Vec<u8>) {
+    let mut body = vec![];
+    for (name, file, value) in fields {
+        let file = file.map(|f| format!("; filename=\"{f}\"")).unwrap_or_default();
+        body.extend(format!("--XX\r\nContent-Disposition: form-data; name=\"{name}\"{file}\r\n\r\n").bytes());
+        body.extend(value);
+        body.extend(b"\r\n");
+    }
+    body.extend(b"--XX--\r\n");
+    ("multipart/form-data; boundary=XX", body)
 }
 
 impl TestServer {
@@ -151,16 +165,10 @@ impl TestServer {
             req = req.header("authorization", format!("Bearer {token}"));
         }
         let (kind, body) = match body {
-            Send::Nothing => ("text/plain", String::new()),
-            Send::Json(v) => ("application/json", v.to_string()),
-            Send::Form(fields) => {
-                let mut text = String::new();
-                for (name, file, value) in fields {
-                    let file = file.map(|f| format!("; filename=\"{f}\"")).unwrap_or_default();
-                    text.push_str(&format!("--XX\r\nContent-Disposition: form-data; name=\"{name}\"{file}\r\n\r\n{value}\r\n"));
-                }
-                ("multipart/form-data; boundary=XX", text + "--XX--\r\n")
-            }
+            Send::Nothing => ("text/plain", vec![]),
+            Send::Json(v) => ("application/json", v.to_string().into_bytes()),
+            Send::Form(fields) => form(fields.into_iter().map(|(name, file, value)| (name, file, value.into_bytes())).collect()),
+            Send::Bytes(fields) => form(fields),
         };
         let req = req.header("content-type", kind).body(axum::body::Body::from(body)).unwrap();
         let app = crate::api::routes(&self.state).0.with_state(self.state.clone());

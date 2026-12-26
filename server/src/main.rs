@@ -1,6 +1,7 @@
 mod accounts;
 mod api;
 mod auth;
+mod content;
 mod convert;
 mod db;
 mod error;
@@ -11,6 +12,8 @@ mod jobs;
 mod net;
 mod parser;
 mod pdf;
+#[cfg(test)]
+mod content_tests;
 #[cfg(test)]
 mod isolation_tests;
 #[cfg(test)]
@@ -214,6 +217,9 @@ async fn serve() -> anyhow::Result<()> {
     let auth = Arc::new(auth::Auth::new(setup_token(), trust_proxy));
     let state = AppState { db: pool, http, data_dir, auth, open_registration, jobs: Arc::new(tokio::sync::Notify::new()) };
 
+    // Before the worker and the first request: a file that no import knows is a leftover now, not an upload in progress.
+    content::clean_up(&state).await;
+
     // One worker runs the background jobs, one at a time.
     let (stop, stopped) = tokio::sync::watch::channel(false);
     let worker = tokio::spawn(jobs::run_worker(state.clone(), jobs::Config::from_env(), stopped.clone()));
@@ -226,6 +232,8 @@ async fn serve() -> anyhow::Result<()> {
             if added > 0 {
                 tracing::info!("feeds: {added} new items");
             }
+            // Also when the last documents of an import were deleted before their jobs ran.
+            content::remove_finished(&bg).await;
             if let Ok(mut conn) = bg.db.acquire().await {
                 if let Err(e) = auth::prune(&mut conn).await {
                     tracing::warn!("could not remove old sessions: {e}");

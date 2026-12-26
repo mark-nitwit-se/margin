@@ -7,7 +7,7 @@
 use crate::auth::{self, User, UserId};
 use crate::error::{ApiResult, AppError};
 use crate::filter::{push, Arg};
-use crate::{accounts, db, feeds, filter, import, jobs, parser, AppState};
+use crate::{accounts, content, db, feeds, filter, import, jobs, parser, AppState};
 use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, State};
 use axum::handler::Handler;
@@ -87,6 +87,8 @@ pub fn routes(state: &AppState) -> (Router<AppState>, Vec<Route>) {
     const PATCH: Method = Method::PATCH;
     const DELETE: Method = Method::DELETE;
     const MAX_UPLOAD: usize = 500 * 1024 * 1024;
+    // The two files and the small fields. `import_file` has the limit of each file, and says it in plain words.
+    const MAX_IMPORT: usize = import::MAX_CONTENT as usize + import::MAX_FILE + 1024 * 1024;
     let all = Routes { state, router: Router::new(), list: vec![] }
         .add(Public, GET, "/api/health", health)
         .add(Public, GET, "/api/status", accounts::status)
@@ -143,7 +145,7 @@ pub fn routes(state: &AppState) -> (Router<AppState>, Vec<Route>) {
         .add(User, GET, "/api/settings", get_settings)
         .add(User, PUT, "/api/settings", put_settings)
         .add(User, POST, "/api/trash/empty", empty_trash)
-        .add_with_limit(User, POST, "/api/import", import_file, MAX_UPLOAD)
+        .add_with_limit(User, POST, "/api/import", import_file, MAX_IMPORT)
         .add(User, GET, "/api/imports", list_imports)
         .add(User, POST, "/api/imports/{id}/retry-failed", retry_import_failed)
         .add(User, DELETE, "/api/imports/{id}/failed", delete_import_failed);
@@ -667,9 +669,11 @@ async fn restore_document(State(state): State<AppState>, user: User, Path(id): P
 /// Adds the job that reads a document again. Wake the worker after the commit.
 async fn enqueue_for(tx: &mut PgConnection, user: &UserId, id: &str, category: &str) -> sqlx::Result<()> {
     let kind = jobs::kind_for(category);
-    let (title, imported): (String, bool) =
-        sqlx::query_as("SELECT title, import_id IS NOT NULL FROM documents WHERE id = $1 AND user_id = $2").bind(id).bind(user).fetch_one(&mut *tx).await?;
-    let payload = if kind == jobs::EXTRACT_PDF {
+    let (title, url, imported): (String, Option<String>, bool) =
+        sqlx::query_as("SELECT title, url, import_id IS NOT NULL FROM documents WHERE id = $1 AND user_id = $2").bind(id).bind(user).fetch_one(&mut *tx).await?;
+    let payload = if kind == jobs::EXTRACT_PDF && imported {
+        Some(jobs::imported_pdf_payload(&title, url.as_deref()))
+    } else if kind == jobs::EXTRACT_PDF {
         Some(jobs::pdf_payload(&title))
     } else if imported {
         // The title from the import file is still provisional: the title of the page replaces it.
@@ -1248,8 +1252,12 @@ fn plan_summary(plan: &ImportPlan, filename: &str, unread: &str, allowed: &[Stri
 /// Reads an export of another app. With `dry_run=true` it only says what an import would add. Otherwise it
 /// adds the links as placeholders and the feeds as subscriptions, in one transaction, and the job queue
 /// fetches them afterwards with low priority.
+///
+/// A Readwise Reader export has a second file, `content`: a ZIP with the saved pages and PDFs. It goes to the disk as
+/// it arrives, and the jobs of the documents read it later. It is deleted here unless the import keeps it.
 async fn import_file(State(state): State<AppState>, user: User, mut multipart: Multipart) -> ApiResult<Json<Value>> {
     let mut file: Option<(String, Vec<u8>)> = None;
+    let mut stored: Option<content::StoredZip> = None;
     let mut unread = "inbox".to_string();
     let mut allowed: Vec<String> = vec![];
     let mut dry_run = false;
@@ -1261,6 +1269,9 @@ async fn import_file(State(state): State<AppState>, user: User, mut multipart: M
                 while let Some(chunk) = field.chunk().await.map_err(|e| AppError::bad_request(e.to_string()))? {
                     bytes.extend_from_slice(&chunk);
                     if bytes.len() > import::MAX_FILE {
+                        if import::starts_like_content(&bytes) {
+                            return Err(AppError::bad_request(import::CONTENT_ALONE));
+                        }
                         return Err(AppError::bad_request(format!(
                             "This file is too large. Margin imports files up to {} MB.",
                             import::MAX_FILE / (1024 * 1024)
@@ -1268,6 +1279,16 @@ async fn import_file(State(state): State<AppState>, user: User, mut multipart: M
                     }
                 }
                 file = Some((name, bytes));
+            }
+            // The preview is made from the CSV alone.
+            Some("content") if dry_run => while field.chunk().await.map_err(|e| AppError::bad_request(e.to_string()))?.is_some() {},
+            Some("content") => {
+                let mut zip = content::StoredZip::create(&state.data_dir, &user.id).await?;
+                while let Some(chunk) = field.chunk().await.map_err(|e| AppError::bad_request(e.to_string()))? {
+                    zip.write(&chunk).await?;
+                }
+                zip.finish().await?;
+                stored = Some(zip);
             }
             Some("location") => unread = field.text().await.unwrap_or_default().trim().to_string(),
             Some("locations") => {
@@ -1294,6 +1315,20 @@ async fn import_file(State(state): State<AppState>, user: User, mut multipart: M
         .await
         .map_err(|e| anyhow::anyhow!("the import parser failed: {e}"))?
         .map_err(AppError::bad_request)?;
+    let stored = stored.filter(|_| !dry_run);
+    let entries = match &stored {
+        Some(_) if parsed.format != Some(import::Format::Readwise) => {
+            return Err(AppError::bad_request("A ZIP file with content only goes together with the CSV export of Readwise Reader."))
+        }
+        Some(zip) => {
+            let path = zip.path();
+            tokio::task::spawn_blocking(move || content::entries(&path))
+                .await
+                .map_err(|e| anyhow::anyhow!("the ZIP reader failed: {e}"))?
+                .map_err(|_| AppError::bad_request("Margin could not open this ZIP file."))?
+        }
+        None => HashMap::new(),
+    };
     if parsed.items.is_empty() && parsed.feeds.is_empty() && parsed.invalid == 0 && parsed.duplicates == 0 && parsed.ignored == 0 {
         return Err(AppError::bad_request("Margin found no links or feeds in this file."));
     }
@@ -1305,12 +1340,23 @@ async fn import_file(State(state): State<AppState>, user: User, mut multipart: M
     }
     let plan = plan_import(&mut tx, &user.id, parsed).await?;
     let mut summary = plan_summary(&plan, &filename, &unread, &allowed);
+    let entry_of = |it: &import::Item| it.source_id.as_ref().and_then(|id| entries.get(id));
+    let with_content = plan.new_items.iter().filter(|&&i| entry_of(&plan.parsed.items[i]).is_some()).count();
+    if stored.is_some() {
+        summary["with_content"] = json!(with_content);
+    }
     // A file with nothing new leaves no import behind.
     if dry_run || (plan.new_items.is_empty() && plan.new_feeds.is_empty()) {
         return Ok(Json(summary));
     }
-    let import_id = store_import(&mut tx, &user.id, &plan, &filename, &unread, &allowed).await?;
+    // A ZIP with nothing for the new links is not kept.
+    let stored = stored.filter(|_| with_content > 0);
+    let zip = stored.as_ref().map(|z| z.rel());
+    let import_id = store_import(&mut tx, &user.id, &plan, &filename, &unread, &allowed, &entries, zip).await?;
     tx.commit().await?;
+    if let Some(zip) = stored {
+        zip.keep();
+    }
     state.jobs.notify_one();
     summary["import_id"] = json!(import_id);
     Ok(Json(summary))
@@ -1319,6 +1365,8 @@ async fn import_file(State(state): State<AppState>, user: User, mut multipart: M
 /// How many links of an import go to the database in one statement.
 const IMPORT_BATCH: usize = 500;
 
+/// `entries` has the names in the content ZIP by the id of the document, and `zip` is where that file is.
+#[allow(clippy::too_many_arguments)]
 async fn store_import(
     tx: &mut PgConnection,
     user: &UserId,
@@ -1326,10 +1374,12 @@ async fn store_import(
     filename: &str,
     unread: &str,
     allowed: &[String],
+    entries: &HashMap<String, String>,
+    zip: Option<&str>,
 ) -> sqlx::Result<i64> {
     let import_id: i64 = sqlx::query_scalar(
-        "INSERT INTO imports (format, filename, created_at, links, feeds, existing, invalid, duplicates, user_id)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id",
+        "INSERT INTO imports (format, filename, created_at, links, feeds, existing, invalid, duplicates, user_id, content_path)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id",
     )
     .bind(plan.parsed.format.unwrap_or(import::Format::Csv).id())
     .bind(db::clean(filename))
@@ -1340,24 +1390,39 @@ async fn store_import(
     .bind(plan.parsed.invalid as i64)
     .bind(plan.parsed.duplicates as i64)
     .bind(user)
+    .bind(zip)
     .fetch_one(&mut *tx)
     .await?;
     let now = db::now();
     for (batch, indexes) in plan.new_items.chunks(IMPORT_BATCH).enumerate() {
         let (mut ids, mut urls, mut titles, mut sites) = (vec![], vec![], vec![], vec![]);
-        let (mut images, mut notes, mut locations, mut saved, mut payloads) = (vec![], vec![], vec![], vec![], vec![]);
+        let (mut images, mut notes, mut locations, mut saved) = (vec![], vec![], vec![], vec![]);
+        let (mut progress, mut seen) = (vec![], vec![]);
+        // The documents whose content is in the ZIP, and those to fetch from the web.
+        let (mut from_zip, mut zip_payloads, mut from_web, mut web_payloads) = (vec![], vec![], vec![], vec![]);
         let (mut tag_docs, mut tag_names) = (vec![], vec![]);
         for (n, &i) in indexes.iter().enumerate() {
             let it = &plan.parsed.items[i];
             let id = uuid::Uuid::new_v4().to_string();
             let title = it.title.clone().map(db::clean);
-            payloads.push(title.as_deref().map(jobs::article_payload));
+            match it.source_id.as_ref().and_then(|id| entries.get(id)) {
+                Some(entry) => {
+                    from_zip.push(id.clone());
+                    zip_payloads.push(Some(jobs::content_payload(entry, title.as_deref())));
+                }
+                None => {
+                    from_web.push(id.clone());
+                    web_payloads.push(title.as_deref().map(jobs::article_payload));
+                }
+            }
             titles.push(title.unwrap_or_else(|| it.url.clone()));
             urls.push(it.url.clone());
             sites.push(parser::host_of(&it.url));
             images.push(it.image.clone().map(db::clean));
             notes.push(it.note.clone().map(db::clean));
             locations.push(import_location(it.place, unread, allowed).to_string());
+            progress.push(it.progress.unwrap_or(0.0));
+            seen.push(it.seen.unwrap_or(true));
             // A link with no date keeps its place in the file: the first line is the newest.
             saved.push(it.saved_at.unwrap_or_else(|| now - chrono::Duration::milliseconds((batch * IMPORT_BATCH + n) as i64)));
             for tag in it.tags.iter().filter_map(|t| db::clean_tag(t)) {
@@ -1367,9 +1432,9 @@ async fn store_import(
             ids.push(id);
         }
         sqlx::query(
-            "INSERT INTO documents (id, url, title, site_name, image_url, note, location, saved_at, category, seen, status, updated_at, import_id, user_id)
-             SELECT n.*, 'article', TRUE, 'processing', $1, $2, $11
-             FROM unnest($3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::text[], $9::text[], $10::timestamptz[]) AS n",
+            "INSERT INTO documents (id, url, title, site_name, image_url, note, location, saved_at, reading_progress, seen, category, status, updated_at, import_id, user_id)
+             SELECT n.*, 'article', 'processing', $1, $2, $13
+             FROM unnest($3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::text[], $9::text[], $10::timestamptz[], $11::float8[], $12::bool[]) AS n",
         )
         .bind(now)
         .bind(import_id)
@@ -1381,6 +1446,8 @@ async fn store_import(
         .bind(&notes)
         .bind(&locations)
         .bind(&saved)
+        .bind(&progress)
+        .bind(&seen)
         .bind(user)
         .execute(&mut *tx)
         .await?;
@@ -1390,7 +1457,8 @@ async fn store_import(
             .execute(&mut *tx)
             .await?;
         db::index_titles(tx, &ids, &titles).await?;
-        jobs::enqueue_articles(tx, user, &ids, &payloads, now).await?;
+        jobs::enqueue_many(tx, user, jobs::IMPORT_CONTENT, &from_zip, &zip_payloads, now).await?;
+        jobs::enqueue_articles(tx, user, &from_web, &web_payloads, now).await?;
     }
     for &i in &plan.new_feeds {
         let f = &plan.parsed.feeds[i];

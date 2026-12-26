@@ -5,7 +5,7 @@
 //! A row that cannot be read is counted and skipped. One bad row never fails the whole file.
 
 use chrono::{DateTime, NaiveDate, NaiveDateTime, TimeZone, Utc};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::Read;
 
 /// The largest file that the server accepts.
@@ -13,6 +13,10 @@ pub const MAX_FILE: usize = 50 * 1024 * 1024;
 /// The most entries of a ZIP file that are looked at, and the most bytes read from all of them.
 const MAX_ZIP_ENTRIES: usize = 1000;
 const MAX_ZIP_TOTAL: u64 = 200 * 1024 * 1024;
+/// The largest ZIP file with saved content. The tests use a small limit, so that they do not have to write 2 GB.
+pub const MAX_CONTENT: u64 = if cfg!(test) { 256 * 1024 } else { 2 * 1024 * 1024 * 1024 };
+/// The most entries of a content ZIP that are looked at. The pages of later ones are fetched from the web.
+pub const MAX_CONTENT_ENTRIES: usize = 50_000;
 
 pub const SUPPORTED: &str =
     "OPML (feeds), Pocket (ZIP, CSV or HTML), Instapaper CSV, Raindrop.io CSV, Readwise Reader CSV, a CSV with a url column, browser bookmarks (HTML), or a text file with one link per line";
@@ -88,11 +92,16 @@ pub struct Item {
     pub saved_at: Option<DateTime<Utc>>,
     pub place: Place,
     pub image: Option<String>,
+    /// The id of the document in the other app. The names in the content ZIP of Readwise Reader end with it.
+    pub source_id: Option<String>,
+    /// How much of the document is read, from 0 to 1.
+    pub progress: Option<f64>,
+    pub seen: Option<bool>,
 }
 
 impl Item {
     fn new(url: String) -> Self {
-        Item { url, title: None, tags: vec![], note: None, saved_at: None, place: Place::Unread, image: None }
+        Item { url, title: None, tags: vec![], note: None, saved_at: None, place: Place::Unread, image: None, source_id: None, progress: None, seen: None }
     }
 }
 
@@ -112,7 +121,7 @@ pub struct Parsed {
     pub invalid: usize,
     /// Rows whose address came earlier in the same file.
     pub duplicates: usize,
-    /// Rows that are not saved links, such as the feed items of a Readwise Reader export.
+    /// Rows that are not saved links, such as the feed items and books of a Readwise Reader export.
     pub ignored: usize,
 }
 
@@ -201,6 +210,61 @@ fn parse_text(text: &str, filename: &str, out: &mut Parsed, seen: &mut HashSet<S
     Err(unknown())
 }
 
+// ---------------------------------------------------------------- content ZIP (Readwise Reader)
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContentKind {
+    Html,
+    Pdf,
+}
+
+/// Says that a ZIP with content came without its list of links.
+pub const CONTENT_ALONE: &str = "This ZIP file has the content of a Readwise Reader export. Choose it together with the CSV export of Readwise Reader.";
+
+/// The id and the kind of an entry in the content ZIP of Readwise Reader: `Library/<title> (<id>).html`, or `.pdf`.
+/// Anything else, such as an EPUB file, gives nothing.
+pub fn content_entry(name: &str) -> Option<(&str, ContentKind)> {
+    // The files with file attributes that macOS adds have the same names. The database cannot store NUL.
+    if name.starts_with("__MACOSX/") || name.rsplit('/').next()?.starts_with("._") || name.contains('\0') {
+        return None;
+    }
+    let (stem, ext) = name.rsplit_once('.')?;
+    let kind = match ext.to_ascii_lowercase().as_str() {
+        "html" => ContentKind::Html,
+        "pdf" => ContentKind::Pdf,
+        _ => return None,
+    };
+    let (_, id) = stem.strip_suffix(')')?.rsplit_once(" (")?;
+    (id.len() == 26 && id.bytes().all(|b| b.is_ascii_digit() || b.is_ascii_lowercase())).then_some((id, kind))
+}
+
+/// The entry name for each id. A document with two entries gets the PDF, which is the original file.
+pub fn content_entries<S: AsRef<str>>(names: impl Iterator<Item = S>) -> HashMap<String, String> {
+    let mut out: HashMap<String, String> = HashMap::new();
+    for name in names.take(MAX_CONTENT_ENTRIES) {
+        let name = name.as_ref();
+        if let Some((id, kind)) = content_entry(name) {
+            if kind == ContentKind::Pdf || !out.contains_key(id) {
+                out.insert(id.to_string(), name.to_string());
+            }
+        }
+    }
+    out
+}
+
+/// True if the start of a file looks like the content ZIP of Readwise Reader. For a file that is too large to read whole.
+pub fn starts_like_content(bytes: &[u8]) -> bool {
+    let head = &bytes[..bytes.len().min(1024 * 1024)];
+    if !head.starts_with(b"PK\x03\x04") {
+        return false;
+    }
+    // Each entry has a header of 30 bytes with the length of the name at byte 26, and then the name.
+    head.windows(30).enumerate().filter(|(_, w)| w.starts_with(b"PK\x03\x04")).any(|(i, w)| {
+        let len = u16::from_le_bytes([w[26], w[27]]) as usize;
+        head.get(i + 30..i + 30 + len).is_some_and(|n| content_entry(&String::from_utf8_lossy(n)).is_some())
+    })
+}
+
 // ---------------------------------------------------------------- ZIP (Pocket)
 
 fn parse_zip(bytes: &[u8], max_total: u64) -> Result<Parsed, String> {
@@ -209,6 +273,9 @@ fn parse_zip(bytes: &[u8], max_total: u64) -> Result<Parsed, String> {
     let mut seen = HashSet::new();
     let mut total: u64 = 0;
     let mut formats = vec![];
+    if zip.file_names().take(MAX_ZIP_ENTRIES).flatten().any(|n| content_entry(&n).is_some()) {
+        return Err(CONTENT_ALONE.into());
+    }
     for i in 0..zip.len().min(MAX_ZIP_ENTRIES) {
         let Ok(entry) = zip.by_index(i) else { continue };
         if entry.is_dir() {
@@ -304,6 +371,9 @@ fn parse_csv(text: &str, out: &mut Parsed, seen: &mut HashSet<String>) -> Option
     let selection = cols.find(&["selection"]);
     let folder = cols.find(&["folder"]);
     let favorite = cols.find(&["favorite", "starred", "favourite"]);
+    // Only Readwise Reader has these. The same words in another file can mean something else.
+    let own = |name: &str| if format == Format::Readwise { cols.find(&[name]) } else { None };
+    let (source_id, progress, seen_flag) = (own("id"), own("reading progress"), own("seen"));
 
     for rec in rdr.records() {
         let Ok(rec) = rec else {
@@ -352,6 +422,10 @@ fn parse_csv(text: &str, out: &mut Parsed, seen: &mut HashSet<String>) -> Option
             }
             _ => {}
         }
+        // Readwise Reader gives uploaded books an address of its own: `private://read/<id>`.
+        if format == Format::Readwise && raw_url.to_lowercase().starts_with("private://") {
+            skip = true;
+        }
         if skip {
             out.ignored += 1;
             continue;
@@ -359,6 +433,13 @@ fn parse_csv(text: &str, out: &mut Parsed, seen: &mut HashSet<String>) -> Option
         let row_title = opt(get(&rec, title));
         let row_date = parse_date(get(&rec, date));
         let row_image = opt(get(&rec, image));
+        let row_id = opt(get(&rec, source_id));
+        let row_progress = get(&rec, progress).parse::<f64>().ok().filter(|p| p.is_finite()).map(|p| p.clamp(0.0, 1.0));
+        let row_seen = match get(&rec, seen_flag).to_lowercase().as_str() {
+            "true" => Some(true),
+            "false" => Some(false),
+            _ => None,
+        };
         out.push_item(seen, &raw_url, |it| {
             it.title = row_title;
             it.tags = row_tags;
@@ -366,6 +447,9 @@ fn parse_csv(text: &str, out: &mut Parsed, seen: &mut HashSet<String>) -> Option
             it.saved_at = row_date;
             it.place = row_place;
             it.image = row_image;
+            it.source_id = row_id;
+            it.progress = row_progress;
+            it.seen = row_seen;
         });
     }
     Some(format)
@@ -924,6 +1008,92 @@ mod tests {
         assert_eq!(r.items[1].place, Place::Unread);
         assert_eq!(r.items[2].place, Place::Archive);
         assert_eq!(r.items[0].saved_at.unwrap().to_rfc3339(), "2024-02-03T04:05:06+00:00");
+    }
+
+    #[test]
+    fn readwise_reader_csv_as_it_really_is() {
+        let s = "Title,URL,ID,Document tags,Saved date,Reading progress,Location,Seen\n\
+                 The Best Org,https://www.example.com/a,01jj2ee77j04atdj5pccdzq6dn,\"['strategy', 'engineering']\",2025-01-20 18:08:46.321000+00:00,0.9095582025220608,archive,True\n\
+                 New,https://www.example.com/b,01jj2ee77j04atdj5pccdzq6d1,[],2025-01-20 18:08:46+00:00,0,new,False\n\
+                 Short,https://www.example.com/c,01jj2ee77j04atdj5pccdzq6d2,,2025-01-20 18:08:46+00:00,7,shortlist,\n\
+                 Odd,https://www.example.com/d,01jj2ee77j04atdj5pccdzq6d3,,2025-01-20 18:08:46+00:00,NaN,later,maybe\n\
+                 A book,private://read/01jj2ee77j04atdj5pccdzq6d4,01jj2ee77j04atdj5pccdzq6d4,,2025-01-20 18:08:46+00:00,0,new,False\n\
+                 Item,https://www.example.com/e,01jj2ee77j04atdj5pccdzq6d5,,2025-01-20 18:08:46+00:00,0,feed,False\n\
+                 Again,https://www.example.com/a,01jj2ee77j04atdj5pccdzq6d6,,2025-01-20 18:08:46+00:00,0,new,False\n\
+                 No address,,01jj2ee77j04atdj5pccdzq6d7,,2025-01-20 18:08:46+00:00,0,new,False\n";
+        let r = p(s, "export.csv");
+        assert_eq!(r.format, Some(Format::Readwise));
+        assert_eq!((r.items.len(), r.ignored, r.duplicates, r.invalid), (4, 2, 1, 1));
+        let a = &r.items[0];
+        assert_eq!((a.source_id.as_deref(), a.progress, a.seen), (Some("01jj2ee77j04atdj5pccdzq6dn"), Some(0.9095582025220608), Some(true)));
+        assert_eq!((a.tags.join(" "), a.place), ("strategy engineering".into(), Place::Archive));
+        assert_eq!(a.saved_at.unwrap().to_rfc3339(), "2025-01-20T18:08:46.321+00:00");
+        assert_eq!((r.items[1].progress, r.items[1].seen), (Some(0.0), Some(false)));
+        assert_eq!((r.items[2].progress, r.items[2].seen, r.items[2].place), (Some(1.0), None, Place::Shortlist));
+        assert_eq!((r.items[3].progress, r.items[3].seen), (None, None));
+
+        // The same columns in a file of another app are not used.
+        let r = p("url,id,reading progress,seen\nhttps://o.example.com/1,5,0.5,false\nprivate://read/x,6,0,false\n", "other.csv");
+        assert_eq!((r.format, r.ignored, r.invalid), (Some(Format::Csv), 0, 1));
+        assert_eq!((&r.items[0].source_id, r.items[0].progress, r.items[0].seen), (&None, None, None));
+    }
+
+    const ID: &str = "01jj2ee77j04atdj5pccdzq6dn";
+
+    #[test]
+    fn names_in_a_content_zip() {
+        use ContentKind::{Html, Pdf};
+        for (name, kind) in [
+            (format!("Library/The Best Org ({ID}).html"), Html),
+            (format!("Feed/An item ({ID}).HTML"), Html),
+            (format!("Library/Paper (final) v1.2 ({ID}).pdf"), Pdf),
+            (format!("Reader/Library/ÅÄÖ 日本 ({ID}).Pdf"), Pdf),
+            (format!(" ({ID}).html"), Html),
+        ] {
+            assert_eq!(content_entry(&name), Some((ID, kind)), "{name}");
+        }
+        for name in [
+            format!("Library/Book ({ID}).epub"),
+            format!("Library/No space({ID}).html"),
+            format!("Library/No brackets {ID}.html"),
+            format!("Library/Upper ({}).html", ID.to_uppercase()),
+            format!("Library/Long ({ID}0).html"),
+            "Library/Short (01jj2ee77j).html".into(),
+            "Library/Letters (ååååååååååååå).html".into(),
+            format!("Library/After ({ID}) x.html"),
+            format!("Library/Dir ({ID}).html/"),
+            format!("__MACOSX/Library/._A ({ID}).html"),
+            format!("Library/._A ({ID}).html"),
+            format!("Library/N\0 ({ID}).html"),
+            "part_000000.csv".into(),
+            String::new(),
+        ] {
+            assert_eq!(content_entry(&name), None, "{name}");
+        }
+        let (html, pdf) = (format!("Library/A ({ID}).html"), format!("Library/A ({ID}).pdf"));
+        for names in [[&html, &pdf], [&pdf, &html]] {
+            assert_eq!(content_entries(names.iter()), HashMap::from([(ID.to_string(), pdf.clone())]));
+        }
+    }
+
+    #[test]
+    fn a_content_zip_alone_says_what_is_missing() {
+        use std::io::Write;
+        let zip_of = |names: &[String]| {
+            let mut z = zip::ZipWriter::new(std::io::Cursor::new(vec![]));
+            for n in names {
+                z.start_file(n.as_str(), zip::write::SimpleFileOptions::default()).unwrap();
+                // Without the check, this page would be read as a list of bookmarks.
+                z.write_all(b"<html><body><a href=\"https://x.example.com\">x</a></body></html>").unwrap();
+            }
+            z.finish().unwrap().into_inner()
+        };
+        let content = zip_of(&[format!("Library/Book ({ID}).epub"), format!("Library/A ({ID}).html")]);
+        assert_eq!(parse(&content, "content.zip").unwrap_err(), CONTENT_ALONE);
+        assert!(starts_like_content(&content) && starts_like_content(&content[..content.len() / 2]));
+        let pocket = zip_of(&["ril_export.html".into()]);
+        assert!(parse(&pocket, "pocket.zip").is_ok() && !starts_like_content(&pocket));
+        assert!(!starts_like_content(b"PK\x03\x04") && !starts_like_content(b""));
     }
 
     #[test]

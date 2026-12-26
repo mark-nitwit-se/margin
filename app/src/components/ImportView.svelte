@@ -1,26 +1,33 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { api } from '../lib/api';
   import { app, LOCATION_LABEL } from '../lib/state.svelte';
   import type { ImportRecord, ImportSummary, Location } from '../lib/types';
-  import { relativeDate } from '../lib/util';
+  import { fileSize, relativeDate } from '../lib/util';
   import { FileUp, ListFilter, RotateCw, Trash2 } from '@lucide/svelte';
 
   const sources: [string, string][] = [
     ['Pocket', 'The ZIP file from the Pocket export, a CSV file from it, or an older ril_export.html.'],
     ['Instapaper', 'Settings, then Export: download the CSV file.'],
     ['Raindrop.io', 'Settings, then Export: choose CSV.'],
-    ['Readwise Reader', 'Command palette, then Generate CSV export. Feed items are left out.'],
+    ['Readwise Reader', 'Command palette, then Generate CSV export. Choose the ZIP file with the content of your library together with it, and Margin takes the pages and PDFs from there. Feed items and books are left out.'],
     ['Feed readers', 'Feedly, Inoreader, NetNewsWire and others: export your subscriptions as OPML.'],
     ['Browsers', 'Export your bookmarks as an HTML file.'],
     ['Other apps', 'A CSV file with a url column, or a text file with one link on each line.'],
   ];
 
+  /** The limits of the server. An upload that it would refuse does not have to start. */
+  const MAX_FILE = 50 * 1024 * 1024;
+  const MAX_CONTENT = 2 * 1024 * 1024 * 1024;
+
   let fileInput = $state<HTMLInputElement>();
   let file = $state<File | null>(null);
+  /** The ZIP file with the content of a Readwise Reader export. */
+  let content = $state<File | null>(null);
   let summary = $state<ImportSummary | null>(null);
   let location = $state<Location>(app.saveLocation);
   let busy = $state(false);
+  let importing = $state(false);
   let error = $state('');
   let over = $state(false);
 
@@ -31,22 +38,47 @@
     app.loadImports();
   });
 
-  // A file dropped on the window while the app shows any screen arrives here.
+  // Files dropped on the window while the app shows any screen arrive here.
   $effect(() => {
-    const f = app.importFile;
-    if (f) {
-      app.importFile = null;
-      review(f);
+    const files = app.importFiles;
+    if (files.length) {
+      app.importFiles = [];
+      untrack(() => choose(files));
     }
   });
 
-  async function review(f: File) {
+  const named = (f: File, ending: string) => f.name.toLowerCase().endsWith(ending);
+
+  /** One export file, or the CSV and the ZIP file of Readwise Reader. */
+  function choose(files: File[]) {
+    if (!files.length) return;
+    if (importing) {
+      app.toast('Wait until the import is finished');
+      return;
+    }
+    const csv = files.find((f) => named(f, '.csv'));
+    const zip = files.find((f) => named(f, '.zip'));
+    cancel();
+    if (files.length === 2 && csv && zip) {
+      if (zip.size > MAX_CONTENT) error = `This ZIP file is too large (${fileSize(zip.size)}). Margin accepts files with content up to 2 GB.`;
+      else review(csv, zip);
+    } else if (files.length > 1) {
+      error = 'Choose one file. Only the CSV and the ZIP file of Readwise Reader go together.';
+    } else if (zip && zip.size > MAX_FILE) {
+      error = 'This ZIP file is too large for a list of links. If it has the content of Readwise Reader, choose it together with the CSV export.';
+    } else review(files[0]);
+  }
+
+  async function review(f: File, zip: File | null = null) {
     file = f;
+    content = zip;
     summary = null;
     error = '';
     busy = true;
     try {
-      summary = await api.importFile(f, { location, locations: app.locations, dryRun: true });
+      const found = await api.importFile(f, { location, locations: app.locations, dryRun: true });
+      if (zip && found.format !== 'readwise') error = 'A ZIP file with content only goes together with the CSV export of Readwise Reader.';
+      else summary = found;
     } catch (e) {
       error = (e as Error).message;
     } finally {
@@ -57,22 +89,23 @@
   // The sample shows where unread links go, so it follows the choice of location.
   async function changeLocation(loc: Location) {
     location = loc;
-    if (file && summary) await review(file);
+    if (file && summary) await review(file, content);
   }
 
   function cancel() {
     file = null;
+    content = null;
     summary = null;
     error = '';
   }
 
   async function run() {
     if (!file || !summary || busy) return;
-    busy = true;
+    busy = importing = true;
     try {
-      const done = await api.importFile(file, { location, locations: app.locations, dryRun: false });
+      const done = await api.importFile(file, { location, locations: app.locations, dryRun: false, content });
       const parts = [done.links ? plural(done.links, 'link') : '', done.feeds ? plural(done.feeds, 'feed') : ''].filter(Boolean);
-      app.toast(`Imported ${parts.join(' and ')}`);
+      app.toast(`Imported ${parts.join(' and ')}${done.with_content ? `, ${n(done.with_content)} from the ZIP file` : ''}`);
       cancel();
       await app.loadImports();
       app.refreshMeta();
@@ -80,7 +113,7 @@
     } catch (e) {
       error = (e as Error).message;
     } finally {
-      busy = false;
+      busy = importing = false;
     }
   }
 
@@ -94,8 +127,7 @@
     e.preventDefault();
     e.stopPropagation();
     over = false;
-    const f = e.dataTransfer?.files[0];
-    if (f) review(f);
+    choose(Array.from(e.dataTransfer?.files ?? []));
   }
 
   async function retryFailed(r: ImportRecord) {
@@ -150,17 +182,19 @@
       >
         <FileUp size={22} />
         <strong>Drop an export file here</strong>
-        <button class="btn primary" onclick={() => fileInput?.click()}>Choose a file</button>
+        <button class="btn primary" onclick={() => fileInput?.click()}>Choose files</button>
+        {#if error}<div class="err">{error}</div>{/if}
       </div>
       <input
         bind:this={fileInput}
         type="file"
+        multiple
         accept=".zip,.csv,.html,.htm,.opml,.xml,.txt,text/csv,text/plain,text/html,application/zip"
         hidden
         onchange={(e) => {
-          const f = e.currentTarget.files?.[0];
+          const files = Array.from(e.currentTarget.files ?? []);
           e.currentTarget.value = '';
-          if (f) review(f);
+          choose(files);
         }}
       />
       <h2>Supported sources</h2>
@@ -177,6 +211,12 @@
           <span class="chip">{summary?.label ?? 'Reading'}</span>
           <span class="name">{file.name}</span>
         </div>
+        {#if content}
+          <div class="file">
+            <span class="chip">Content</span>
+            <span class="name">{content.name}, {fileSize(content.size)}</span>
+          </div>
+        {/if}
         {#if error}
           <div class="err">{error}</div>
           <div class="buttons"><button class="btn" onclick={cancel}>Choose another file</button></div>
@@ -192,12 +232,13 @@
             {/if}
           </div>
           <ul class="notes">
+            {#if content}<li>Pages and PDFs come from the ZIP file. Margin reads links that are not in it from the web.</li>{/if}
             {#if summary.archived}<li>{plural(summary.archived, 'link')} {summary.archived === 1 ? 'goes' : 'go'} to the Archive, as in the file.</li>{/if}
             {#if summary.existing_links}<li>{plural(summary.existing_links, 'link')} {summary.existing_links === 1 ? 'is' : 'are'} in Margin already. Margin leaves {summary.existing_links === 1 ? 'it' : 'them'} as {summary.existing_links === 1 ? 'it is' : 'they are'}.</li>{/if}
             {#if summary.existing_feeds}<li>You subscribe to {plural(summary.existing_feeds, 'feed')} already.</li>{/if}
             {#if summary.duplicates}<li>{plural(summary.duplicates, 'row')} {summary.duplicates === 1 ? 'repeats' : 'repeat'} an earlier row of the file.</li>{/if}
             {#if summary.invalid}<li>{plural(summary.invalid, 'row')} {summary.invalid === 1 ? 'has' : 'have'} no valid web address and {summary.invalid === 1 ? 'is' : 'are'} skipped.</li>{/if}
-            {#if summary.ignored}<li>{plural(summary.ignored, 'feed item')} {summary.ignored === 1 ? 'is' : 'are'} skipped.</li>{/if}
+            {#if summary.ignored}<li>{plural(summary.ignored, 'feed item or book', 'feed items and books')} {summary.ignored === 1 ? 'is' : 'are'} skipped.</li>{/if}
           </ul>
 
           {#if summary.sample.length}
@@ -239,7 +280,7 @@
             </label>
           {/if}
           <div class="buttons">
-            <button class="btn primary" onclick={run} disabled={busy || (!summary.links && !summary.feeds)}>{busy ? 'Importing…' : action}</button>
+            <button class="btn primary" onclick={run} disabled={busy || (!summary.links && !summary.feeds)}>{importing ? (content ? 'Uploading…' : 'Importing…') : action}</button>
             <button class="btn" onclick={cancel} disabled={busy}>Cancel</button>
           </div>
         {/if}

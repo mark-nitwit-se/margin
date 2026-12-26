@@ -94,6 +94,8 @@ export interface ImportSummary {
   sample: { url: string; title: string | null; tags: string[]; location: Location; saved_at: string | null }[];
   sample_feeds: { url: string; title: string | null; folder: string | null }[];
   import_id?: number;
+  /** How many of the links get their content from the ZIP file. Only after an import with one. */
+  with_content?: number;
 }
 
 /** A past import, with live counts of its documents. */

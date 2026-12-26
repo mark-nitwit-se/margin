@@ -16,7 +16,7 @@
 //! (`state.jobs.notify_one()`) after the commit, not before: it cannot see the job until then.
 
 use crate::auth::UserId;
-use crate::{db, feeds, import, net, parser, pdf, AppState};
+use crate::{content, db, feeds, import, net, parser, pdf, AppState};
 use chrono::{DateTime, Duration, Utc};
 use serde_json::{json, Value};
 use sqlx::PgConnection;
@@ -26,6 +26,8 @@ pub const FETCH_ARTICLE: &str = "fetch_article";
 pub const EXTRACT_PDF: &str = "extract_pdf";
 /// Fetches one feed and stores its newest entries. Used for subscriptions that come from an import.
 pub const REFRESH_FEED: &str = "refresh_feed";
+/// Reads one document from the content ZIP of its import, and does not touch the network.
+pub const IMPORT_CONTENT: &str = "import_content";
 
 /// Jobs with a lower number run first.
 pub const PRIORITY_NORMAL: i64 = 0;
@@ -95,11 +97,16 @@ pub async fn enqueue_with(
 
 /// Adds a `fetch_article` job with low priority for each document, in this order.
 pub async fn enqueue_articles(conn: &mut PgConnection, user: &UserId, ids: &[String], payloads: &[Option<Value>], now: DateTime<Utc>) -> sqlx::Result<()> {
+    enqueue_many(conn, user, FETCH_ARTICLE, ids, payloads, now).await
+}
+
+/// Adds a job of this kind with low priority for each document, in this order.
+pub async fn enqueue_many(conn: &mut PgConnection, user: &UserId, kind: &str, ids: &[String], payloads: &[Option<Value>], now: DateTime<Utc>) -> sqlx::Result<()> {
     sqlx::query(
         "INSERT INTO jobs (kind, doc_id, priority, payload, run_after, created_at, user_id)
          SELECT $1, id, $2, payload, $3, $3, $6 FROM unnest($4::text[], $5::jsonb[]) WITH ORDINALITY AS n (id, payload, place) ORDER BY place",
     )
-    .bind(FETCH_ARTICLE)
+    .bind(kind)
     .bind(PRIORITY_LOW)
     .bind(now)
     .bind(ids)
@@ -307,6 +314,9 @@ pub async fn run_worker(state: AppState, config: Config, mut stop: tokio::sync::
                 }
             }
         }
+        if job.kind == IMPORT_CONTENT {
+            content::remove_finished(&state).await;
+        }
     }
 }
 
@@ -391,6 +401,7 @@ async fn run_job(state: &AppState, config: &Config, job: &Job) -> Outcome {
         FETCH_ARTICLE => fetch_article(state, job).await,
         EXTRACT_PDF => extract_pdf(state, config, job).await,
         REFRESH_FEED => refresh_feed(state, job).await,
+        IMPORT_CONTENT => import_content(state, job).await,
         other => Outcome::Fail(format!("Margin does not know the job \"{other}\".")),
     }
 }
@@ -557,6 +568,115 @@ async fn refresh_feed(state: &AppState, job: &Job) -> Outcome {
     }
 }
 
+/// Gives a document its content from the ZIP of its import. What the ZIP cannot give is fetched from the web.
+async fn import_content(state: &AppState, job: &Job) -> Outcome {
+    // The import of the document's own user: the database makes sure of it, and the query asks for it too.
+    let row: sqlx::Result<Option<(UserId, Option<String>)>> = sqlx::query_as(
+        "SELECT d.user_id, i.content_path FROM documents d LEFT JOIN imports i ON i.id = d.import_id AND i.user_id = d.user_id
+         WHERE d.id = $1 AND d.deleted_at IS NULL",
+    )
+    .bind(job.doc())
+    .fetch_optional(&state.db)
+    .await;
+    let (user, zip) = match row {
+        Ok(Some(r)) => r,
+        Ok(None) => return Outcome::Done(Some("the document was deleted".into())),
+        Err(e) => return Outcome::Retry(format!("Margin could not read its database ({e}).")),
+    };
+    let entry = job.payload.as_ref().and_then(|p| p["entry"].as_str()).map(String::from);
+    let (Some(zip), Some(entry)) = (zip, entry) else { return fetch_instead(state, job, &user, "the ZIP file is gone").await };
+
+    let folder = crate::api::user_folder(&user);
+    let rel = format!("{folder}/{}.pdf", job.doc());
+    let (zip, folder, pdf) = (state.data_dir.join(zip), state.data_dir.join(folder), state.data_dir.join(&rel));
+    // Files and HTML are blocking work. It runs off the async threads.
+    let read = tokio::task::spawn_blocking(move || content::read(&zip, &entry, &folder, &pdf)).await;
+    let stored = match read {
+        Ok(Ok(content::Content::Page(page))) => store_page(state, job, page).await,
+        Ok(Ok(content::Content::Pdf(size))) => {
+            let stored = store_pdf_file(state, job, &user, &rel, size).await;
+            if !matches!(stored, Ok(None)) {
+                // No document points to the file.
+                crate::api::remove_files(state, [Some(rel)]).await;
+            }
+            stored
+        }
+        Ok(Err(content::ReadError::Entry(why))) => return fetch_instead(state, job, &user, &why).await,
+        Ok(Err(content::ReadError::Disk(e))) => return Outcome::Retry(format!("Margin could not store the file ({e}).")),
+        Err(e) => {
+            tracing::warn!("could not read the imported content of {}: {e}", job.doc());
+            return fetch_instead(state, job, &user, "the content could not be read").await;
+        }
+    };
+    match stored {
+        Ok(note) => Outcome::Done(note),
+        Err(e) => Outcome::Retry(format!("Margin could not store the document ({e}).")),
+    }
+}
+
+/// Stores a page from the ZIP, and the end of the job in the same transaction. The title from the CSV stays.
+/// Returns a note if the document is gone.
+async fn store_page(state: &AppState, job: &Job, page: content::Page) -> sqlx::Result<Option<String>> {
+    let mut tx = state.db.begin().await?;
+    let Some(title) = lock_title(&mut tx, job.doc()).await? else { return Ok(Some("the document was deleted".into())) };
+    let author: Option<String> = sqlx::query_scalar(
+        "UPDATE documents SET content_html = $1, word_count = $2, excerpt = $3, image_url = coalesce($4, image_url), status = 'ready', error = NULL,
+            updated_at = $5 WHERE id = $6 RETURNING author",
+    )
+    .bind(&page.html)
+    .bind(page.text.split_whitespace().count() as i64)
+    .bind(parser::excerpt_of(&page.text, 280))
+    .bind(&page.image)
+    .bind(db::now())
+    .bind(job.doc())
+    .fetch_one(&mut *tx)
+    .await?;
+    db::index_doc(&mut tx, job.doc(), &title, author.as_deref(), &page.text).await?;
+    complete(&mut tx, job.id, None, Utc::now()).await?;
+    tx.commit().await?;
+    Ok(None)
+}
+
+/// Makes the document a PDF with this file, and queues the job that reads its text. The document stays `processing`.
+/// Returns a note if the document is gone.
+async fn store_pdf_file(state: &AppState, job: &Job, user: &UserId, rel: &str, size: u64) -> sqlx::Result<Option<String>> {
+    let mut tx = state.db.begin().await?;
+    let Some(title) = lock_title(&mut tx, job.doc()).await? else { return Ok(Some("the document was deleted".into())) };
+    let url: Option<String> = sqlx::query_scalar("UPDATE documents SET category = 'pdf', file_path = $1, file_size = $2, updated_at = $3 WHERE id = $4 RETURNING url")
+        .bind(rel)
+        .bind(size as i64)
+        .bind(db::now())
+        .bind(job.doc())
+        .fetch_one(&mut *tx)
+        .await?;
+    let payload = imported_pdf_payload(&title, url.as_deref());
+    enqueue_with(&mut tx, user, EXTRACT_PDF, Target::Doc(job.doc()), Some(&payload), PRIORITY_LOW, Utc::now()).await?;
+    complete(&mut tx, job.id, None, Utc::now()).await?;
+    tx.commit().await?;
+    Ok(None)
+}
+
+/// Queues the fetch from the web that the document would have had without the ZIP, and ends this job.
+async fn fetch_instead(state: &AppState, job: &Job, user: &UserId, why: &str) -> Outcome {
+    let work = async {
+        let mut tx = state.db.begin().await?;
+        if lock_title(&mut tx, job.doc()).await?.is_none() {
+            return Ok("the document was deleted".to_string());
+        }
+        // The title from the CSV, so that a title that the user gave in the meantime stays.
+        let payload = job.first_title().map(|t| article_payload(&t));
+        enqueue_with(&mut tx, user, FETCH_ARTICLE, Target::Doc(job.doc()), payload.as_ref(), PRIORITY_LOW, Utc::now()).await?;
+        let note = format!("{why}: fetched from the web instead");
+        complete(&mut tx, job.id, Some(&note), Utc::now()).await?;
+        tx.commit().await?;
+        Ok::<String, sqlx::Error>(note)
+    };
+    match work.await {
+        Ok(note) => Outcome::Done(Some(note)),
+        Err(e) => Outcome::Retry(format!("Margin could not read its database ({e}).")),
+    }
+}
+
 /// What the `extract-pdf` subcommand prints.
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct PdfOutput {
@@ -660,7 +780,8 @@ async fn store_pdf_text(state: &AppState, job: &Job, title: &str, text: pdf::Pdf
     let mut tx = state.db.begin().await?;
     let Some(current) = lock_title(&mut tx, job.doc()).await? else { return Ok(Some("the document was deleted".into())) };
     // The title from the PDF replaces the file name, but not a title that the user changed.
-    let unchanged = job.first_title().map_or(current == title, |f| f == current);
+    let keep = job.payload.as_ref().is_some_and(|p| p["keep_title"] == true);
+    let unchanged = !keep && job.first_title().map_or(current == title, |f| f == current);
     let new_title = match &text.title {
         Some(t) if unchanged => t.clone(),
         _ => current,
@@ -695,6 +816,16 @@ async fn pdf_without_text(state: &AppState, job: &Job, note: &str) -> Outcome {
 /// The payload of an `extract_pdf` job: the title the document had when the job was added.
 pub fn pdf_payload(title: &str) -> Value {
     json!({ "title": title })
+}
+
+/// The same for a PDF from an import. Its title comes from the import file and stays, unless it is only the address.
+pub fn imported_pdf_payload(title: &str, url: Option<&str>) -> Value {
+    json!({ "title": title, "keep_title": url != Some(title) })
+}
+
+/// The payload of an `import_content` job: the name in the ZIP, and the title from the import file.
+pub fn content_payload(entry: &str, title: Option<&str>) -> Value {
+    json!({ "entry": entry, "title": title })
 }
 
 #[cfg(test)]
@@ -878,6 +1009,32 @@ mod tests {
         assert_eq!(article_title("Renamed", url, Some("From file"), "Page"), "Renamed");
         // A page with no title keeps what the document has.
         assert_eq!(article_title("From file", url, Some("From file"), "  "), "From file");
+    }
+
+    /// The title of a PDF after its text was read. The PDF itself says "From the PDF".
+    #[tokio::test]
+    async fn the_title_of_a_pdf_replaces_a_file_name_but_not_an_imported_title() {
+        let db = db().await;
+        let state = crate::testdb::state(&db);
+        let url = "https://x.example.com/a.pdf";
+        for (title, payload, expected) in [
+            ("file name", pdf_payload("file name"), "From the PDF"),
+            ("Renamed", pdf_payload("file name"), "Renamed"),
+            ("From the CSV", imported_pdf_payload("From the CSV", Some(url)), "From the CSV"),
+            (url, imported_pdf_payload(url, Some(url)), "From the PDF"),
+        ] {
+            sqlx::query("UPDATE documents SET title = $1 WHERE id = 'a'").bind(title).execute(&db.pool).await.unwrap();
+            let job = {
+                let conn = &mut *db.pool.acquire().await.unwrap();
+                enqueue(conn, &db.owner, EXTRACT_PDF, "a", Some(&payload), t0()).await.unwrap();
+                claim_next(conn, t0()).await.unwrap().unwrap()
+            };
+            let text = pdf::PdfText { title: Some("From the PDF".into()), text: "words".into() };
+            assert_eq!(store_pdf_text(&state, &job, title, text).await.unwrap(), None);
+            let now: String = sqlx::query_scalar("SELECT title FROM documents WHERE id = 'a'").fetch_one(&db.pool).await.unwrap();
+            assert_eq!(now, expected);
+        }
+        let _ = std::fs::remove_dir_all(&state.data_dir);
     }
 
     #[test]

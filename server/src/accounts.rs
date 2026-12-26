@@ -459,10 +459,12 @@ async fn remove_user(state: &AppState, id: &UserId) -> ApiResult<()> {
     };
     crate::api::remove_files(state, files).await;
     // Newer files are in a folder of the user. This also takes a file that arrived a moment ago.
-    let dir = state.data_dir.join(crate::api::user_folder(id));
-    if let Err(e) = tokio::fs::remove_dir_all(&dir).await {
-        if e.kind() != std::io::ErrorKind::NotFound {
-            tracing::warn!("could not delete the folder {}: {e}", dir.display());
+    for folder in [crate::api::user_folder(id), crate::content::user_folder(id)] {
+        let dir = state.data_dir.join(folder);
+        if let Err(e) = tokio::fs::remove_dir_all(&dir).await {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                tracing::warn!("could not delete the folder {}: {e}", dir.display());
+            }
         }
     }
     tracing::info!("a user was deleted");

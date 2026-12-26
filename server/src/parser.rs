@@ -61,6 +61,12 @@ pub fn sanitize(html: &str) -> String {
         .to_string()
 }
 
+/// What is inside `<body>`. A document without one, such as a piece of HTML, gives all of its content, but not
+/// what belongs in the head: the sanitizer would keep the text of `<title>`.
+pub fn body_of(html: &str) -> String {
+    Document::from(html).select("body").inner_html().to_string()
+}
+
 pub fn html_to_text(html: &str) -> String {
     let doc = Document::from(html);
     let text = doc.select("body").text().to_string();
