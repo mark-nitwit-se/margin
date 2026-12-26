@@ -106,6 +106,16 @@ GitHub runs the server tests, `svelte-check`, `pnpm test` and `pnpm build` on ea
 
 On this machine a hook blocks type checks, tests and builds unless the Bash timeout is 600000. Run them one at a time, never in parallel.
 
+## The machine you work on
+
+A developer can have their own library and a real installation on the same machine as your tests. What runs where, and what you must never touch, is in `CLAUDE.local.md`, which is not in the repository. Read it before you start a server or a container. Without that file, ask before you touch a database, a container or a Compose project that you did not start.
+
+- The dev server (`cargo run`, port 7878, database `margin` in the dev Postgres) can hold a real library. Take a `pg_dump` before a new migration first runs on it. Start and stop it with the preview tools.
+- Your tests use their own names (see "How to test") and are removed afterwards.
+- Never run a global Docker clean-up (`docker system prune` and the like), and never touch a container that you did not start.
+- Docker Desktop may have only 4 GB of memory. The image build uses 2 build jobs for that reason.
+- The preview servers stop when the app closes the Browser pane. Check that the server runs before you test.
+
 ## How to test
 
 - **Server tests** need the dev Postgres. Each test gets a schema of its own (`testdb.rs`), so they run in parallel and leave nothing.
@@ -196,7 +206,7 @@ A brief that worked well has these parts:
 
 - **Read first:** the files and docs to read, by path.
 - **Design:** the decisions that are made, numbered, and where the sub-agent may choose (it must report each choice).
-- **Hard limits:** what it must not touch (see "What runs on the owner's Mac"), no commit, no push.
+- **Hard limits:** what it must not touch (see `CLAUDE.local.md`), no commit, no push.
 - **Verify:** the exact checks, with numbers to measure, and what to do in the browser.
 - **Report:** files changed, choices, what was verified and how, what was not verified, and what is left running. Ask it to be exact about failures.
 
@@ -225,4 +235,4 @@ What made this loop work better (learned over six features in a row):
 
 ## Git
 
-The remote `origin` is the private repository `mark-nitwit-se/margin` on GitHub. The branch is `master`. Push to `origin` after each commit. Never commit `.env`, `./data`, `./margin-data` or `./backups`; `.gitignore` covers them.
+The repository is public on GitHub. The branch is `master`. Push to `origin` after each commit. Never commit `.env`, `./data`, `./margin-data` or `./backups`; `.gitignore` covers them.

@@ -101,5 +101,4 @@ The product reference is `docs/readwise-reader-analysis.md`: an analysis of the 
 - Where the public server runs (a container host with managed Postgres is the likely answer).
 - The licence. The Cargo files say `AGPL-3.0-or-later` (BookOrbit uses AGPL); the owner has not confirmed it and there is no LICENSE file.
 - The final name.
-- The commit author address. The history has the owner's work address. Decide before the repository becomes public.
 - Text to speech without AI voices, and a daily review of highlights: in scope or not.
