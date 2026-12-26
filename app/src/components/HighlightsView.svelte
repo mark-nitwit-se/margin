@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { untrack } from 'svelte';
   import { api } from '../lib/api';
   import { app } from '../lib/state.svelte';
   import type { Highlight } from '../lib/types';
@@ -13,14 +13,37 @@
     all.filter((h) => !q.trim() || `${h.text} ${h.note ?? ''} ${h.doc_title ?? ''}`.toLowerCase().includes(q.trim().toLowerCase())),
   );
 
-  onMount(async () => {
+  /** The filter is in the view, so that it is still there after a look at a document. */
+  const tag = $derived(app.view.kind === 'highlights' ? app.view.tag : undefined);
+  /** The most used tags first. The chosen one stays when its last highlight lost it, so that the user sees what is chosen. */
+  const tags = $derived.by(() => {
+    const used = [...app.highlightTags].sort((a, b) => b.count - a.count);
+    return tag === undefined || used.some((t) => t.name === tag) ? used : [{ name: tag, count: 0 }, ...used];
+  });
+
+  let asked = 0;
+  $effect(() => {
+    const wanted = tag;
+    untrack(() => load(wanted));
+  });
+
+  async function load(wanted: string | undefined) {
+    const id = ++asked;
+    app.loadHighlightTags();
     try {
-      all = await api.allHighlights();
+      const answer = await api.allHighlights(wanted);
+      if (id !== asked) return;
+      all = answer;
     } catch (e) {
+      if (id !== asked) return;
+      // Not the highlights of the tag from before.
+      all = [];
       app.error(e);
     }
     loaded = true;
-  });
+  }
+
+  const choose = (name?: string) => (app.view = { kind: 'highlights', ...(name !== undefined && { tag: name }) });
 </script>
 
 <div class="view card">
@@ -32,16 +55,33 @@
     <input class="input" bind:value={q} placeholder="Filter highlights…" />
     <span class="n">{shown.length}</span>
   </header>
+  {#if tags.length}
+    <div class="tags scroll-x" role="group" aria-label="Filter by a tag">
+      <button class={[tag === undefined && 'on']} aria-pressed={tag === undefined} onclick={() => choose()}>All</button>
+      {#each tags as t (t.name)}
+        <button class={[t.name === tag && 'on']} aria-pressed={t.name === tag} onclick={() => choose(t.name === tag ? undefined : t.name)}><span>{t.name}</span> <b>{t.count}</b></button>
+      {/each}
+    </div>
+  {/if}
   <div class="rows">
     {#each shown as h (h.id)}
       <button class="h hl-{h.color}" onclick={() => (app.openDocId = h.doc_id)}>
         <span class="text">{h.text}</span>
         {#if h.note}<span class="note">{h.note}</span>{/if}
+        {#if h.tags.length}
+          <span class="chips">{#each h.tags as name (name)}<span class="chip"><span>{name}</span></span>{/each}</span>
+        {/if}
         <span class="meta">{h.doc_title} · {relativeDate(h.created_at)}</span>
       </button>
     {:else}
       {#if loaded}
-        <div class="empty"><strong>No highlights</strong><span>Select text in a document to highlight it.</span></div>
+        <div class="empty">
+          {#if tag !== undefined && !all.length}
+            <strong>No highlights with this tag</strong><button class="btn" onclick={() => choose()}>Show all highlights</button>
+          {:else}
+            <strong>No highlights</strong><span>Select text in a document to highlight it.</span>
+          {/if}
+        </div>
       {/if}
     {/each}
   </div>
@@ -75,17 +115,66 @@
     color: var(--faint);
     font-weight: 650;
   }
+  .tags {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    max-height: 104px;
+    overflow-y: auto;
+    padding: 10px 18px;
+    border-bottom: 1px solid var(--border);
+  }
+  .tags button {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    max-width: 260px;
+    height: 26px;
+    padding: 0 10px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    color: var(--muted);
+    font-size: 12px;
+    font-weight: 600;
+  }
+  .tags button.on {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+  .tags b {
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+  }
+  .tags button span,
+  .chip span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    min-width: 0;
+  }
+  .chip {
+    max-width: 100%;
+  }
   .rows {
     flex: 1;
     overflow-y: auto;
     padding: 16px 18px;
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
+    /* On a touch screen a button has a smallest height, and rows of buttons would shrink to it. */
+    grid-auto-rows: max-content;
     gap: 12px;
     align-content: start;
   }
   .h {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 8px;
     align-content: start;
     text-align: left;
@@ -125,6 +214,13 @@
     }
     .input {
       max-width: none;
+    }
+    .tags {
+      flex-wrap: nowrap;
+      padding: 8px 12px;
+    }
+    .tags button {
+      height: 40px;
     }
     .rows {
       padding: 12px;

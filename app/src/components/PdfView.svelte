@@ -2,6 +2,7 @@
   import { onMount, untrack, type Snippet } from 'svelte';
   import type { PDFDocumentLoadingTask, PDFDocumentProxy, RenderTask, TextLayer } from 'pdfjs-dist';
   import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
+  import { PdfFinder, type Finder, type FindState } from '../lib/find';
   import { cleanText, pageModel, paintLayer, rangeAnchors, type PageAnchor } from '../lib/pdftext';
   import type { Highlight } from '../lib/types';
 
@@ -64,6 +65,10 @@
   let ready = false;
   let lastWidth = 0;
   let rerenderTimer: ReturnType<typeof setTimeout>;
+  let finder: PdfFinder | null = null;
+  /** Gives the number of pages when the PDF is open, or 0 if it does not open. */
+  let setOpened: (pages: number) => void;
+  const opened = new Promise<number>((done) => (setOpened = done));
 
   const asset = (path: string) => new URL(`/pdfjs/${path}/`, location.href).href;
 
@@ -118,6 +123,7 @@
         loading = false;
         if (initialProgress > 0.001) scrollEl.scrollTop = initialProgress * (scrollEl.scrollHeight - scrollEl.clientHeight);
         updatePageNum();
+        setOpened(slots.length);
 
         const bySlot = new Map(slots.map((s) => [s.el as Element, s]));
         io = new IntersectionObserver(
@@ -143,6 +149,7 @@
       } catch (e) {
         if (!destroyed) error = (e as Error).message || 'The PDF did not open.';
         loading = false;
+        setOpened(0);
       }
     })();
 
@@ -168,7 +175,10 @@
   // Paint again when the highlight list changes.
   $effect(() => {
     const list = highlights;
-    untrack(() => slots.forEach((s) => paintSlot(s, list)));
+    untrack(() => {
+      slots.forEach((s) => paintSlot(s, list));
+      finder?.refresh();
+    });
   });
 
   // ------------------------------------------------------------ layout
@@ -256,6 +266,7 @@
       slot.task = null;
       slot.textLayer = null;
       paintSlot(slot, highlights);
+      finder?.refresh();
       for (const done of slot.waiters.splice(0)) done();
     } catch (e) {
       const name = (e as Error)?.name;
@@ -326,18 +337,44 @@
     return layer ? cleanText(pageModel(layer).text.slice(start, end)) : null;
   }
 
-  /** Scrolls to a highlight, renders its page if necessary, and returns its first mark. */
-  export async function reveal(h: Highlight): Promise<HTMLElement | null> {
-    const slot = slots[(h.page ?? 1) - 1];
-    if (!slot || !scrollEl) return null;
-    if (!slot.layer || slot.rendered !== scale) {
+  /** The text layer of a page. If the page is not rendered, this scrolls to it and waits. */
+  async function textLayerOf(slot: Slot): Promise<HTMLElement | null> {
+    if (scrollEl && (!slot.layer || slot.rendered !== scale)) {
       scrollEl.scrollTop = slot.el.offsetTop - PAD;
       await new Promise<void>((resolve) => {
         slot.waiters.push(resolve);
         setTimeout(resolve, 5000);
       });
     }
-    const mark = slot.layer?.querySelector<HTMLElement>(`mark[data-hid="${h.id}"]`) ?? null;
+    return slot.layer;
+  }
+
+  /** The find of this PDF. It keeps the text of the pages, so there is one as long as the PDF is open. */
+  export function find(tell: (state: FindState) => void): Finder {
+    finder ??= new PdfFinder(
+      {
+        opened,
+        text: async (page) => {
+          // The same items as in the text layer, so the offsets are those of `pageModel`.
+          const { items } = await (await pdf!.getPage(page)).getTextContent({ includeMarkedContent: true });
+          return items.map((item) => ('str' in item ? item.str + (item.hasEOL ? '\n' : '') : '')).join('');
+        },
+        top: () => slots.find((s) => s.el.offsetTop + s.el.offsetHeight > (scrollEl?.scrollTop ?? 0))?.num ?? 1,
+        scroller: () => scrollEl,
+        layers: () => slots.flatMap((s): [number, HTMLElement][] => (s.layer ? [[s.num, s.layer]] : [])),
+        layer: (page) => textLayerOf(slots[page - 1]),
+      },
+      tell,
+    );
+    return finder;
+  }
+
+  /** Scrolls to a highlight, renders its page if necessary, and returns its first mark. */
+  export async function reveal(h: Highlight): Promise<HTMLElement | null> {
+    const slot = slots[(h.page ?? 1) - 1];
+    if (!slot || !scrollEl) return null;
+    const layer = await textLayerOf(slot);
+    const mark = layer?.querySelector<HTMLElement>(`mark[data-hid="${h.id}"]`) ?? null;
     mark?.scrollIntoView({ block: 'center', behavior: 'smooth' });
     return mark;
   }

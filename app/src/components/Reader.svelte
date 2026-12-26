@@ -1,17 +1,21 @@
 <script lang="ts">
-  import { onMount, tick, untrack } from 'svelte';
+  import { flushSync, onMount, tick, untrack } from 'svelte';
   import { api, ApiError } from '../lib/api';
+  import { ArticleFinder, isFindSelection, NOTHING, type Finder, type FindState } from '../lib/find';
   import { byPosition, elementOffsets, notebookMarkdown, paint, rangeOffsets } from '../lib/highlight';
   import { prepareArticle, StoredImages } from '../lib/images';
   import { narrow, phone, shortBar, tightBar } from '../lib/layout.svelte';
   import type { PageAnchor } from '../lib/pdftext';
+  import { isFindKey } from '../lib/shortcuts';
   import { app, LOCATION_LABEL, type OpenReader } from '../lib/state.svelte';
   import type { Doc, Highlight, Location } from '../lib/types';
   import { copyText, isTyping, openExternal, publishedInWords, readingTime, relativeDate } from '../lib/util';
   import {
-    Archive, ArrowDown, ArrowLeft, ArrowUp, ALargeSmall, Clock, Copy, Download, Ellipsis, ExternalLink, Highlighter, Inbox, Info, LoaderCircle, Minus, NotebookPen, Pencil, Plus, RotateCw, Star, Trash2,
+    Archive, ArrowDown, ArrowLeft, ArrowUp, ALargeSmall, Clock, Copy, Download, Ellipsis, ExternalLink, Highlighter, Inbox, Info, LoaderCircle, Minus, NotebookPen, Pencil, Plus, RotateCw, Search, Star, Tag, Trash2,
     TriangleAlert, Heart, X, ZoomIn, ZoomOut,
   } from '@lucide/svelte';
+  import FindBar from './FindBar.svelte';
+  import HighlightTags from './HighlightTags.svelte';
   import TagEditor from './TagEditor.svelte';
   import ThemeChoice from './ThemeChoice.svelte';
   import PdfView from './PdfView.svelte';
@@ -37,6 +41,15 @@
   let typeOpen = $state(false);
   let popover = $state<{ hid: string; x: number; y: number } | null>(null);
   let focusIdx = $state(-1);
+  /** The highlight whose tags are edited in the Notebook. */
+  let tagging = $state<string | null>(null);
+  let highlightTagInput = $state<HTMLInputElement>();
+  /** The highlight that was made last, until the user goes to a paragraph. It counts only while it is in view (`madeInView`). */
+  let lastMade: string | null = null;
+  let findOpen = $state(false);
+  let findBar = $state<ReturnType<typeof FindBar>>();
+  let finder = $state.raw<Finder>();
+  let found = $state.raw<FindState>(NOTHING);
 
   let articleEl = $state<HTMLElement>();
   let scrollEl = $state<HTMLElement>();
@@ -67,6 +80,10 @@
       update: (updated) => {
         if (doc) doc = keepText(updated, doc);
       },
+      get canFind() {
+        return canFind;
+      },
+      find: openFind,
     };
     app.reader = handle;
     (async () => {
@@ -86,6 +103,7 @@
       closed = true;
       if (app.reader === handle) app.reader = null;
       storedImages.close();
+      finder?.free();
       clearTimeout(saveTimer);
       clearTimeout(fullTimer);
       if (doc) saveProgress();
@@ -108,8 +126,12 @@
   /** For what the user does. The panel beside the text comes back with the next document. The one over the text does not. */
   function setPanel(to: Panel) {
     panel = to;
+    if (to !== 'notebook') tagging = null;
     if (!narrow.current) localStorage.setItem('margin.panel', to ?? '');
-    else if (to) typeOpen = false;
+    else if (to) {
+      typeOpen = false;
+      closeFind();
+    }
   }
 
   function toggleType() {
@@ -195,6 +217,8 @@
       (el) => !el.querySelector('p, li, blockquote, pre') && (el.textContent ?? '').trim().length > 0,
     );
     blocks[focusIdx]?.classList.add('focused');
+    // The marks of the find were on the old nodes.
+    untrack(() => findOpen && finder?.refresh());
     if (!restored) {
       restored = true;
       tick().then(() => {
@@ -235,6 +259,31 @@
     zoom = Math.round(Math.max(0.5, Math.min(4, z)) * 100) / 100;
   }
 
+  // ------------------------------------------------------------ find in document
+
+  const canFind = $derived(doc?.category === 'pdf' ? !!pdfView : !!articleEl && !!doc?.content_html);
+
+  /** Opens the find bar, or goes back to its field. At once and not after a tick, because iOS opens the keyboard only then. */
+  function openFind() {
+    if (!canFind) return;
+    if (!findOpen) {
+      if (narrow.current) setPanel(null);
+      typeOpen = false;
+      const tell = (state: FindState) => (found = state);
+      finder ??= pdfView?.find(tell) ?? new ArticleFinder(() => articleEl, () => scrollEl, tell);
+      flushSync(() => (findOpen = true));
+    }
+    findBar?.focus();
+  }
+
+  /** Closes the bar. The focus was in it, so the keys of the reader work again. */
+  function closeFind() {
+    if (!findOpen) return;
+    if (findBar?.hasFocus()) (document.activeElement as HTMLElement).blur();
+    findOpen = false;
+    finder?.close();
+  }
+
   // ------------------------------------------------------------ highlights
 
   function fullText(start: number, end: number) {
@@ -258,6 +307,7 @@
       const created = await api.addHighlight(id, { text, start_offset: start, end_offset: end, page: page ?? undefined, note, color, tags, feed_text: feedText });
       await Promise.all(touching.map((h) => api.removeHighlight(h.id)));
       highlights = [...highlights.filter((h) => !touching.includes(h)), created].sort(byPosition);
+      lastMade = created.id;
       return created;
     } catch (e) {
       app.error(e);
@@ -274,11 +324,80 @@
 
   async function patchHighlight(h: Highlight, patch: { note?: string; color?: string }) {
     try {
-      const updated = await api.updateHighlight(h.id, patch);
-      highlights = highlights.map((x) => (x.id === h.id ? updated : x));
+      const { note, color, updated_at } = await api.updateHighlight(h.id, patch);
+      // Only what this changed. The answer can be older than another change, such as new tags.
+      const changed = { updated_at, ...('note' in patch && { note }), ...('color' in patch && { color }) };
+      highlights = highlights.map((x) => (x.id === h.id ? { ...x, ...changed } : x));
     } catch (e) {
       app.error(e);
     }
+  }
+
+  /** The last tags of each highlight that were sent, and those that the server has. */
+  const sentTags = new Map<string, string[]>();
+  const storedTags = new Map<string, string[]>();
+  let tagSaves: Promise<unknown> = Promise.resolve();
+
+  /** Shows the new tags at once, so that a second tag adds to the first one, and saves them in the same order. */
+  function setHighlightTags(h: Highlight, tags: string[]) {
+    // Before the first change, the server has what is shown.
+    if (!storedTags.has(h.id)) storedTags.set(h.id, $state.snapshot(h.tags));
+    const show = (tags: string[]) => (highlights = highlights.map((x) => (x.id === h.id ? { ...x, tags } : x)));
+    sentTags.set(h.id, tags);
+    show(tags);
+    tagSaves = tagSaves.then(async () => {
+      try {
+        const updated = await api.updateHighlight(h.id, { tags });
+        storedTags.set(h.id, updated.tags);
+        if (sentTags.get(h.id) === tags) show(updated.tags);
+        if (!closed) await app.loadHighlightTags();
+      } catch (e) {
+        if (sentTags.get(h.id) === tags) show(storedTags.get(h.id)!);
+        app.error(e);
+      }
+    });
+  }
+
+  /** Opens the tags of a highlight in the Notebook. */
+  function tagHighlight(hid: string) {
+    popover = null;
+    setPanel('notebook');
+    tagging = hid;
+    app.loadHighlightTags();
+    tick().then(() => {
+      highlightTagInput?.focus();
+      highlightTagInput?.closest('.nb')?.scrollIntoView({ block: 'nearest' });
+    });
+  }
+
+  /** The highlight that was made last, if the user still sees it. */
+  function madeInView(): string | null {
+    const view = scrollEl?.getBoundingClientRect();
+    if (!lastMade || !view) return null;
+    const seen = [...scrollEl!.querySelectorAll(`mark[data-hid="${lastMade}"]`)].some((mark) => {
+      const { top, bottom } = mark.getBoundingClientRect();
+      return bottom > view.top && top < view.bottom;
+    });
+    return seen ? lastMade : null;
+  }
+
+  /**
+   * The selection, which becomes a highlight, or else the highlight of the popover, the one that was just made, or that of
+   * the focused paragraph, which gets one.
+   */
+  async function tagCurrent() {
+    const sel = userSelection();
+    if (sel) {
+      const made = await highlightRange(sel.getRangeAt(0));
+      if (made) tagHighlight(made.id);
+      return;
+    }
+    const known = popover?.hid ?? madeInView();
+    if (known && highlights.some((h) => h.id === known)) return tagHighlight(known);
+    const { o, over } = focusedHighlights();
+    if (!o) return setPanel('notebook');
+    const h = over[0] ?? (await addHighlight(o));
+    if (h) tagHighlight(h.id);
   }
 
   function showPopover(hid: string, focusNote = false) {
@@ -295,18 +414,26 @@
     if (focusNote) tick().then(() => popNoteEl?.focus());
   }
 
-  /** Highlights a selection. A PDF selection over several pages makes one highlight per page. */
-  async function highlightRange(range: Range) {
+  /** The text that the user selected. The find can select a match too, and that is not to be highlighted. */
+  function userSelection(): Selection | null {
+    const sel = window.getSelection();
+    return sel && !sel.isCollapsed && (articleEl || pdfView) && !isFindSelection(sel) ? sel : null;
+  }
+
+  /** Highlights a selection. A PDF selection over several pages makes one highlight per page. Gives the last one. */
+  async function highlightRange(range: Range): Promise<Highlight | undefined> {
     const sel = window.getSelection();
     if (pdfView) {
       const anchors: PageAnchor[] = pdfView.anchors(range);
       if (!anchors.length) return;
       sel?.removeAllRanges();
-      for (const a of anchors) await addHighlight(a);
+      let made: Highlight | undefined;
+      for (const a of anchors) made = (await addHighlight(a)) ?? made;
+      return made;
     } else if (articleEl) {
       const o = rangeOffsets(articleEl, range);
       sel?.removeAllRanges();
-      if (o) await addHighlight(o);
+      if (o) return addHighlight(o);
     }
   }
 
@@ -323,9 +450,10 @@
   }
 
   function onSelectionChange() {
+    const ofFind = isFindSelection(window.getSelection());
     if (onButton) return;
     const sel = window.getSelection();
-    const inText = touched && !!sel && !sel.isCollapsed && !!sel.anchorNode?.parentElement?.closest('.article, .textLayer');
+    const inText = touched && !ofFind && !!sel && !sel.isCollapsed && !!sel.anchorNode?.parentElement?.closest('.article, .textLayer');
     touchRange = inText ? sel.getRangeAt(0).cloneRange() : null;
   }
 
@@ -338,8 +466,8 @@
 
   function onMouseUp(e: MouseEvent) {
     if (shortBar.current) typeOpen = false;
-    const sel = window.getSelection();
-    if (sel && !sel.isCollapsed && (articleEl || pdfView)) {
+    const sel = userSelection();
+    if (sel) {
       if (touched) return;
       // Alt or Option selects text without a highlight.
       if (!s.autoHighlight || e.altKey) return;
@@ -362,6 +490,7 @@
   // ------------------------------------------------------------ keyboard
 
   function setFocus(i: number) {
+    lastMade = null;
     blocks[focusIdx]?.classList.remove('focused');
     focusIdx = Math.max(0, Math.min(i, blocks.length - 1));
     const el = blocks[focusIdx];
@@ -385,8 +514,8 @@
   }
 
   async function highlightFocused() {
-    const sel = window.getSelection();
-    if (sel && !sel.isCollapsed && (articleEl || pdfView)) {
+    const sel = userSelection();
+    if (sel) {
       await highlightRange(sel.getRangeAt(0));
       return;
     }
@@ -443,6 +572,12 @@
 
   function onKey(e: KeyboardEvent) {
     if (app.dialogOpen) return;
+    // From the find bar, the key goes to the find of the browser.
+    if (isFindKey(e) && canFind && !(findOpen && findBar?.hasFocus())) {
+      e.preventDefault();
+      openFind();
+      return;
+    }
     if (isTyping(e)) {
       if (e.key === 'Escape') (e.target as HTMLElement).blur();
       return;
@@ -461,6 +596,7 @@
       case 'reading.back':
         if (popover) popover = null;
         else if (typeOpen) typeOpen = false;
+        else if (findOpen) closeFind();
         else if (narrow.current && panel) setPanel(null);
         else app.closeDoc();
         break;
@@ -481,6 +617,12 @@
       case 'reading.documentNote':
         setPanel('info');
         tick().then(() => noteEl?.focus());
+        break;
+      case 'reading.highlightTags':
+        tagCurrent();
+        break;
+      case 'reading.find':
+        openFind();
         break;
       case 'reading.tags':
         setPanel('info');
@@ -628,6 +770,7 @@
           <button class="dot hl-{c}" class:on={active.color === c} aria-label={c} onclick={() => patchHighlight(active!, { color: c })}></button>
         {/each}
         <span class="spacer"></span>
+        <button class="icon-btn" title={app.withKey('Tags', 'reading.highlightTags')} onclick={() => tagHighlight(active!.id)}><Tag size={14} /></button>
         <button class="icon-btn" title="Copy" onclick={() => copy(active!.text, 'Copied')}><Copy size={14} /></button>
         <button class="icon-btn" title="Delete the highlight" onclick={() => removeHighlight(active!)}><Trash2 size={14} /></button>
       </div>
@@ -650,6 +793,7 @@
       <button disabled={!app.hasNeighbour(1)} onclick={() => fromMenu(() => app.openNeighbour(1))}><ArrowDown size={16} /> Next document</button>
       <button disabled={!app.hasNeighbour(-1)} onclick={() => fromMenu(() => app.openNeighbour(-1))}><ArrowUp size={16} /> Previous document</button>
     {/if}
+    {#if canFind}<button onclick={() => fromMenu(openFind)}><Search size={16} /> Find in document</button>{/if}
     <button onclick={() => fromMenu(favorite)}><Heart size={16} /> {doc.tags.includes('favorite') ? 'Remove from favorites' : 'Add to favorites'}</button>
     {#if doc.url}<button onclick={() => fromMenu(() => openExternal(doc.url!))}><ExternalLink size={16} /> Open the original</button>{/if}
     {#if !deleteInBar}<button onclick={() => fromMenu(remove)}><Trash2 size={16} /> Delete</button>{/if}
@@ -736,6 +880,7 @@
       {/if}
     </div>
     <div class="progress"><i style="width:{progress * 100}%"></i></div>
+    {#if findOpen && finder}<FindBar bind:this={findBar} {finder} {found} onclose={closeFind} />{/if}
 
     {#if error}
       <div class="empty"><strong>This document did not open</strong><span>{error}</span></div>
@@ -790,7 +935,7 @@
             </p>
           {/if}
           <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-          <div class="article" bind:this={articleEl} onmouseup={onMouseUp} onclick={onArticleClick}></div>
+          <div class="article" bind:this={articleEl} ontogglecapture={() => findOpen && finder?.refresh()} onmouseup={onMouseUp} onclick={onArticleClick}></div>
           {#if !doc.content_html}
             <div class="empty">
               <strong>There is no saved text for this document</strong>
@@ -894,6 +1039,14 @@
                 value={h.note ?? ''}
                 onchange={(e) => patchHighlight(h, { note: e.currentTarget.value })}
               ></textarea>
+              <HighlightTags
+                tags={h.tags}
+                editing={tagging === h.id}
+                onedit={() => tagHighlight(h.id)}
+                onchange={(tags) => setHighlightTags(h, tags)}
+                ondone={() => (tagging = null)}
+                bind:input={highlightTagInput}
+              />
             </div>
           {:else}
             <div class="empty small">
@@ -1354,6 +1507,7 @@
   }
   .nb {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 6px;
     padding-left: 11px;
     border-left: 2.5px solid var(--bar);

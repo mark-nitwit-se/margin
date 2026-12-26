@@ -597,11 +597,30 @@ fn notebook_markdown(title: &str, url: Option<&str>, note: Option<&str>, highlig
         if let Some(note) = some(h.note.as_deref()) {
             out += &format!("{note}\n\n");
         }
-        if !h.tags.is_empty() {
-            out += &format!("{}\n\n", h.tags.iter().map(|t| format!("#{t}")).collect::<Vec<_>>().join(" "));
+        let mut tags: Vec<String> = vec![];
+        for tag in h.tags.iter().filter_map(|t| markdown_tag(t)) {
+            if !tags.contains(&tag) {
+                tags.push(tag);
+            }
+        }
+        if !tags.is_empty() {
+            out += &format!("{}\n\n", tags.join(" "));
         }
     }
     out
+}
+
+/// A tag as one word with a `#`, which Obsidian reads: spaces and signs that end a tag there become a `-`, one for several
+/// of them. None if only signs are left: `#` alone would be a heading. `markdownTag` in `app/src/lib/highlight.ts` has the
+/// same rule, and `markdown_tags.json` the cases for the tests of both.
+pub(crate) fn markdown_tag(tag: &str) -> Option<String> {
+    let ends = |c: char| {
+        c.is_whitespace()
+            || (c.is_ascii_punctuation() && !matches!(c, '-' | '_' | '/'))
+            || matches!(c, '\u{feff}' | '\u{2010}'..='\u{2027}' | '\u{2030}'..='\u{205e}')
+    };
+    let word = tag.split(ends).filter(|part| !part.is_empty()).collect::<Vec<_>>().join("-");
+    word.contains(|c| !matches!(c, '-' | '_' | '/')).then(|| format!("#{word}"))
 }
 
 /// The properties at the top of a Markdown file, in YAML. Obsidian shows them.

@@ -16,6 +16,11 @@
   --hl-green: 96, 211, 148;
   --hl-blue: 80, 170, 255;
   --hl-pink: 255, 120, 170;
+  /* The matches of the find on a page of a PDF. The weak colour and the line lie over the text. The current match is opaque and has its text drawn again. */
+  --find-paper: rgba(230, 90, 0, 0.15);
+  --find-paper-line: #d24a00;
+  --find-paper-now: #b34400;
+  --find-paper-ink: #fff;
 
   --bg: #060a11;
   --glow-top: rgba(34, 92, 150, 0.33);
@@ -97,6 +102,11 @@
   --hl-fill: 0.26;
   --hl-line: 0.75;
   --hl-strong: 0.48;
+  /* The matches of the find, and the current one. Opaque, so that they look the same on a highlight. */
+  --find: #7d4300;
+  --find-ink: #ffffff;
+  --find-now: #ffb224;
+  --find-now-ink: #1c1000;
   /* The bar or dot that shows the colour of a highlight beside its text. */
   --bar-yellow: rgb(var(--hl-yellow));
   --bar-green: rgb(var(--hl-green));
@@ -197,6 +207,10 @@
   --hl-fill: 0.38;
   --hl-line: 0.95;
   --hl-strong: 0.56;
+  --find: #ffc078;
+  --find-ink: #1f1305;
+  --find-now: #b34400;
+  --find-now-ink: #ffffff;
   /* The bar or dot that shows the colour of a highlight beside its text. */
   --bar-yellow: #947215;
   --bar-green: #258751;
@@ -296,6 +310,10 @@
   --hl-fill: 0.42;
   --hl-line: 0.95;
   --hl-strong: 0.6;
+  --find: #f2ab5c;
+  --find-ink: #24150a;
+  --find-now: #9c3a00;
+  --find-now-ink: #fff9ec;
   /* The bar or dot that shows the colour of a highlight beside its text. */
   --bar-yellow: #927015;
   --bar-green: #258550;
@@ -378,6 +396,27 @@ a {
 
 ::selection {
   background: var(--selection);
+}
+
+/* The matches of the find in the reader (`lib/find.ts`). Only colours and lines work here. */
+::highlight(find) {
+  background-color: var(--find);
+  color: var(--find-ink);
+}
+::highlight(find-current) {
+  background-color: var(--find-now);
+  color: var(--find-now-ink);
+  text-decoration: underline 2px;
+}
+/* The text of a PDF is an image, and the text layer over it is transparent. */
+.textLayer ::highlight(find) {
+  background-color: var(--find-paper);
+  color: transparent;
+  text-decoration: underline 2px var(--find-paper-line);
+}
+.textLayer ::highlight(find-current) {
+  background-color: var(--find-paper-now);
+  color: var(--find-paper-ink);
 }
 
 ::-webkit-scrollbar {

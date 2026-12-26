@@ -1,7 +1,7 @@
 <script lang="ts">
   import { app } from '../lib/state.svelte';
   import { ACTIONS, assignKeys, isDefault, isPaletteKey, keySigns, readNewKey, resetAll, SCOPES, scopeOf, usedBy, type Action } from '../lib/shortcuts';
-  import { focusAfterKey, PALETTE_KEY } from '../lib/util';
+  import { FIND_KEY, focusAfterKey, PALETTE_KEY } from '../lib/util';
   import ConfirmDialog from './ConfirmDialog.svelte';
 
   /** The row that changes. Without `wanted` it waits for a key press. With it, other actions have the keys, and the user has to say yes. */
@@ -80,7 +80,7 @@
   <section>
     <p>
       Choose “Change” and press the new key: a letter, a number or a sign. Escape stops, and Backspace leaves the action without a key. The arrow keys, Enter,
-      Escape, Backspace and {PALETTE_KEY} cannot be changed.
+      Escape, Backspace, {PALETTE_KEY} and {FIND_KEY} cannot be changed.
     </p>
     <div><button class="btn" disabled={!anyChanged} onclick={() => (resettingAll = true)}>Reset all</button></div>
   </section>

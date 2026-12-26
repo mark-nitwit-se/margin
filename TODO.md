@@ -38,7 +38,6 @@ BookOrbit is the model for how the project is packaged and run, as well as for t
 
 ### Reading
 
-- [ ] **Find in document** (`Cmd+F`).
 - [ ] **Furthest progress and last position.** Reader keeps both, with a button to jump back. Margin stores the current position only.
 - [ ] **PDF text view.** Reflow a PDF into ordinary text, so that the typography settings apply. Also a snapshot tool for figures, and a download with annotations.
 - [ ] **Long-form view.** Paged scroll and two columns for long documents.
@@ -47,7 +46,6 @@ BookOrbit is the model for how the project is packaged and run, as well as for t
 
 ### Highlights and notes
 
-- [ ] **Highlight tags.** The server stores them, but the UI has no control for them.
 - [ ] **Resize a highlight** with drag handles.
 - [ ] **Highlights on images and tables.**
 - [ ] **Daily review.** Show past highlights again on a schedule (the Readwise Highlights side of the product). Decide if this is in scope.
@@ -97,6 +95,10 @@ No agent can see the app window, so a person must check these.
 - [ ] `Shift+J` and `Shift+K` open the next and the previous document in the reader.
 - [ ] In light and sepia, the ring of a button after Tab shows in the macOS WebKit engine.
 - [ ] "Download" in Settings, Export opens the system browser, and the browser saves the file (each of the four).
+- [ ] `⌘F` in the reader, in the app and in Safari: the bar opens, the matches are marked in an article, on a highlight and in a PDF (WebKit has the CSS Custom Highlight API from Safari 17.2), and the underline shows. A second `⌘F` opens the find of the browser in Safari and does no harm in the app. Holding Enter down goes through the matches.
+- [ ] On an older Safari or macOS, without that API, the current match is selected and the focus stays in the field of the find. Type a word slowly, with pauses: every letter reaches the field.
+- [ ] `Ctrl+F` in the reader in Firefox (`⌘F` on a Mac): the matches are marked in an article and in a PDF, Enter and Escape work, and typing with pauses keeps every letter. Do it once in a Firefox before 140 too, which has no CSS Custom Highlight API and selects the match.
+- [ ] `Shift+T` after a highlight opens its tags, and the arrow keys and Enter take a suggestion.
 
 ### To check by hand in Chrome
 
@@ -123,6 +125,8 @@ The phone layout was only seen in a browser pane of 375 and 320 px that emulates
 - [ ] "Download" in Settings, Export: where Safari puts the file, and that it does not ask for the address twice (a link works once, so the second time gives an error).
 - [ ] Scroll fast through a list of more than 200 documents with a finger: it loads on and does not jump.
 - [ ] "Next document" and "Previous document" in the "More" menu of the reader, and "Bump to top", "Toggle seen" and "Edit metadata" in the menu of a row.
+- [ ] "Find in document" in the "More" menu: the on-screen keyboard opens, the bar stays in view above the text, the current match is not behind the keyboard, and the buttons do not close the keyboard.
+- [ ] The tags of a highlight in the Notebook: a tap on a suggestion adds it and keeps the keyboard open.
 
 ### Server
 
@@ -155,6 +159,7 @@ The phone layout was only seen in a browser pane of 375 and 320 px that emulates
 - [ ] No limit on the size of a fetched page or feed.
 - [ ] The address of a feed item is stored without a check that it is http or https (`feeds::entry_key`). No attack is known; the safety is in the clients.
 - [ ] `/api/highlights` returns at most 500 highlights and has no paging.
+- [ ] Filtered views cannot use the tags of highlights. `filter.rs` needs a field for it (an `EXISTS` on `highlights`), a test and a row in the reference table.
 - [ ] Two pages of a site that differ only after the `#` count as one address, except when that part starts with `/` or `!` (the pages of a single-page app), and except for the items of a feed. A single-page app with another form, such as `#page=2`, can have only one document.
 - [ ] An import with two rows for one page (also with other tracking parameters or another fragment) keeps the first row only. The tags and the note of the second row are lost.
 - [ ] A search with more than 2,000 matches ranks only the newest 2,000 (`api::RANKED`). The older ones follow by date, so an old document with the word in its title can be far down.
@@ -207,6 +212,15 @@ The phone layout was only seen in a browser pane of 375 and 320 px that emulates
 - [ ] The keys for "Bump to top" and "Toggle seen" also work in the Trash, where they have no use. The buttons are not there.
 - [ ] "Bump to top" and "Toggle seen" say nothing when they fail. "Toggle seen" shows only the dot of the row.
 - [ ] A document that was opened from Home or Highlights has no next and previous one.
+
+- [ ] "Find in document" does not search the title and the line below it, closed "details" of an article, or a match that goes from one page of a PDF to the next.
+- [ ] "Find in document" in a PDF reads a hyphen at the end of a line as a divided word. So `read-later` that is broken after the hyphen is found as `readlater` only.
+- [ ] "Find in document" has no button in the wide layout, so a touch tablet from 900 px without a keyboard cannot open it.
+- [ ] Going to a match moves the reading progress, as each scroll does.
+- [ ] The letters `ø`, `đ`, `ł` and `æ` are not the same as `o`, `d`, `l` and `ae` in "Find in document".
+- [ ] A change of the tags, the note or the colour of a highlight has no undo.
+- [ ] The text filter on the Highlights screen looks only in the highlights that are loaded (at most 500). The tag filter is done by the server.
+- [ ] A tag of digits only, such as `2024`, is written as `#2024` in the Markdown, and Obsidian does not read that as a tag.
 
 ### Project
 

@@ -207,7 +207,10 @@ export const api = {
     return new Blob([await res.arrayBuffer()], { type: res.headers.get('Content-Type') ?? '' });
   },
   highlights: (docId: string) => req<Highlight[]>('GET', `/api/documents/${docId}/highlights`),
-  allHighlights: () => req<Highlight[]>('GET', '/api/highlights'),
+  /** The newest 500, also with a tag. */
+  allHighlights: (tag?: string) => req<Highlight[]>('GET', '/api/highlights' + qs({ tag })),
+  /** The tags in use on highlights. */
+  highlightTags: () => req<Tag[]>('GET', '/api/highlights/tags'),
   addHighlight: (
     docId: string,
     h: { text: string; start_offset: number; end_offset: number; page?: number; note?: string; color?: string; tags?: string[]; feed_text?: boolean },

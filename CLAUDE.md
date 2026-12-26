@@ -54,6 +54,7 @@ A self-hosted read-later app in the style of Readwise Reader: save links, PDFs a
 | `app/src/lib/state.svelte.ts` | The one app state object (`app`): navigation, lists, actions, undo |
 | `app/src/lib/api.ts` | The only place that calls the server |
 | `app/src/lib/highlight.ts` | Highlight offsets and painting |
+| `app/src/lib/find.ts` | Find in document: folds the text for the comparison, and marks the matches in an article or a PDF |
 | `app/src/lib/drag.svelte.ts` | Moves a row of a list with the mouse (the pinned views in the sidebar) |
 | `app/src/lib/home.ts` | The sections of Home: the built-in ones, and their order from the settings and the views. Pure functions. |
 | `app/src/lib/shortcuts.ts` | The registry of keyboard shortcuts, and which key means which action for this user. Pure functions. |
@@ -72,6 +73,7 @@ cargo run -p margin-server                       # server on 127.0.0.1:7878, upl
 cargo test -p margin-server                      # server tests, need the Postgres above
 cd app && pnpm dev                               # UI in a browser on :5173
 cd app && pnpm exec svelte-check --tsconfig ./tsconfig.json   # type check (0 errors expected)
+cd app && pnpm test                              # tests of pure functions in app/src/lib (Node 22.18 or later)
 cd app && pnpm tauri build --bundles app         # target/release/bundle/macos/Margin.app
 ```
 
@@ -110,6 +112,8 @@ On this machine a hook blocks type checks, tests and builds unless the Bash time
 - **Documents** have one `location` (`inbox`, `later`, `shortlist`, `archive`, `feed`) and a `category` (`article`, `pdf`, `rss`). Delete is soft (`deleted_at`) until the Trash is emptied.
 - **A saved document is never parsed again.** Highlights depend on this: an article highlight is a pair of character offsets into the text content of the stored HTML. The one exception: the text of a feed item is replaced by its full page at most once, and only while the document has no highlights (`full_text.rs`). A client that shows the text of the feed says so with `feed_text` when it sends a highlight or the progress.
 - **An edit of the metadata by the user wins** over every later write of the server. `documents.edited_fields` has the names of the columns that the user edited (`title`, `author`, `site_name`, `excerpt`, `image_url`, `published_at`), and `PATCH /api/documents/{id}` sets it. Code that writes one of these columns after the insert uses `db::unless_edited`, and takes the title and author for the search index from `RETURNING`. An undo sends `as_found`, which takes the mark away.
+- **Find in document** marks the matches with the CSS Custom Highlight API (`::highlight(find)` in `app.css`) and never changes the nodes of the article or of the text layer of a PDF, because the offsets of highlights come from them. Code that makes these nodes again calls `finder.refresh()`. `Cmd/Ctrl+F` is a fixed key, and a second one goes to the browser.
+- **Tags of a highlight** follow the rules of document tags (`db::clean_tags`). In Markdown, `markdown_tag` (`exports.rs`) and `markdownTag` (`highlight.ts`) must give the same text; `server/src/markdown_tags.json` has the cases, and the tests of both read it.
 - **Images of an article** are copied by a `fetch_images` job. The stored HTML does not change: `document_images` has the copy for each address, and the reader swaps the copies in (`images.ts`). A failed image never makes a document `failed`. Items in the Feed get their images when they move to the library.
 - **Blobs.** A PDF or an image is stored once for all users. `blobs::put` takes small content from memory, and `blobs::Incoming` takes a file of any size in pieces. Commit the row that points to a blob right after. `documents.file_hash` points to the PDF. `file_path` is only for old files that are not moved yet, so ask `blobs::document_file` where a file is. An answer never says that a file was there already. Access always comes from a row of the user that points to it. Only the sweep deletes a blob. A new table that points to blobs must go in the query of `blobs::sweep`.
 - **The Daily Digest** is chosen once for each user and day and stored in `digests`, so it stays the same all day. The day comes from the client, because the server does not know the time zone. An empty selection is not stored. Each item says which part chose it (`from`), because its location can change.

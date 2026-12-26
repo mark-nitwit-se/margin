@@ -148,7 +148,7 @@
   </nav>
 
   <div class="foot">
-    <button class="icon-btn" class:active={is({ kind: 'highlights' })} title="Highlights" onclick={() => app.navigate({ kind: 'highlights' })}>
+    <button class="icon-btn" class:active={!app.openDocId && app.view.kind === 'highlights'} title="Highlights" onclick={() => app.navigate({ kind: 'highlights' })}>
       <Highlighter size={15} />
     </button>
     <button class="icon-btn" class:active={is({ kind: 'trash' })} title="Trash" onclick={() => app.navigate({ kind: 'trash' })}>

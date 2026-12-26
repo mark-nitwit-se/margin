@@ -91,6 +91,8 @@ export async function download(url: string) {
 
 /** The key of the command palette, as the keyboard of this system has it. */
 export const PALETTE_KEY = /Mac|iPhone|iPad/.test(navigator.userAgent) ? '⌘K' : 'Ctrl+K';
+/** The key of the find in the reader. */
+export const FIND_KEY = PALETTE_KEY.replace('K', 'F');
 
 export function isTyping(e: KeyboardEvent): boolean {
   const t = e.target as HTMLElement | null;

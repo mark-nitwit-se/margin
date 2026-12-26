@@ -150,6 +150,7 @@ pub fn routes(state: &AppState) -> (Router<AppState>, Vec<Route>) {
         .add(User, GET, "/api/documents/{id}/highlights", list_doc_highlights)
         .add(User, POST, "/api/documents/{id}/highlights", create_highlight)
         .add(User, GET, "/api/highlights", list_highlights)
+        .add(User, GET, "/api/highlights/tags", list_highlight_tags)
         .add(User, PATCH, "/api/highlights/{id}", update_highlight)
         .add(User, DELETE, "/api/highlights/{id}", delete_highlight)
         .add(User, GET, "/api/tags", list_tags)
@@ -1217,18 +1218,38 @@ async fn list_doc_highlights(State(state): State<AppState>, user: User, Path(id)
     Ok(Json(rows.iter().map(row_to_highlight).collect::<sqlx::Result<_>>()?))
 }
 
-async fn list_highlights(State(state): State<AppState>, user: User) -> ApiResult<Json<Vec<Highlight>>> {
+#[derive(Deserialize)]
+struct HighlightParams {
+    /// Only highlights with this tag, exactly as it is stored.
+    tag: Option<String>,
+}
+
+async fn list_highlights(State(state): State<AppState>, user: User, Query(p): Query<HighlightParams>) -> ApiResult<Json<Vec<Highlight>>> {
     let rows = sqlx::query(
         "SELECT h.id, h.doc_id, h.text, h.note, h.color, h.tags, h.start_offset, h.end_offset, h.created_at,
             h.updated_at, h.page, d.title AS doc_title
          FROM highlights h JOIN documents d ON d.id = h.doc_id
-         WHERE d.user_id = $1 AND d.deleted_at IS NULL ORDER BY h.created_at DESC, h.id LIMIT 500",
+         WHERE d.user_id = $1 AND d.deleted_at IS NULL AND ($2::text IS NULL OR $2 = ANY (h.tags))
+         ORDER BY h.created_at DESC, h.id LIMIT 500",
     )
     .bind(&user.id)
+    .bind(p.tag.map(db::clean))
     .fetch_all(&state.db)
     .await?;
     let row = |r: &PgRow| Ok(Highlight { doc_title: r.try_get("doc_title")?, ..row_to_highlight(r)? });
     Ok(Json(rows.iter().map(row).collect::<sqlx::Result<_>>()?))
+}
+
+/// The tags in use on highlights, each with the number of highlights. The Trash does not count, as in the list.
+async fn list_highlight_tags(State(state): State<AppState>, user: User) -> ApiResult<Json<Vec<Value>>> {
+    let rows: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT t.name, count(DISTINCT h.id) FROM highlights h JOIN documents d ON d.id = h.doc_id CROSS JOIN unnest(h.tags) AS t (name)
+         WHERE d.user_id = $1 AND d.deleted_at IS NULL GROUP BY t.name ORDER BY t.name COLLATE \"C\"",
+    )
+    .bind(&user.id)
+    .fetch_all(&state.db)
+    .await?;
+    Ok(Json(rows.into_iter().map(|(name, count)| json!({ "name": name, "count": count })).collect()))
 }
 
 #[derive(Deserialize)]
@@ -1279,7 +1300,7 @@ async fn create_highlight(
     .bind(db::clean(body.text))
     .bind(body.note.map(db::clean))
     .bind(body.color.unwrap_or_else(|| "yellow".into()))
-    .bind(body.tags.into_iter().map(db::clean).collect::<Vec<_>>())
+    .bind(db::clean_tags(&body.tags))
     .bind(body.start_offset)
     .bind(body.end_offset)
     .bind(body.page)
@@ -1315,7 +1336,7 @@ async fn update_highlight(
     .bind(note.is_some())
     .bind(note.flatten())
     .bind(body.color)
-    .bind(body.tags.map(|t| t.into_iter().map(db::clean).collect::<Vec<_>>()))
+    .bind(body.tags.map(|t| db::clean_tags(&t)))
     .bind(db::now())
     .bind(&user.id)
     .execute(&mut *conn)
@@ -2374,6 +2395,59 @@ mod tests {
         }
         let highlight = json!({ "text": "t", "start_offset": 0, "end_offset": 1 });
         assert_eq!(api.call("POST", "/api/documents/x/highlights", highlight).await.0, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn tags_of_a_highlight_follow_the_rules_for_tags_of_a_document() {
+        let api = Api::new().await;
+        api.doc("a", "a", "text").await;
+        let sent = json!([" Two Words ", "two words", "b,c", "#c", "\u{1f600}", "", "  ", "n\0ul", "Ä", "x".repeat(600)]);
+        let stored = json!(["#c", "b,c", "nul", "two words", "x".repeat(500), "ä", "\u{1f600}"]);
+        let made = api.ok("POST", "/api/documents/a/highlights", json!({ "text": "t", "start_offset": 0, "end_offset": 1, "tags": sent })).await;
+        assert_eq!(made["tags"], stored);
+        let path = format!("/api/highlights/{}", made["id"].as_str().unwrap());
+        // Another change leaves the tags as they are.
+        assert_eq!(api.ok("PATCH", &path, json!({ "note": "n" })).await["tags"], stored);
+        assert_eq!(api.ok("PATCH", &path, json!({ "tags": [] })).await["tags"], json!([]));
+        let changed = api.ok("PATCH", &path, json!({ "tags": sent })).await;
+        assert_eq!((&changed["tags"], &changed["note"]), (&stored, &json!("n")));
+        // A document stores the same tags in the same way.
+        assert_eq!(api.ok("PATCH", "/api/documents/a", json!({ "tags": sent })).await["tags"], stored);
+    }
+
+    #[tokio::test]
+    async fn highlights_by_tag_and_the_tags_in_use() {
+        let api = Api::new().await;
+        for id in ["a", "b", "gone"] {
+            api.doc(id, id, "text").await;
+        }
+        let mut ids = vec![];
+        for (doc, text, tags) in [("a", "1", json!(["idea", "x & y"])), ("b", "2", json!(["idea"])), ("b", "3", json!([])), ("gone", "4", json!(["idea", "lost"]))] {
+            let made = api.ok("POST", &format!("/api/documents/{doc}/highlights"), json!({ "text": text, "start_offset": 0, "end_offset": 1, "tags": tags })).await;
+            ids.push(made["id"].as_str().unwrap().to_string());
+        }
+        api.ok("DELETE", "/api/documents/gone", json!(null)).await;
+        let api = &api;
+        let texts = async |query: &str| {
+            let found = api.ok("GET", &format!("/api/highlights{query}"), json!(null)).await;
+            let mut texts: Vec<String> = found.as_array().unwrap().iter().map(|h| h["text"].as_str().unwrap().to_string()).collect();
+            texts.sort();
+            texts.concat()
+        };
+        let tags = async || api.ok("GET", "/api/highlights/tags", json!(null)).await;
+        assert_eq!(tags().await, json!([{ "name": "idea", "count": 2 }, { "name": "x & y", "count": 1 }]));
+        for (query, expected) in [("", "123"), ("?tag=idea", "12"), ("?tag=x%20%26%20y", "1"), ("?tag=ide", ""), ("?tag=lost", ""), ("?tag=%00", "")] {
+            assert_eq!(texts(query).await, expected, "{query}");
+        }
+
+        // The filter comes before the limit of the list: this highlight is older than 500 others.
+        api.db.run("INSERT INTO highlights (id, doc_id, text, tags, start_offset, end_offset, created_at, updated_at)
+            SELECT 'n' || n, 'a', 'n', '{}', 0, 1, now() + interval '1 minute', now() FROM generate_series(1, 500) n").await;
+        assert_eq!((texts("").await, texts("?tag=x%20%26%20y").await), ("n".repeat(500), "1".into()));
+
+        // The tag is gone with its last highlight.
+        api.ok("PATCH", &format!("/api/highlights/{}", ids[0]), json!({ "tags": ["idea"] })).await;
+        assert_eq!((tags().await, texts("?tag=x%20%26%20y").await), (json!([{ "name": "idea", "count": 2 }]), String::new()));
     }
 
     /// The ids of the documents that a list gives.

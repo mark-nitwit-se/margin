@@ -119,6 +119,9 @@ export interface OpenReader {
   readonly doc: Doc | null;
   /** Shows the new values of the document. */
   update(doc: Doc): void;
+  /** There is text to search. */
+  readonly canFind: boolean;
+  find(): void;
 }
 
 /** What the window shows: the steps before a user is signed in, and then the app. */
@@ -169,6 +172,10 @@ class AppState {
 
   counts = $state<Counts>({});
   tags = $state<Tag[]>([]);
+  /** The tags on highlights. Loaded where they are used. */
+  highlightTags = $state<Tag[]>([]);
+  /** The last text of the find in the reader. */
+  findText = '';
   feeds = $state<Feed[]>([]);
   /** The folders by name, each with its feeds in the order of `feeds`. */
   readonly folders = $derived.by(() => {
@@ -488,6 +495,8 @@ class AppState {
     this.openDocId = null;
     this.counts = {};
     this.tags = [];
+    this.highlightTags = [];
+    this.findText = '';
     this.feeds = [];
     this.savedViews = null;
     this.newOrder = null;
@@ -518,6 +527,17 @@ class AppState {
       if (v.kind === 'feed' && v.folder && !this.openDocId && !this.hasFolder(v.folder)) this.navigate({ kind: 'feed', unseenOnly: false });
     } catch (e) {
       this.error(e);
+    }
+  }
+
+  async loadHighlightTags() {
+    // The answer can come after a sign-out, and then it is about another user.
+    const epoch = this.epoch;
+    try {
+      const tags = await api.highlightTags();
+      if (epoch === this.epoch) this.highlightTags = tags;
+    } catch (e) {
+      if (epoch === this.epoch) this.error(e);
     }
   }
 

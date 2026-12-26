@@ -1,6 +1,7 @@
 <script lang="ts">
   import { ACTIONS, keySigns, SCOPES, scopeOf, type Scope } from '../lib/shortcuts';
   import { app } from '../lib/state.svelte';
+  import { FIND_KEY } from '../lib/util';
   import { phone } from '../lib/layout.svelte';
   import { X } from '@lucide/svelte';
 
@@ -8,7 +9,7 @@
   const others: Record<Scope, [string, string][]> = {
     everywhere: [['⌘K', 'Command palette'], ['Esc', 'End Edit Home (start it on Home or with ⌘K)']],
     lists: [],
-    reading: [['⌥ drag', 'Select without a highlight']],
+    reading: [[FIND_KEY, 'Find in document (again: find of the browser)'], ['⌥ drag', 'Select without a highlight']],
   };
 
   const keysIn = (scope: Scope): [string, string][] => [

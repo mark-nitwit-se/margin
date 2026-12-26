@@ -111,6 +111,14 @@ pub fn clean_tag(tag: &str) -> Option<String> {
     (!tag.is_empty()).then_some(tag)
 }
 
+/// The tags of a highlight as they are stored. The same rules as for the tags of a document: none twice, in the order of the names.
+pub fn clean_tags(tags: &[String]) -> Vec<String> {
+    let mut tags: Vec<String> = tags.iter().filter_map(|t| clean_tag(t)).collect();
+    tags.sort();
+    tags.dedup();
+    tags
+}
+
 /// Things that must not happen twice at the same time in the library of one user. The lock is held until the
 /// transaction ends. It does not hold up other users.
 #[derive(Clone, Copy)]

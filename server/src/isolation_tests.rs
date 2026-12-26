@@ -69,7 +69,7 @@ async fn person(s: &TestServer, name: &str, role: &str) -> Person {
     let form = Send::Form(vec![("file", Some("paper.pdf"), format!("%PDF {mark}"))]);
     let (_, v) = s.send(t, "POST", "/api/documents/upload", form).await;
     let pdf = serde_json::from_str::<Value>(&v).unwrap()["id"].as_str().unwrap().to_string();
-    let highlight = json!({ "text": format!("{mark} words"), "note": mark, "start_offset": 0, "end_offset": 3 });
+    let highlight = json!({ "text": format!("{mark} words"), "note": mark, "tags": ["shared", mark], "start_offset": 0, "end_offset": 3 });
     let highlight = made(s.json(t, "POST", &format!("/api/documents/{ready}/highlights"), highlight).await);
     let view = made(s.json(t, "POST", "/api/views", json!({ "name": mark, "query": "tag:shared", "show_count": true })).await);
     let (_, key) = s.json(t, "POST", "/api/account/tokens", json!({ "name": mark })).await;
@@ -292,7 +292,8 @@ fn case(route: &Route, target: &Person) -> Case {
         ("GET", "/api/documents/{id}/images/{hash}") => Id(of(&[&t.ready]), Send::Nothing),
         ("GET", "/api/documents/{id}/highlights") => Id(t.docs(), Send::Nothing),
         ("POST", "/api/documents/{id}/highlights") => Id(t.docs(), Send::Json(json!({ "text": "x", "start_offset": 0, "end_offset": 1 }))),
-        ("GET", "/api/highlights") => Whole(plain(), true),
+        ("GET", "/api/highlights") => Whole(["".into(), "?tag=shared".into(), format!("?tag={}", t.mark)].map(|q: String| (q, Send::Nothing)).to_vec(), true),
+        ("GET", "/api/highlights/tags") => Whole(plain(), true),
         ("PATCH", "/api/highlights/{id}") => Id(of(&[&t.highlight]), Send::Json(json!({ "note": "n", "color": "red", "tags": ["x"] }))),
         ("DELETE", "/api/highlights/{id}") => Id(of(&[&t.highlight]), Send::Nothing),
         ("GET", "/api/tags") => Whole(plain(), true),
@@ -514,7 +515,7 @@ async fn a_new_user_starts_with_nothing_but_the_built_in_views() {
     let get = |path: &'static str| s.json(Some(&token), "GET", path, json!(null));
     let counts = get("/api/counts").await.1;
     assert!(counts.as_object().unwrap().values().all(|n| n == 0), "{counts}");
-    for path in ["/api/documents", "/api/documents?location=trash", "/api/documents?q=common", "/api/highlights", "/api/tags", "/api/feeds", "/api/imports"] {
+    for path in ["/api/documents", "/api/documents?location=trash", "/api/documents?q=common", "/api/highlights", "/api/highlights/tags", "/api/tags", "/api/feeds", "/api/imports"] {
         assert_eq!(get(path).await, (200, json!([])), "{path}");
     }
     assert_eq!(get("/api/settings").await.1, json!({}));

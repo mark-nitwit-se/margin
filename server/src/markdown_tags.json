@@ -1,0 +1,23 @@
+[
+  ["idea", "#idea"],
+  ["two words", "#two-words"],
+  ["two, words", "#two-words"],
+  ["a/b_c-d", "#a/b_c-d"],
+  ["#c++", "#c"],
+  ["b,c", "#b-c"],
+  ["2024", "#2024"],
+  ["日本 \ud83d\ude00", "#日本-\ud83d\ude00"],
+  ["\ud83d\ude00", "#\ud83d\ude00"],
+  ["ä\u00a0ö\u0085ü", "#ä-ö-ü"],
+  ["a\u2014b\u2026", "#a-b"],
+  ["\ufeffbom\ufeffin", "#bom-in"],
+  ["\ufeff", null],
+  ["#", null],
+  ["##", null],
+  ["& &", null],
+  ["-", null],
+  ["/", null],
+  ["_ -", null],
+  ["\u2014", null],
+  ["", null]
+]

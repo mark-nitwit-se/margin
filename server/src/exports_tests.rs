@@ -372,6 +372,14 @@ async fn feeds_as_opml() {
 }
 
 /// The text after the front matter is the same as `notebookMarkdown` in `app/src/lib/highlight.ts` makes. Change both.
+#[test]
+fn tags_in_markdown() {
+    let cases: Vec<(String, Option<String>)> = serde_json::from_str(include_str!("markdown_tags.json")).unwrap();
+    for (tag, expected) in cases {
+        assert_eq!(crate::exports::markdown_tag(&tag), expected, "{tag:?}");
+    }
+}
+
 #[tokio::test]
 async fn highlights_as_markdown() {
     let t = Setup::new().await;
@@ -379,8 +387,8 @@ async fn highlights_as_markdown() {
     t.s.db.run("UPDATE documents SET author = E'Ann\u{2028}\nLee', note = E'My note.\n\nIn two parts.' WHERE id = 'one'").await;
     t.tag("one", "rust").await;
     t.tag("one", "to read: later").await;
-    t.highlight("one", 90, Some(2), "Later on the page", None, &[]).await;
-    t.highlight("one", 10, Some(2), "*Not* _changed_ [x](y) # > `z`", Some("Line one\n- line two"), &["idea", "two words"]).await;
+    t.highlight("one", 90, Some(2), "Later on the page", None, &["#"]).await;
+    t.highlight("one", 10, Some(2), "*Not* _changed_ [x](y) # > `z`", Some("Line one\n- line two"), &["idea", "two words", "two, words", "a/b_c-d", "#c++", "日本 \u{1f600}", "& &", "#"]).await;
     t.highlight("one", 500, Some(1), "First paragraph\nwith a line break\r\n\r\nSecond paragraph", Some(""), &[]).await;
     // A note alone, a highlight alone, nothing, and one in the Trash. An item of the Feed counts too.
     for (id, day) in [("note", 1), ("mark", 2), ("nothing", 3), ("trash", 4)] {
@@ -422,7 +430,7 @@ In two parts.
 Line one
 - line two
 
-#idea #two words
+#idea #two-words #a/b_c-d #c #日本-😀
 
 > Later on the page (p. 2)
 

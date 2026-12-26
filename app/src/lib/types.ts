@@ -290,7 +290,8 @@ export type View =
   | { kind: 'search'; q: string }
   | { kind: 'view'; id: string }
   | { kind: 'views' }
-  | { kind: 'highlights' }
+  /** All highlights, or those with one tag. */
+  | { kind: 'highlights'; tag?: string }
   | { kind: 'trash' }
   | { kind: 'feeds' }
   /** `section` is a part of the tab to scroll to: 'images' on General, 'tokens' on Account. */

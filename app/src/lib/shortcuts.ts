@@ -47,10 +47,12 @@ const REGISTRY = [
   { id: 'reading.highlight', label: 'Highlight the paragraph or selection', keys: ['h'], fixed: [] },
   { id: 'reading.note', label: 'Note on the highlight', keys: ['n'], fixed: [] },
   { id: 'reading.documentNote', label: 'Document note', keys: ['shift+n'], fixed: [] },
+  { id: 'reading.highlightTags', label: 'Tags of the highlight', keys: ['shift+t'], fixed: [] },
   { id: 'reading.tags', label: 'Tags', keys: ['t'], fixed: [] },
   { id: 'reading.metadata', label: 'Edit metadata', keys: ['shift+m'], fixed: [] },
   { id: 'reading.autoHighlight', label: 'Auto highlighting on or off', keys: ['shift+h'], fixed: [] },
   { id: 'reading.original', label: 'Open the original', keys: ['o'], fixed: [] },
+  { id: 'reading.find', label: 'Find in document', keys: ['shift+f'], fixed: [] },
   { id: 'reading.panel', label: 'Toggle the right panel', keys: [']'], fixed: [] },
   { id: 'reading.archive', label: 'Archive', keys: ['e'], fixed: [] },
   { id: 'reading.later', label: 'Later', keys: ['l'], fixed: [] },
@@ -116,8 +118,11 @@ function isAssignable(key: unknown): key is string {
   return isCharacter(char) && char === char.toLowerCase() && (!shift || isLetter(char));
 }
 
-/** Cmd+K or Ctrl+K, the one shortcut with such a key. It is fixed. */
+/** Cmd+K or Ctrl+K. It is fixed, like the one below. No other shortcut has such a key. */
 export const isPaletteKey = (e: KeyPress) => (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k';
+
+/** Cmd+F or Ctrl+F, for the reader. Both together are the full screen of macOS. */
+export const isFindKey = (e: KeyPress) => e.metaKey !== e.ctrlKey && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'f';
 
 /** The changed keys in the settings as the server gave them. An id that is not known here can be an action of a newer version, so it stays. */
 export function readShortcuts(value: unknown): Shortcuts {

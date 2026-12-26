@@ -67,6 +67,16 @@ export function byPosition(a: Highlight, b: Highlight) {
 }
 
 /**
+ * A tag as one word with a `#`, which Obsidian reads: spaces and signs that end a tag there become a `-`, one for several of
+ * them. Null if only signs are left: `#` alone would be a heading. `markdown_tag` in `server/src/exports.rs` has the same rule,
+ * and `server/src/markdown_tags.json` the cases for the tests of both.
+ */
+export function markdownTag(tag: string): string | null {
+  const word = tag.split(/[\s\u0085!-,.:-@[-^`{-~\u2010-\u2027\u2030-\u205e]+/).filter(Boolean).join('-');
+  return /[^-_/]/.test(word) ? `#${word}` : null;
+}
+
+/**
  * The Notebook of a document as Markdown. The server has the same rule for the export of all highlights:
  * `notebook_markdown` in `server/src/exports.rs`. Change both together.
  */
@@ -79,7 +89,8 @@ export function notebookMarkdown(title: string, url: string | null, note: string
     const lines = `${h.text}${h.page ? ` (p. ${h.page})` : ''}`.replace(/\r\n?/g, '\n').split('\n');
     out += `${lines.map((line) => (line ? `> ${line}` : '>')).join('\n')}\n\n`;
     if (h.note) out += `${h.note}\n\n`;
-    if (h.tags.length) out += `${h.tags.map((t) => `#${t}`).join(' ')}\n\n`;
+    const tags = [...new Set(h.tags.map(markdownTag))].filter((t) => t !== null);
+    if (tags.length) out += `${tags.join(' ')}\n\n`;
   }
   return out;
 }

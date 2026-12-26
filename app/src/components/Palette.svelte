@@ -3,6 +3,7 @@
   import { api } from '../lib/api';
   import { app, LOCATION_LABEL, MODES } from '../lib/state.svelte';
   import { THEMES } from '../lib/theme';
+  import { FIND_KEY } from '../lib/util';
   import type { Doc, LibraryMode, Theme } from '../lib/types';
   import { FileText, Search, Zap } from '@lucide/svelte';
 
@@ -25,6 +26,7 @@
     { label: 'Add a link', keys: app.keyOf('everywhere.add'), run: () => (app.addOpen = true) },
     { label: 'Upload a PDF', keys: app.keyOf('everywhere.upload'), run: onupload },
     ...(app.canEditMetadata(current) ? [{ label: 'Edit metadata', keys: app.keyOf(app.openDocId ? 'reading.metadata' : 'lists.metadata'), run: () => app.editMetadata(current) }] : []),
+    ...(app.openDocId && app.reader?.canFind ? [{ label: 'Find in document', keys: app.keyOf('reading.find') || FIND_KEY, run: () => app.reader?.find() }] : []),
     ...(app.hasNeighbour(1) ? [{ label: 'Next document', keys: app.keyOf('reading.nextDocument'), run: () => app.openNeighbour(1) }] : []),
     ...(app.hasNeighbour(-1) ? [{ label: 'Previous document', keys: app.keyOf('reading.previousDocument'), run: () => app.openNeighbour(-1) }] : []),
     ...(app.canBulk ? [{ label: 'Bulk actions', keys: app.keyOf('lists.bulk'), run: () => app.openBulk() }] : []),
