@@ -141,7 +141,7 @@
 
 <section>
   <div class="eyebrow">People</div>
-  <p>You manage accounts here. Nobody can see the library of someone else, and that includes you.</p>
+  <p>You manage accounts here. You cannot open the library of someone else. A reset link lets its holder sign in as that person, so give it only to them.</p>
   {#if loaded}
     <ul class="people">
       <li class="head"><span class="grow">Name</span><span class="col">Last active</span><span class="col">Documents</span><span class="col">Files</span><span class="act"></span></li>
@@ -169,7 +169,7 @@
               {:else}
                 <button class="btn" onclick={() => change(p, { role: 'admin' }, `${p.name} is an administrator now`)}>Make an administrator</button>
               {/if}
-              {#if !p.disabled}<button class="btn" onclick={() => makeResetLink(p)}>Make a password reset link</button>{/if}
+              {#if !p.disabled && (p.you || p.role !== 'admin')}<button class="btn" onclick={() => makeResetLink(p)}>Make a password reset link</button>{/if}
               {#if !p.you}
                 {#if p.disabled}
                   <button class="btn" onclick={() => change(p, { disabled: false }, `${p.name} can sign in again`)}>Turn the account on</button>

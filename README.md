@@ -26,7 +26,7 @@ Open `http://<your server>:3030`. The first visit shows the setup screen. Type t
 
 ### Invite people
 
-Each person has an account and a library of their own. Nobody sees the library of someone else, and that includes administrators.
+Each person has an account and a library of their own. Nobody can open the library of someone else, and that includes administrators. An administrator can make a password reset link for a member, and whoever has that link can sign in as that member, so it is a role for people you trust.
 
 1. Open Margin at an address that the other person can reach, not at `localhost`. The link starts with that address.
 2. Go to Settings, People, and make an invitation link.
@@ -34,7 +34,7 @@ Each person has an account and a library of their own. Nobody sees the library o
 
 In the desktop app, the person pastes the link in the place of the server address.
 
-Margin sends no email. If someone forgets their password, an administrator makes a reset link for them in the same place. It works once, for 24 hours. An administrator can also turn an account off, delete it, or let anyone make an account (Open registration).
+Margin sends no email. If someone forgets their password, an administrator makes a reset link for them in the same place. It works once, for 24 hours. There is no reset link for another administrator: they reset their password on the server (see below). An administrator can also turn an account off, delete it, or let anyone make an account (Open registration).
 
 To update: `git pull`, then `docker compose up -d --build`.
 
@@ -71,7 +71,7 @@ The scripts are for the database in `docker-compose.yml`. With your own PostgreS
 
 ### Forgot your password
 
-An administrator can make a reset link for someone else in Settings, People. If you are the only administrator, run this on the server:
+An administrator can make a reset link for a member in Settings, People. If you are an administrator yourself, run this on the server:
 
 ```bash
 docker compose exec app margin-server list-users                       # if you forgot the email address

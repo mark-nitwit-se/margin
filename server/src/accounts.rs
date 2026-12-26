@@ -622,13 +622,20 @@ async fn add_link(conn: &mut PgConnection, admin: &Admin, kind: &str, email: Opt
     Ok(json!({ "id": id, "kind": kind, "token": token, "email": email, "role": role, "expires_at": db::ts(now + life) }))
 }
 
-/// A link with which a user chooses a new password. An earlier one stops working.
+/// A link with which a user chooses a new password. An earlier one stops working. Not for another administrator.
 pub async fn create_reset_link(State(state): State<AppState>, admin: Admin, Path(id): Path<String>) -> ApiResult<Json<Value>> {
     let id = UserId::from(id.as_str());
     let mut tx = state.db.begin().await?;
-    let disabled: bool = sqlx::query_scalar("SELECT disabled_at IS NOT NULL FROM users WHERE id = $1 AND email IS NOT NULL").bind(&id).fetch_one(&mut *tx).await?;
+    let (disabled, role): (bool, String) =
+        sqlx::query_as("SELECT disabled_at IS NOT NULL, role FROM users WHERE id = $1 AND email IS NOT NULL").bind(&id).fetch_one(&mut *tx).await?;
     if disabled {
         return Err(AppError::bad_request("This account is turned off. Turn it on first."));
+    }
+    // With the link, the one who makes it could sign in as the other administrator.
+    if role == "admin" && id != admin.0.id {
+        return Err(AppError::bad_request(
+            "You cannot make a reset link for another administrator. They can change their password in Settings, or reset it on the server with the reset-password command.",
+        ));
     }
     sqlx::query("DELETE FROM account_links WHERE user_id = $1").bind(&id).execute(&mut *tx).await?;
     let link = add_link(&mut tx, &admin, "reset", None, None, Some(&id), Duration::hours(RESET_HOURS)).await?;

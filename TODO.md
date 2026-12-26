@@ -166,3 +166,4 @@ No agent has loaded the extension in a real Chrome. Its popup was tested in a no
 - [ ] CI: build, test and type check on each push. The remote exists now (GitHub, private).
 - [ ] First real installation on the owner's Linux server (Intel NUC). The image was never built for amd64 or run on a Linux host.
 - [ ] The commit author address in the history is the owner's work address. Decide before the repository becomes public.
+- [ ] An administrator can still take over another administrator in two steps: make them a member, then make a reset link. The other one sees it (signed out, no longer an administrator). To close it, a reset would have to start with the user, or the next sign-in should say that an administrator reset the password.

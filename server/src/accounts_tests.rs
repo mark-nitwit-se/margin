@@ -314,6 +314,21 @@ async fn a_reset_link_sets_a_new_password() {
 }
 
 #[tokio::test]
+async fn no_reset_link_for_another_administrator() {
+    let s = TestServer::new(TestDb::new().await);
+    let admin = s.setup().await;
+    let (id, other) = s.member(&admin, "b@example.com").await;
+    let path = format!("/api/admin/users/{id}/reset-link");
+    s.ok(Some(&admin), "PATCH", &format!("/api/admin/users/{id}"), json!({ "role": "admin" })).await;
+    let (status, answer) = s.post(Some(&admin), &path, json!({})).await;
+    assert_eq!(status, 400);
+    assert!(answer["error"].as_str().unwrap().starts_with("You cannot make a reset link for another administrator."), "{answer}");
+    assert_eq!(s.db.count("SELECT count(*) FROM account_links WHERE kind = 'reset'").await, 0);
+    // An administrator can make one for their own account.
+    s.ok(Some(&other), "POST", &path, json!({})).await;
+}
+
+#[tokio::test]
 async fn the_command_line_resets_a_password() {
     let s = TestServer::new(TestDb::new().await);
     let pool = &s.db.pool;
