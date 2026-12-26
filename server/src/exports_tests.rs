@@ -727,7 +727,15 @@ async fn a_client_that_goes_away_stops_the_export() {
     let before = folders();
     let tasks = || tokio::runtime::Handle::current().metrics().num_alive_tasks();
     let url = t.ticket("files").await;
-    let idle = tasks();
+    // A task of the requests before can still end: the count is the idle one when it has not changed for 100 ms.
+    let mut idle = tasks();
+    let mut same = 0;
+    while same < 10 {
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        let now = tasks();
+        same = if now == idle { same + 1 } else { 0 };
+        idle = now;
+    }
     let mut body = t.open("GET", &url).await.into_body().into_data_stream();
     assert!(!body.next().await.unwrap().unwrap().is_empty());
     assert!(tasks() > idle);
