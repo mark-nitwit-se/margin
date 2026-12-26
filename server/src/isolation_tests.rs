@@ -297,7 +297,7 @@ fn case(route: &Route, target: &Person) -> Case {
         ("POST", "/api/documents/{id}/highlights") => Id(t.docs(), Send::Json(json!({ "text": "x", "start_offset": 0, "end_offset": 1 }))),
         ("GET", "/api/highlights") => Whole(["".into(), "?tag=shared".into(), format!("?tag={}", t.mark)].map(|q: String| (q, Send::Nothing)).to_vec(), true),
         ("GET", "/api/highlights/tags") => Whole(plain(), true),
-        ("PATCH", "/api/highlights/{id}") => Id(of(&[&t.highlight]), Send::Json(json!({ "note": "n", "color": "red", "tags": ["x"] }))),
+        ("PATCH", "/api/highlights/{id}") => Id(of(&[&t.highlight]), Send::Json(json!({ "note": "n", "color": "red", "tags": ["x"], "text": "x", "start_offset": 1, "end_offset": 2 }))),
         ("DELETE", "/api/highlights/{id}") => Id(of(&[&t.highlight]), Send::Nothing),
         ("GET", "/api/tags") => Whole(plain(), true),
         ("GET", "/api/views") => Whole(plain(), true),

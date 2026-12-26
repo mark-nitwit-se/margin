@@ -71,6 +71,7 @@ report('tags', tags, lists.tags(library));
 report('highlight tags', await get('/highlights/tags'), lists.highlightTags(library));
 report('feeds', await get('/feeds'), lists.feeds(library));
 report('views', views, lists.views(library));
-report('highlights', await get('/highlights'), lists.allHighlights(library));
+// Only the server names the copy of an image.
+report('highlights', (await get('/highlights')).map(({ image_hash: _, ...h }) => h), lists.allHighlights(library));
 console.log(`\n${different} different`);
 process.exitCode = different ? 1 : 0;

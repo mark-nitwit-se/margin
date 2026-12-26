@@ -5,6 +5,7 @@ import { NeedsServer } from './filter';
 import { hideSection, homeSections, moveSection, putViewLast, readLayout, type HomeSection } from './home';
 import { readLayoutSetting } from './pages';
 import { player } from './player.svelte';
+import type { MarkRange } from './queue';
 import { findAction, mainKeySign, readShortcuts, resolveKeys, type ActionId, type Scope } from './shortcuts';
 import type { AccountLink, Counts, Digest, Doc, Feed, FeedFolder, HomeLayout, ImportRecord, Layout, LibraryMode, Location, Metadata, SavedView, Settings, Shortcuts, SignedIn, Tag, User, View, PdfMode } from './types';
 import { count } from './drafts';
@@ -126,7 +127,7 @@ interface Toast {
 interface Undo {
   id: number;
   label: string;
-  run: () => Promise<void>;
+  run: () => Promise<string | void>;
   /** It works without a connection too. */
   canWait: boolean;
 }
@@ -179,6 +180,8 @@ export interface OpenReader {
   back(): void;
   /** A note that waited on this device is on the server. */
   noteSent(kind: 'document' | 'highlight', id: string, note: string): void;
+  /** An undo gave a highlight this range. */
+  rangeSet(id: string, range: MarkRange): void;
 }
 
 /** What the window shows: the steps before a user is signed in, and then the app. */
@@ -1633,7 +1636,8 @@ class AppState {
 
   // ------------------------------------------------------------ undo and toasts
 
-  private pushUndo(label: string, run: () => Promise<void>, canWait = false) {
+  /** `run` can answer with what to say, if it could not take back all. */
+  pushUndo(label: string, run: () => Promise<string | void>, canWait = false) {
     this.undoStack.push({ id: ++this.undoId, label, run, canWait });
     if (this.undoStack.length > 50) this.undoStack.shift();
     this.toast(label, 'info', () => this.undo());
@@ -1645,8 +1649,8 @@ class AppState {
     if (!last) return this.toast('Nothing to undo');
     const epoch = this.epoch;
     try {
-      await last.run();
-      this.toast(`Undone: ${last.label}`);
+      const said = await last.run();
+      this.toast(said || `Undone: ${last.label}`);
     } catch (e) {
       if (epoch !== this.epoch || !canTryAgain(e)) return this.error(e);
       // Back in its place: there can be a newer one by now.

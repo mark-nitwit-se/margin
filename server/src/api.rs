@@ -1303,14 +1303,21 @@ pub struct Highlight {
     page: Option<i64>,
     /// The page where a highlight in the text of a PDF begins, if the client said so. For the order and for people.
     text_page: Option<i64>,
+    /// The address of a highlighted image, as it stands in the stored HTML. Then both offsets are the place of the image in the text,
+    /// and `text` is its description. Null for a highlight of text.
+    image: Option<String>,
     created_at: String,
     updated_at: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     doc_title: Option<String>,
+    /// The stored copy of the image, or null if there is none. Only in the list of all highlights, and only for an image: the reader
+    /// knows the copies of its document.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    image_hash: Option<Option<String>>,
 }
 
 pub const SELECT_HL: &str = "SELECT h.id, h.doc_id, h.text, h.note, h.color, h.tags, h.start_offset, h.end_offset,
-    h.created_at, h.updated_at, h.page, h.text_page, h.rev FROM highlights h";
+    h.created_at, h.updated_at, h.page, h.text_page, h.image, h.rev FROM highlights h";
 
 /// The order of the highlights of a document. The offsets of the pages of a PDF and of its text cannot be compared, so on each page
 /// those of the page come first. The same order is in `lists.ts` and in `highlight.ts`.
@@ -1330,7 +1337,9 @@ pub fn row_to_highlight(r: &PgRow) -> sqlx::Result<Highlight> {
         updated_at: db::ts(r.try_get("updated_at")?),
         page: r.try_get("page")?,
         text_page: r.try_get("text_page")?,
+        image: r.try_get("image")?,
         doc_title: None,
+        image_hash: None,
     })
 }
 
@@ -1360,7 +1369,8 @@ struct HighlightParams {
 async fn list_highlights(State(state): State<AppState>, user: User, Query(p): Query<HighlightParams>) -> ApiResult<Json<Vec<Highlight>>> {
     let rows = sqlx::query(
         "SELECT h.id, h.doc_id, h.text, h.note, h.color, h.tags, h.start_offset, h.end_offset, h.created_at,
-            h.updated_at, h.page, h.text_page, d.title AS doc_title
+            h.updated_at, h.page, h.text_page, h.image, d.title AS doc_title,
+            (SELECT i.hash FROM document_images i WHERE i.doc_id = h.doc_id AND i.user_id = d.user_id AND md5(i.url) = md5(h.image) AND i.url = h.image) AS image_hash
          FROM highlights h JOIN documents d ON d.id = h.doc_id
          WHERE d.user_id = $1 AND d.deleted_at IS NULL AND ($2::text IS NULL OR $2 = ANY (h.tags))
          ORDER BY h.created_at DESC, h.id LIMIT 500",
@@ -1369,7 +1379,11 @@ async fn list_highlights(State(state): State<AppState>, user: User, Query(p): Qu
     .bind(p.tag.map(db::clean))
     .fetch_all(&state.db)
     .await?;
-    let row = |r: &PgRow| Ok(Highlight { doc_title: r.try_get("doc_title")?, ..row_to_highlight(r)? });
+    let row = |r: &PgRow| {
+        let highlight = row_to_highlight(r)?;
+        let image_hash = if highlight.image.is_some() { Some(r.try_get("image_hash")?) } else { None };
+        Ok(Highlight { doc_title: r.try_get("doc_title")?, image_hash, ..highlight })
+    };
     Ok(Json(rows.iter().map(row).collect::<sqlx::Result<_>>()?))
 }
 
@@ -1396,6 +1410,9 @@ struct HighlightBody {
     page: Option<i64>,
     #[serde(default)]
     text_page: Option<i64>,
+    /// For a highlight of an image: its address in the stored HTML. The range is empty then.
+    #[serde(default)]
+    image: Option<String>,
     note: Option<String>,
     color: Option<String>,
     #[serde(default)]
@@ -1405,14 +1422,34 @@ struct HighlightBody {
     feed_text: bool,
 }
 
+/// The longest address of an image that can be highlighted, in bytes.
+const MAX_IMAGE_ADDRESS: usize = 4000;
+
+/// The address of a highlighted image as it is stored. It must be the one of the stored HTML, so nothing is made shorter.
+fn image_address(address: String) -> ApiResult<String> {
+    let address = db::clean(address);
+    let web = |scheme: &str| address.get(..scheme.len()).is_some_and(|start| start.eq_ignore_ascii_case(scheme));
+    if address.len() > MAX_IMAGE_ADDRESS || !(web("http://") || web("https://")) || address.contains(char::is_control) {
+        return Err(AppError::bad_request("The address of this image is not valid, so it cannot be highlighted."));
+    }
+    Ok(address)
+}
+
 async fn create_highlight(
     State(state): State<AppState>,
     user: User,
     Path(doc_id): Path<String>,
     Json(body): Json<HighlightBody>,
 ) -> ApiResult<Json<Highlight>> {
-    if body.end_offset <= body.start_offset {
-        return Err(AppError::bad_request("the highlight is empty"));
+    let image = body.image.clone().map(image_address).transpose()?;
+    if image.is_none() {
+        check_range(body.start_offset, body.end_offset, &body.text)?;
+    }
+    if image.is_some() && (body.end_offset != body.start_offset || body.start_offset < 0) {
+        return Err(AppError::bad_request("a highlight of an image has no text"));
+    }
+    if image.is_some() && (body.page.is_some() || body.text_page.is_some()) {
+        return Err(AppError::bad_request(NO_PDF_IMAGES));
     }
     if body.page.or(body.text_page).is_some_and(|p| p < 1) {
         return Err(AppError::bad_request("the page number must be 1 or more"));
@@ -1447,11 +1484,12 @@ async fn create_highlight(
         }
     }
     if body.page.is_none() {
-        check_text_offsets(&mut tx, &user.id, &doc_id, &body).await?;
+        let range = TextRange { start: body.start_offset, end: body.end_offset, text: &body.text, text_page: body.text_page, image: image.is_some() };
+        check_text_offsets(&mut tx, &user.id, &doc_id, range).await?;
     }
     let made = sqlx::query(
-        "INSERT INTO highlights (id, doc_id, text, note, color, tags, start_offset, end_offset, page, text_page, created_at, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $11) ON CONFLICT (id) DO NOTHING",
+        "INSERT INTO highlights (id, doc_id, text, note, color, tags, start_offset, end_offset, page, text_page, image, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $12) ON CONFLICT (id) DO NOTHING",
     )
     .bind(&id)
     .bind(&doc_id)
@@ -1463,6 +1501,7 @@ async fn create_highlight(
     .bind(body.end_offset)
     .bind(body.page)
     .bind(body.text_page)
+    .bind(image)
     .bind(now)
     .execute(&mut *tx)
     .await?;
@@ -1476,25 +1515,50 @@ async fn create_highlight(
     Ok(Json(highlight))
 }
 
+const NO_PDF_IMAGES: &str = "An image in a PDF cannot be highlighted.";
+
+/// What every highlight of text needs, before anything is looked up.
+fn check_range(start: i64, end: i64, text: &str) -> ApiResult<()> {
+    if start < 0 {
+        return Err(AppError::bad_request("start_offset must be 0 or more"));
+    }
+    if end <= start || db::clean(text.to_string()).trim().is_empty() {
+        return Err(AppError::bad_request("the highlight is empty"));
+    }
+    Ok(())
+}
+
+/// Where a highlight is in the text of an article or of a PDF.
+struct TextRange<'a> {
+    start: i64,
+    end: i64,
+    text: &'a str,
+    text_page: Option<i64>,
+    image: bool,
+}
+
 /// A highlight in the text view of a PDF must fit the text. The offsets of a client can be into a text that a newer version of Margin
 /// has replaced (see `store_reflow` in jobs.rs), so the words are compared too. The document is locked, and the text cannot change
-/// between this and the insert. An article has no such check.
-async fn check_text_offsets(tx: &mut PgConnection, user: &UserId, id: &str, body: &HighlightBody) -> ApiResult<()> {
+/// between this and the write. An article has no such check.
+async fn check_text_offsets(tx: &mut PgConnection, user: &UserId, id: &str, range: TextRange<'_>) -> ApiResult<()> {
     let (category, state, html): (String, Option<String>, String) =
         sqlx::query_as("SELECT category, pdf_text, CASE WHEN category = 'pdf' THEN content_html ELSE '' END FROM documents WHERE id = $1 AND user_id = $2").bind(id).bind(user).fetch_one(tx).await?;
     if category != "pdf" {
-        return if body.text_page.is_some() { Err(AppError::bad_request("Only a PDF has pages.")) } else { Ok(()) };
+        return if range.text_page.is_some() { Err(AppError::bad_request("Only a PDF has pages.")) } else { Ok(()) };
+    }
+    if range.image {
+        return Err(AppError::bad_request(NO_PDF_IMAGES));
     }
     if !matches!(state.as_deref(), Some("done" | "truncated")) {
         return Err(AppError::bad_request("This PDF has no text view yet."));
     }
     let text: Vec<u16> = parser::pdf_text_content(&html).encode_utf16().collect();
-    let range = usize::try_from(body.start_offset).ok().zip(usize::try_from(body.end_offset).ok());
-    let there = range.and_then(|(start, end)| text.get(start..end)).map(String::from_utf16_lossy);
+    let place = usize::try_from(range.start).ok().zip(usize::try_from(range.end).ok());
+    let there = place.and_then(|(start, end)| text.get(start..end)).map(String::from_utf16_lossy);
     // White space can differ: the client writes one space for a new paragraph.
     let words = |s: &str| s.chars().filter(|c| !c.is_whitespace() && !matches!(c, '\0' | '\u{feff}')).collect::<String>();
     // The new text can be shorter than the old one, so a place outside of it means the same as other words.
-    if there.is_none_or(|t| words(&t) != words(&body.text)) {
+    if there.is_none_or(|t| words(&t) != words(range.text)) {
         return Err(AppError::conflict("Margin has made the text of this PDF again, and it is a little different now. Select the text again."));
     }
     Ok(())
@@ -1511,6 +1575,12 @@ struct HighlightPatch {
     add_tags: Vec<String>,
     #[serde(default)]
     remove_tags: Vec<String>,
+    /// Another range for a highlight of text: these three together.
+    start_offset: Option<i64>,
+    end_offset: Option<i64>,
+    text: Option<String>,
+    /// Goes with the range: the page where it begins now, for the text view of a PDF. Without it, that page is not known any more.
+    text_page: Option<i64>,
 }
 
 async fn update_highlight(
@@ -1520,7 +1590,31 @@ async fn update_highlight(
     Json(body): Json<HighlightPatch>,
 ) -> ApiResult<Json<Highlight>> {
     let note = body.note.map(|n| Some(db::clean(n).trim().to_string()).filter(|n| !n.is_empty()));
+    let range = match (body.start_offset, body.end_offset, body.text) {
+        (Some(start), Some(end), Some(text)) => Some((start, end, text)),
+        (None, None, None) if body.text_page.is_none() => None,
+        _ => return Err(AppError::bad_request("a new range needs start_offset, end_offset and text")),
+    };
+    if let Some((start, end, text)) = &range {
+        check_range(*start, *end, text)?;
+    }
+    if body.text_page.is_some_and(|p| p < 1) {
+        return Err(AppError::bad_request("the page number must be 1 or more"));
+    }
     let mut tx = db::change(&state, &user.id).await?;
+    if let Some((start, end, text)) = &range {
+        // The document first, as in `create_highlight`, so that nothing replaces its text in the meantime.
+        let highlight = load_highlight(&mut tx, &user.id, &id).await?;
+        lock_doc(&mut tx, &user.id, &highlight.doc_id).await?;
+        if highlight.page.is_some() {
+            return Err(AppError::bad_request("The range of a highlight on a page of a PDF cannot be changed."));
+        }
+        if highlight.image.is_some() {
+            return Err(AppError::bad_request("a highlight of an image has no text"));
+        }
+        let range = TextRange { start: *start, end: *end, text, text_page: body.text_page, image: false };
+        check_text_offsets(&mut tx, &user.id, &highlight.doc_id, range).await?;
+    }
     // The answer has the row as it is now, so nothing changes it between the statements.
     sqlx::query("SELECT 1 FROM highlights h JOIN documents d ON d.id = h.doc_id WHERE h.id = $1 AND d.user_id = $2 FOR NO KEY UPDATE OF h")
         .bind(&id)
@@ -1539,8 +1633,12 @@ async fn update_highlight(
         tags.extend(body.add_tags);
         Some(db::clean_tags(&tags))
     };
+    let new_range = range.is_some();
+    let (start, end, text) = range.map_or((None, None, None), |(start, end, text)| (Some(start), Some(end), Some(db::clean(text))));
     sqlx::query(
-        "UPDATE highlights SET note = CASE WHEN $2 THEN $3 ELSE note END, color = coalesce($4, color), tags = coalesce($5, tags), updated_at = $6
+        "UPDATE highlights SET note = CASE WHEN $2 THEN $3 ELSE note END, color = coalesce($4, color), tags = coalesce($5, tags), updated_at = $6,
+            start_offset = coalesce($8, start_offset), end_offset = coalesce($9, end_offset), text = coalesce($10, text),
+            text_page = CASE WHEN $11 THEN $12 ELSE text_page END
          WHERE id = $1 AND EXISTS (SELECT 1 FROM documents d WHERE d.id = doc_id AND d.user_id = $7)",
     )
     .bind(&id)
@@ -1550,6 +1648,11 @@ async fn update_highlight(
     .bind(tags)
     .bind(db::now())
     .bind(&user.id)
+    .bind(start)
+    .bind(end)
+    .bind(text)
+    .bind(new_range)
+    .bind(body.text_page)
     .execute(&mut *tx)
     .await?;
     let highlight = load_highlight(&mut tx, &user.id, &id).await?;

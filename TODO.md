@@ -52,9 +52,10 @@ BookOrbit is the model for how the project is packaged and run, as well as for t
 
 ### Highlights and notes
 
-- [ ] **Resize a highlight** with drag handles.
+- [ ] **Resize a highlight on the pages of a PDF.** It has no handles: its offsets are into the text of pdf.js, and the server refuses a new range for it.
 - [ ] **Show a highlight in both views of a PDF.** Today each view marks its own, and the Notebook has all. It needs a map between the text of a page (pdf.js) and the text view (`reflow.rs`), which can differ in hyphens, order and running headers.
-- [ ] **Highlights on images and tables.**
+- [ ] **Highlight a whole table as one object.** Today a selection over its cells is a highlight of text.
+- [ ] **Highlight an image in a PDF.** Neither view of a PDF has images that the reader knows.
 - [ ] **Daily review.** Show past highlights again on a schedule (the Readwise Highlights side of the product). Decide if this is in scope.
 - [ ] **Notebook export template.** An editable template for the Markdown export.
 
@@ -96,6 +97,7 @@ No agent can see the app window, so a person must check these.
 
 - [ ] The app connects to a server, signs in and loads the library (requests go through the Tauri HTTP plugin). An invitation link works in the server address field.
 - [ ] PDF text selection and highlights in the macOS WebKit engine. All tests so far were in Chromium.
+- [ ] The handles and the frame of an image in the macOS WebKit engine, in Safari and in Firefox: the words change colour while a handle moves (the CSS Custom Highlight API), `Alt` with the mouse goes by characters, and Escape gives the old range back. On paper the frame of an image shows, and not in "Print without annotations".
 - [ ] The text view of a PDF (`X`), also in Safari and Firefox: a highlight over the line "Page 12" does not have the label in its text, and the three layouts, the print and the switch at the same place work. On a phone: the hint, and a selection with a finger over such a line.
 - [ ] The text view of real PDFs: a paper with two columns, a report with tables, a book and a slide deck. All tests so far were with generated ones.
 - [ ] The stored images of an article show in the app, also when the original site is gone (they are fetched through the HTTP plugin).
@@ -161,6 +163,8 @@ The phone layout was only seen in a browser pane of 375 and 320 px that emulates
 - [ ] Scroll fast through a list of more than 200 documents with a finger: it loads on and does not jump.
 - [ ] "Next document" and "Previous document" in the "More" menu of the reader, and "Bump to top", "Toggle seen" and "Edit metadata" in the menu of a row.
 - [ ] "Find in document" in the "More" menu: the on-screen keyboard opens, the bar stays in view above the text, the current match is not behind the keyboard, and the buttons do not close the keyboard.
+- [ ] The handles of a highlight with a real finger: they can be caught, the text does not scroll, no magnifier or selection of the phone comes, and the words follow the finger. All tests used a mouse. The same in "Pages" and "Columns".
+- [ ] A tap on an image shows "Highlight", also on an image that is a link, and a long press still gives the menu of the browser.
 - [ ] The tags of a highlight in the Notebook: a tap on a suggestion adds it and keeps the keyboard open.
 - [ ] The layout "Pages": a swipe and a tap at the edge turn the page, a long press selects text and does not turn it, the text fits when the bars of the browser come and go, and a note of a highlight can be typed with the keyboard open.
 
@@ -227,6 +231,11 @@ The phone layout was only seen in a browser pane of 375 and 320 px that emulates
 
 ### UI
 
+- [ ] A handle of a highlight does not turn the page at the edge of a page, and does not scroll the text at the edge of the view. The keys (`Shift+←/→`, `Alt+Shift+←/→`) go on to the next page.
+- [ ] A highlight that is longer than the screen shows only the handle that is in view, because a scroll closes the popover. The keys move the other end too.
+- [ ] In a figure with several images, the keyboard reaches only the first one. A click works on each.
+- [ ] An old page (a tab that was not reloaded, or a desktop app that was not updated) takes the highlight of an image into a new highlight of text that touches it, and deletes it. Its note and its tags go to the new one, and the link to the image is lost. The server cannot tell this from a real delete. Accepted.
+- [ ] An old page that sends the waiting changes leaves out the new range of a highlight and says nothing, so the highlight keeps its old range. The same with a new page and an older server, if the change waited. Without waiting, the app says that the server cannot do it. Accepted.
 - [ ] In the paged layouts, a selection cannot go over the end of a page, so a highlight cannot either. Make it in the scroll layout, or make two. Accepted for now.
 - [ ] In the paged layouts, a double click on a word in the outer 15 % of the text selects nothing. It turns one page, or two if its clicks are more than a quarter of a second apart. A wait for the second click would make each turn slow.
 - [ ] Beside the panel, in a window of 900 to 1050 px, the bar has no room for the buttons "Listen" and "Print" (up to 1100 px for "Print"), and at 900 px the others are narrower than they should be. The key of "Listen" works. `Cmd/Ctrl+P` and the palette work there.

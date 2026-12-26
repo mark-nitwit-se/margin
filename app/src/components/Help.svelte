@@ -9,7 +9,7 @@
   const others: Record<Scope, [string, string][]> = {
     everywhere: [['⌘K', 'Command palette'], ['Esc', 'End Edit Home (start it on Home or with ⌘K)']],
     lists: [],
-    reading: [[FIND_KEY, 'Find in document (again: find of the browser)'], [PRINT_KEY, 'Print the document'], ['⌥ drag', 'Select without a highlight']],
+    reading: [[FIND_KEY, 'Find in document (again: find of the browser)'], [PRINT_KEY, 'Print the document'], ['⌥ drag', 'Select without a highlight'], ['⇧→ / ⇧←', 'Move the end of the open highlight by a word'], ['⌥⇧→ / ⌥⇧←', 'Move the beginning of the open highlight by a word'], ['Esc', 'Right after such a move, or while a handle moves: put the highlight back as it was']],
   };
 
   const keysIn = (scope: Scope): [string, string][] => [

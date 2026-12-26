@@ -1,7 +1,7 @@
 import { isConflict, type Draft } from './drafts.ts';
 import { fieldsOf } from './filter.ts';
 import { byCodePoint, type Library } from './lists.ts';
-import type { Doc, ListParams, Location, Metadata } from './types';
+import type { Doc, Highlight, ListParams, Location, Metadata } from './types';
 
 /**
  * The changes that wait on this device until the server is there again: what goes in, what the lists show in the meantime,
@@ -24,11 +24,31 @@ export interface NewHighlight {
   end_offset: number;
   page?: number;
   text_page?: number;
+  /** The address of an image. The range is empty then. */
+  image?: string;
   note?: string;
   color?: string;
   tags?: string[];
   feed_text?: boolean;
 }
+
+/** Where a highlight of text is, with its words. All of it goes to the server together. */
+export interface MarkRange {
+  start_offset: number;
+  end_offset: number;
+  text: string;
+  text_page?: number;
+}
+
+/** The range that a highlight has now. */
+export const markRange = ({ start_offset, end_offset, text, text_page }: Pick<Highlight, 'start_offset' | 'end_offset' | 'text' | 'text_page'>): MarkRange => ({
+  start_offset,
+  end_offset,
+  text,
+  ...(text_page != null && { text_page }),
+});
+
+const sameRange = (a: MarkRange, b: MarkRange | undefined) => a.start_offset === b?.start_offset && a.end_offset === b.end_offset;
 
 /** `target` is the id of the document or of the highlight. */
 export type Change =
@@ -41,7 +61,8 @@ export type Change =
   | { kind: 'seen'; target: ''; ids: string[]; seen: boolean }
   /** `replaces`: the highlights that it was merged from. They are deleted by changes of their own, but only if this one works. */
   | { kind: 'highlight'; target: string; doc: string; body: NewHighlight; replaces?: string[] }
-  | { kind: 'mark'; target: string; doc: string; quote: string; color?: string; from?: string; add: string[]; remove: string[] }
+  /** `from` and `fromRange` are what the user saw. The two for the range are missing in a queue of an older version. */
+  | { kind: 'mark'; target: string; doc: string; quote: string; color?: string; from?: string; add: string[]; remove: string[]; range?: MarkRange; fromRange?: MarkRange }
   | { kind: 'unmark'; target: string; doc: string };
 
 export type Queued = Change & {
@@ -261,9 +282,11 @@ function join(queue: Queued[], change: Change, more: More): Queued[] {
     case 'highlight':
       return put(change);
     case 'mark': {
+      // It is deleted already, so there is nothing to change any more.
+      if (queue.some((e) => e.kind === 'unmark' && e.target === change.target)) return queue;
       const made = queue.find((e) => e.kind === 'highlight' && e.target === change.target);
       if (made?.kind === 'highlight' && !made.tried && !more.tried) {
-        const body = { ...made.body, ...(change.color !== undefined && { color: change.color }), tags: applyTags(made.body.tags ?? [], change) };
+        const body = { ...made.body, ...(change.color !== undefined && { color: change.color }), tags: applyTags(made.body.tags ?? [], change), ...(change.range && { text_page: undefined, ...change.range }) };
         // A new id, because another tab can be about to send the entry as it was.
         return queue.map((e) => (e === made ? { ...made, body, id: more.id } : e));
       }
@@ -271,7 +294,14 @@ function join(queue: Queued[], change: Change, more: More): Queued[] {
       const tags = old ? joinTags(old, change, open) : change;
       const next = { ...change, add: tags.add, remove: tags.remove, color: change.color ?? old?.color, from: old?.from ?? change.from };
       if (open && next.color === next.from) next.color = undefined;
-      return put(next.color !== undefined || next.add.length + next.remove.length ? next : null);
+      const range = change.range ?? old?.range;
+      const fromRange = old?.fromRange ?? change.fromRange;
+      // The words of the highlight before all of this, so that the user knows which one it is.
+      if (old?.range) next.quote = old.quote;
+      delete next.range;
+      delete next.fromRange;
+      if (range && !(open && sameRange(range, fromRange))) Object.assign(next, { range, fromRange });
+      return put(next.color !== undefined || next.range || next.add.length + next.remove.length ? next : null);
     }
     case 'unmark': {
       const made = queue.find((e) => e.kind === 'highlight' && e.target === change.target);
@@ -418,8 +448,8 @@ export function apply(library: Library, queue: Queued[], drafts: Iterable<[strin
       case 'highlight': {
         // The row of the server can be here already.
         if (h) break;
-        const { text, note, color, tags, start_offset, end_offset, page, text_page } = e.body;
-        highlights.set(e.target, { id: e.target, doc_id: e.doc, text, note: note ?? null, color: color ?? 'yellow', tags: cleanTags(tags ?? []), start_offset, end_offset, page: page ?? null, text_page: text_page ?? null, created_at: e.at, updated_at: e.at });
+        const { text, note, color, tags, start_offset, end_offset, page, text_page, image } = e.body;
+        highlights.set(e.target, { id: e.target, doc_id: e.doc, text, note: note ?? null, color: color ?? 'yellow', tags: cleanTags(tags ?? []), start_offset, end_offset, page: page ?? null, text_page: text_page ?? null, image: image ?? null, created_at: e.at, updated_at: e.at });
         if (d) d.highlight_count++;
         touch(d, e.at);
         break;
@@ -428,6 +458,7 @@ export function apply(library: Library, queue: Queued[], drafts: Iterable<[strin
         if (!h) break;
         if (e.color !== undefined) h.color = e.color;
         h.tags = applyTags(h.tags, e);
+        if (e.range) Object.assign(h, { text_page: null, ...e.range });
         h.updated_at = later(h.updated_at, e.at);
         break;
       case 'unmark':
@@ -478,7 +509,7 @@ export function requestsOf(e: Queued): QueueRequest[] {
     case 'highlight':
       return [{ method: 'POST', path: `/api/documents/${e.doc}/highlights`, body: { ...e.body, id: e.target } }];
     case 'mark':
-      return [{ method: 'PATCH', path: `/api/highlights/${e.target}`, body: { color: e.color, add_tags: e.add, remove_tags: e.remove } }];
+      return [{ method: 'PATCH', path: `/api/highlights/${e.target}`, body: { color: e.color, add_tags: e.add, remove_tags: e.remove, ...e.range } }];
     case 'unmark':
       return [{ method: 'DELETE', path: `/api/highlights/${e.target}` }];
   }
@@ -588,7 +619,7 @@ export function valuesOf(e: Queued): [string, string][] {
     case 'highlight':
       return [...(e.body.color ? [['Color', e.body.color] as [string, string]] : []), ...tags({ add: e.body.tags ?? [], remove: [] })];
     case 'mark':
-      return [...(e.color ? [['Color', e.color] as [string, string]] : []), ...tags(e)];
+      return [...(e.range ? [['New text', e.range.text] as [string, string]] : []), ...(e.color ? [['Color', e.color] as [string, string]] : []), ...tags(e)];
     case 'unmark':
       return [];
   }

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { between, clickEdge, edgeAt, fits, flowAt, linesOf, nextLayout, pageAt, pageAtMiddle, pageCount, pressEdge, reachesLast, pageTops, perPage, readLayoutSetting, sheetOf, swipeOf, unread, wheelPixels, wheelTurn } from '../src/lib/pages.ts';
 import { FAR, farOf, placeOf, readPage, renew, screenOf, STAY, topOf, visit } from '../src/lib/place.ts';
-import { eventKey, findAction, isFindKey, isPrintKey, resolveKeys } from '../src/lib/shortcuts.ts';
+import { eventKey, findAction, isFindKey, isPrintKey, readRangeKey, resolveKeys } from '../src/lib/shortcuts.ts';
 
 const view = (width, height = 800) => ({ width, height });
 
@@ -293,4 +293,11 @@ test('the keys for find and print are those of the system', () => {
     assert.ok(!is(press(key, { metaKey: true, ctrlKey: true }), true));
     assert.ok(!is(press(key, { ctrlKey: true, shiftKey: true }), false));
   }
+});
+
+test('the keys that move an end of a highlight', () => {
+  const key = (key, more = {}) => readRangeKey({ key, code: key, ctrlKey: false, metaKey: false, altKey: false, shiftKey: true, isComposing: false, ...more });
+  assert.deepEqual([key('ArrowRight'), key('ArrowLeft')], [{ side: 'end', by: 1 }, { side: 'end', by: -1 }]);
+  assert.deepEqual([key('ArrowRight', { altKey: true }), key('ArrowLeft', { altKey: true })], [{ side: 'start', by: 1 }, { side: 'start', by: -1 }]);
+  for (const none of [key('ArrowRight', { shiftKey: false }), key('ArrowRight', { metaKey: true }), key('ArrowRight', { ctrlKey: true }), key('ArrowDown'), key('L')]) assert.equal(none, null);
 });

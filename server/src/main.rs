@@ -40,6 +40,8 @@ mod full_text_tests;
 #[cfg(test)]
 mod html_tests;
 #[cfg(test)]
+mod highlight_tests;
+#[cfg(test)]
 mod images_tests;
 #[cfg(test)]
 mod isolation_tests;

@@ -366,6 +366,8 @@ struct HighlightRow {
     /// Of a highlight in the text of a PDF too.
     page: Option<i64>,
     tags: Vec<String>,
+    /// The address of a highlighted image.
+    image: Option<String>,
 }
 
 const TAGS: &str = "ARRAY(SELECT name FROM doc_tags t WHERE t.doc_id = d.id ORDER BY name COLLATE \"C\") AS tags";
@@ -453,7 +455,7 @@ impl Export {
             // In the order of the Notebook. The ids are there twice: with one, PostgreSQL reads all documents of the user
             // for each batch.
             let sql = format!(
-                "SELECT h.doc_id, h.text, h.note, coalesce(h.page, h.text_page) AS page, h.tags FROM highlights h JOIN documents d ON d.id = h.doc_id
+                "SELECT h.doc_id, h.text, h.note, coalesce(h.page, h.text_page) AS page, h.tags, h.image FROM highlights h JOIN documents d ON d.id = h.doc_id
                  WHERE h.doc_id = ANY($1) AND d.id = ANY($1) AND d.user_id = $2 AND d.deleted_at IS NULL
                  ORDER BY array_position($1, h.doc_id), {HL_ORDER}"
             );
@@ -591,7 +593,8 @@ fn notebook_markdown(title: &str, url: Option<&str>, note: Option<&str>, highlig
     for h in highlights {
         let page = h.page.filter(|p| *p != 0).map(|p| format!(" (p. {p})")).unwrap_or_default();
         // The mark goes before every line, or the quote ends at the first line break.
-        for line in format!("{}{page}", h.text).replace("\r\n", "\n").replace('\r', "\n").split('\n') {
+        let text = h.image.as_deref().map_or_else(|| h.text.clone(), |address| markdown_image(&h.text, address));
+        for line in format!("{text}{page}").replace("\r\n", "\n").replace('\r', "\n").split('\n') {
             out += &if line.is_empty() { ">\n".to_string() } else { format!("> {line}\n") };
         }
         out.push('\n');
@@ -609,6 +612,32 @@ fn notebook_markdown(title: &str, url: Option<&str>, note: Option<&str>, highlig
         }
     }
     out
+}
+
+/// An image in Markdown, with the address of the original site. Its description is on one line, and nothing in it or in the address ends the
+/// image too early. U+FEFF is white space here, because it is in JavaScript. `markdownImage` in `app/src/lib/highlight.ts` has the same rule, and `markdown_images.json` the cases for the tests of
+/// both.
+pub(crate) fn markdown_image(text: &str, address: &str) -> String {
+    let mut caption = String::new();
+    for c in text.split(|c: char| c.is_whitespace() || c == '\u{feff}').filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ").chars() {
+        if matches!(c, '\\' | '[' | ']') {
+            caption.push('\\');
+        }
+        caption.push(c);
+    }
+    let mut out = format!("![{caption}](");
+    for c in address.chars() {
+        match c {
+            ' ' => out += "%20",
+            '(' => out += "%28",
+            ')' => out += "%29",
+            '<' => out += "%3C",
+            '>' => out += "%3E",
+            '\\' => out += "%5C",
+            _ => out.push(c),
+        }
+    }
+    out + ")"
 }
 
 /// A tag as one word with a `#`, which Obsidian reads: spaces and signs that end a tag there become a `-`, one for several

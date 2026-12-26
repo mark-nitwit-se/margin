@@ -138,6 +138,15 @@ const isCommand = (e: KeyPress, mac: boolean) => (mac ? e.metaKey && !e.ctrlKey 
 /** Cmd+F or Ctrl+F, for the reader. */
 export const isFindKey = (e: KeyPress, mac: boolean) => isCommand(e, mac) && e.key.toLowerCase() === 'f';
 
+/**
+ * Moves an end of the open highlight by a word: Shift and an arrow the end, and with Alt too the beginning. Fixed, because no action can
+ * have such a key.
+ */
+export function readRangeKey(e: KeyPress): { side: 'start' | 'end'; by: 1 | -1 } | null {
+  if (!e.shiftKey || e.ctrlKey || e.metaKey || e.isComposing || (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft')) return null;
+  return { side: e.altKey ? 'start' : 'end', by: e.key === 'ArrowRight' ? 1 : -1 };
+}
+
 /** Cmd+P or Ctrl+P, for the reader. The browser alone would not wait for the images. */
 export const isPrintKey = (e: KeyPress, mac: boolean) => isCommand(e, mac) && e.key.toLowerCase() === 'p';
 

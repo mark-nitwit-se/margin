@@ -109,6 +109,13 @@ export interface Highlight {
   page?: number | null;
   /** The page where a highlight in the text of a PDF begins, for the order and the label. */
   text_page?: number | null;
+  /**
+   * The address of a highlighted image, as it stands in the stored HTML. Then both offsets are the place of the image in the text, and
+   * `text` is its description. Null for a highlight of text.
+   */
+  image?: string | null;
+  /** The stored copy of the image, or null if there is none. Only the list of all highlights of the server has it. */
+  image_hash?: string | null;
   created_at: string;
   updated_at: string;
   doc_title?: string;

@@ -4,6 +4,7 @@
   import { app } from '../lib/state.svelte';
   import type { Highlight } from '../lib/types';
   import { relativeDate } from '../lib/util';
+  import HighlightImage from './HighlightImage.svelte';
 
   let all = $state<Highlight[]>([]);
   let q = $state('');
@@ -68,6 +69,7 @@
   <div class="rows">
     {#each shown as h (h.id)}
       <button class="h hl-{h.color}" onclick={() => (app.openDocId = h.doc_id)}>
+        {#if h.image}<HighlightImage {h} />{/if}
         <span class="text">{h.text}</span>
         {#if h.note}<span class="note">{h.note}</span>{/if}
         {#if h.tags.length}

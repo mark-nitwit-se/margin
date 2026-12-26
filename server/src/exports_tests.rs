@@ -380,6 +380,14 @@ fn tags_in_markdown() {
     }
 }
 
+#[test]
+fn images_in_markdown() {
+    let cases: Vec<(String, String, String)> = serde_json::from_str(include_str!("markdown_images.json")).unwrap();
+    for (text, address, expected) in cases {
+        assert_eq!(crate::exports::markdown_image(&text, &address), expected);
+    }
+}
+
 #[tokio::test]
 async fn highlights_as_markdown() {
     let t = Setup::new().await;
@@ -402,6 +410,9 @@ async fn highlights_as_markdown() {
     t.s.db.run("UPDATE documents SET location = 'feed' WHERE id = 'mark'").await;
     t.s.db.run("UPDATE documents SET deleted_at = now() WHERE id = 'trash'").await;
     t.highlight("mark", 1, None, "Marked", None, &[]).await;
+    // An image has the address of the original site.
+    t.highlight("mark", 5, None, "A cat", Some("Nice"), &["pets"]).await;
+    t.s.db.run("UPDATE highlights SET image = 'https://a.test/cat(1).png', end_offset = start_offset WHERE text = 'A cat'").await;
     t.highlight("trash", 1, None, "Gone", None, &[]).await;
 
     let (_, headers, bytes) = t.get(&t.ticket("highlights").await).await;
@@ -442,7 +453,7 @@ Line one
 "##;
     assert_eq!(files[2], ("A title with signs.md".to_string(), expected.to_string()));
     assert_eq!(files[0], ("note.md".into(), "---\ntitle: \"note\"\nsaved: 2026-01-01\n---\n\n# note\n\nOnly a note\n\n".into()));
-    assert_eq!(files[1], ("mark.md".into(), "---\ntitle: \"mark\"\nsaved: 2026-01-02\n---\n\n# mark\n\n> Marked\n\n".into()));
+    assert_eq!(files[1], ("mark.md".into(), "---\ntitle: \"mark\"\nsaved: 2026-01-02\n---\n\n# mark\n\n> Marked\n\n> ![A cat](https://a.test/cat%281%29.png)\n\nNice\n\n#pets\n\n".into()));
     assert_eq!(files.len(), 3);
 }
 

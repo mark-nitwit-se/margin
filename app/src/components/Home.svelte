@@ -8,11 +8,14 @@
   import { ArrowDown, ArrowUp, BookOpen, CalendarDays, Check, ChevronLeft, ChevronRight, Clock, EyeOff, Highlighter, Library, Play, Quote, Radio, RefreshCw, Sparkles } from '@lucide/svelte';
   import ConfirmDialog from './ConfirmDialog.svelte';
   import Cover from './Cover.svelte';
+  import HighlightImage from './HighlightImage.svelte';
 
   let continuing = $state<Doc[]>([]);
   let recent = $state<Doc[]>([]);
   let feed = $state<Doc[]>([]);
   let highlights = $state<Highlight[]>([]);
+  /** The name of an image is no quote. */
+  const quotes = $derived(highlights.filter((h) => !h.image));
   let ci = $state(0);
   let hi = $state(0);
   let loaded = $state(false);
@@ -49,7 +52,7 @@
 
   async function load() {
     // A new load, after a change on another device, leaves the user where they are.
-    const [atDoc, atQuote] = untrack(() => [continuing[ci]?.id, highlights[hi]?.id]);
+    const [atDoc, atQuote] = untrack(() => [continuing[ci]?.id, quotes[hi]?.id]);
     try {
       [continuing, recent, feed, highlights] = await Promise.all([
         api.docs({ location: 'library', sort: 'continue', limit: 8 }),
@@ -57,10 +60,10 @@
         api.docs({ location: 'feed', seen: false, limit: 6 }),
         api.allHighlights(),
       ]);
-      const [doc, quote] = [continuing.findIndex((d) => d.id === atDoc), highlights.findIndex((h) => h.id === atQuote)];
+      const [doc, quote] = [continuing.findIndex((d) => d.id === atDoc), quotes.findIndex((h) => h.id === atQuote)];
       ci = doc >= 0 ? doc : Math.min(ci, Math.max(0, continuing.length - 1));
       if (quote >= 0) hi = quote;
-      else if (!loaded || hi >= highlights.length) hi = highlights.length ? Math.floor(Date.now() / 86400000) % highlights.length : 0;
+      else if (!loaded || hi >= quotes.length) hi = quotes.length ? Math.floor(Date.now() / 86400000) % quotes.length : 0;
       loaded = true;
     } catch (e) {
       app.error(e);
@@ -105,7 +108,7 @@
   }
 
   const current = $derived(continuing[ci]);
-  const quote = $derived(highlights[hi]);
+  const quote = $derived(quotes[hi]);
   const total = $derived(app.locations.reduce((n, l) => n + (app.counts[l] ?? 0), 0));
 
   function openById(id: string) {
@@ -247,8 +250,8 @@
               <div class="head">
                 <Quote size={14} /> <b>Highlight of the day</b>
                 <span class="spacer"></span>
-                {#if highlights.length > 1}
-                  <button class="icon-btn sm" title="Another one" onclick={() => (hi = (hi + 1) % highlights.length)}><RefreshCw size={13} /></button>
+                {#if quotes.length > 1}
+                  <button class="icon-btn sm" title="Another one" onclick={() => (hi = (hi + 1) % quotes.length)}><RefreshCw size={13} /></button>
                 {/if}
               </div>
               {#if quote}
@@ -304,6 +307,7 @@
               </div>
               {#each highlights.slice(0, 3) as h (h.id)}
                 <button class="hl" onclick={() => openById(h.doc_id)}>
+                  {#if h.image}<HighlightImage {h} />{/if}
                   <span class="ht">{h.text}</span>
                   <span class="m">{h.doc_title}</span>
                 </button>

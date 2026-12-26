@@ -177,7 +177,7 @@ export class StoredImages {
     this.running++;
     try {
       if (this.closed) throw new Error('closed');
-      const address = await addressOf(await this.load(hash, this.again.has(hash)));
+      const address = await addressFor(await this.load(hash, this.again.has(hash)));
       if (this.closed) {
         URL.revokeObjectURL(address);
         throw new Error('closed');
@@ -195,7 +195,7 @@ export class StoredImages {
  * An address for an image in memory. An SVG gets a `data:` address: a `blob:` address belongs to this app, so a script in
  * the SVG could read the session when someone opens the image in a tab of its own.
  */
-function addressOf(blob: Blob): Promise<string> | string {
+export function addressFor(blob: Blob): Promise<string> | string {
   if (!blob.type.startsWith('image/svg')) return URL.createObjectURL(blob);
   return new Promise((done, failed) => {
     const reader = new FileReader();

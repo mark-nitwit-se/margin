@@ -1,0 +1,10 @@
+[
+  ["A cat", "https://a.test/cat.jpg", "![A cat](https://a.test/cat.jpg)"],
+  ["Image", "https://a.test/i?w=1&h=2#x", "![Image](https://a.test/i?w=1&h=2#x)"],
+  ["Figure [1]: a\\b (new)", "https://a.test/a_(b).png", "![Figure \\[1\\]: a\\\\b (new)](https://a.test/a_%28b%29.png)"],
+  ["two\n\nlines  and\tmore", "https://a.test/a b<c>.png", "![two lines and more](https://a.test/a%20b%3Cc%3E.png)"],
+  ["猫 é", "https://a.test/猫.png", "![猫 é](https://a.test/猫.png)"],
+  ["\u0085a\u0085 b", "https://a.test/i", "![a b](https://a.test/i)"],
+  ["\ufeffa\ufeffb\u00a0\u3000c\ufeff", "https://a.test/i", "![a b c](https://a.test/i)"],
+  ["", "https://a.test/a%20b\\c.png", "![](https://a.test/a%20b%5Cc.png)"]
+]

@@ -501,6 +501,12 @@ class Copy {
     return { row, kept, highlights: lists.inTextOrder(highlights), read };
   }
 
+  /** The stored copy of an image of a document, null if it has none, and undefined if this device does not know. */
+  async imageHash(docId: string, address: string): Promise<string | null | undefined> {
+    const content = await this.store?.forReader(docId).then((d) => (d.row && d.content && d.content.content_rev >= d.row.content_rev ? d.content : null), () => null);
+    return content ? (content.images.find((i) => i.url === address)?.hash ?? null) : undefined;
+  }
+
   /** A document for the reader. Throws `NotHere` if it has a text that is not here. */
   async doc(id: string): Promise<Doc> {
     const { row, kept } = await this.forReader(id);

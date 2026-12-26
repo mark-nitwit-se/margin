@@ -1201,6 +1201,9 @@ async fn rows_that_hang_on_a_document() {
         ("INSERT INTO highlights (id, doc_id, text, start_offset, end_offset, created_at, updated_at) VALUES ('h', 'd1', 'x', 0, 1, now(), now())", changes(&["d1"], &[], &["highlights:h"])),
         ("UPDATE highlights SET color = 'blue'", changes(&[], &[], &["highlights:h"])),
         ("UPDATE highlights SET text_page = 3", changes(&[], &[], &["highlights:h"])),
+        ("UPDATE highlights SET start_offset = 1, end_offset = 1, text_page = NULL", changes(&[], &[], &["highlights:h"])),
+        ("UPDATE highlights SET image = 'https://a.test/i'", changes(&[], &[], &["highlights:h"])),
+        ("UPDATE highlights SET image = 'https://a.test/i'", changes(&[], &[], &[])),
         ("DELETE FROM highlights", changes(&["d1"], &[], &["-highlights:h"])),
     ] {
         t.after_sql(sql, expected).await;

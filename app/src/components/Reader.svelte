@@ -4,8 +4,8 @@
   import { connection } from '../lib/connection.svelte';
   import { copy as localCopy, NotHere } from '../lib/copy';
   import { anchorAt, anchorsIn, boxOf, elementAt, flowBoxes, gapsIn, topOfAnchor, type Anchor, type Anchors, type Box } from '../lib/anchor';
-  import { ArticleFinder, isFindSelection, NOTHING, type Finder, type FindState } from '../lib/find';
-  import { byPosition, elementOffsets, notebookMarkdown, pageOfOffset, paint, rangeOffsets } from '../lib/highlight';
+  import { ArticleFinder, isFindSelection, NOTHING, rangeOf, type Finder, type FindState } from '../lib/find';
+  import { addressOfImage, byPosition, elementOffsets, flatText, imageText, notebookMarkdown, pageOfOffset, paint, rangeOffsets, spanOf, textMarksIn, type Flat } from '../lib/highlight';
   import { adoptCopies, prepareArticle, StoredImages } from '../lib/images';
   import { narrow, phone, shortBar, tightBar } from '../lib/layout.svelte';
   import type { PageAnchor } from '../lib/pdftext';
@@ -15,18 +15,21 @@
   import { between, clickEdge, edgeAt, fits, LAYOUTS, linesOf, nextLayout, pageAt, pageAtMiddle, pageCount, pageTops, perPage, pressEdge, reachesLast, sheetOf, swipeOf, TWO_COLUMNS, unread, wheelPixels, wheelTurn, type Clicks, type Lines, type Sheet, type Wheel } from '../lib/pages';
   import { atTheEnd, FAR, farOf, heardPlace, isSummary, spokenPlace, placeAfterAnswer, placeOf, readPage, readUpTo, renew, runFrom, SAME_PLACE, screenOf, STAY, topOf, visit, type Gap, type Run, type Visits } from '../lib/place';
   import { mapOf, mostlyEmpty, screenInPages, toPages, toText, type PlaceMap } from '../lib/textplace';
-  import { applyTags, newId, tagChange } from '../lib/queue';
-  import { isFindKey, isPrintKey } from '../lib/shortcuts';
+  import { applyTags, markRange, newId, tagChange, type MarkRange, type NewHighlight } from '../lib/queue';
+  import { endMoving, lineAt, offsetAt, showMoving } from '../lib/range';
+  import { isFindKey, isPrintKey, readRangeKey } from '../lib/shortcuts';
   import { app, LOCATION_LABEL, withTimeout, type OpenReader } from '../lib/state.svelte';
   import { noteKey } from '../lib/local';
   import { afterSync, furthestOf, mergeDocument, mergeHighlights, type Changed } from '../lib/syncrules';
   import type { Doc, Highlight, Layout, Location, PdfMode } from '../lib/types';
+  import { rangeBack, roomFor, textOf, Words, type Side, type Span } from '../lib/words';
   import { closePdfPrint, printBegins, copyText, isTyping, MAC, openExternal, PRINT_KEY, printPage, printPdf, publishedInWords, readingTime, relativeDate, saveFile } from '../lib/util';
   import {
     Archive, ArrowDown, ArrowDownToLine, FileText, LetterText, ArrowLeft, ArrowUp, ALargeSmall, ChevronLeft, ChevronRight, Clock, Copy, Download, Ellipsis, ExternalLink, Headphones, Highlighter, Inbox, Info, LoaderCircle, Minus, NotebookPen, Pencil, Plus, Printer, RotateCw, Search, Star, Tag, Trash2,
     TriangleAlert, Heart, Undo2, X, ZoomIn, ZoomOut,
   } from '@lucide/svelte';
   import FindBar from './FindBar.svelte';
+  import HighlightImage from './HighlightImage.svelte';
   import HighlightTags from './HighlightTags.svelte';
   import ListenBar from './ListenBar.svelte';
   import NoteField from './NoteField.svelte';
@@ -185,6 +188,9 @@
       synced,
       back,
       noteSent,
+      rangeSet: (hid, range) => {
+        if (highlights.some((h) => h.id === hid)) showRange(hid, range);
+      },
     };
     app.reader = handle;
     localCopy.reading = id;
@@ -193,6 +199,7 @@
       // It saves the place of the voice.
       stopListening();
       markSpoken(null);
+      endRange(ranging?.by === 'key');
       closed = true;
       if (app.reader === handle) app.reader = null;
       if (localCopy.reading === id) localCopy.reading = null;
@@ -593,14 +600,25 @@
       swapped = restored;
       pageMap = null;
     } else if (restored && scrollEl && !paged) remade ??= { top: scrollEl.scrollTop, height: scrollEl.scrollHeight };
+    flat = null;
+    pick = null;
     articleEl.replaceChildren(prepareArticle(html, untrack(() => doc?.images) ?? []));
     paint(articleEl, list);
     storedImages.show(articleEl, untrack(() => scrollEl) ?? null, untrack(() => paged));
-    blocks = Array.from(articleEl.querySelectorAll<HTMLElement>('p, li, blockquote, h1, h2, h3, h4, h5, h6, pre, figure, td')).filter(
-      (el) => !el.querySelector('p, li, blockquote, pre') && (el.textContent ?? '').trim().length > 0,
-    );
+    blocks = Array.from(articleEl.querySelectorAll<HTMLElement>('p, li, blockquote, h1, h2, h3, h4, h5, h6, pre, figure, figcaption, td')).filter((el) => {
+      const inner = !!el.querySelector('p, li, blockquote, pre');
+      const words = (el.textContent ?? '').trim().length > 0;
+      // An image is one too, and then its caption is another one.
+      if (el.tagName === 'FIGURE' && imageIn(el)) return true;
+      if (el.tagName === 'FIGCAPTION') return !inner && words && !!el.closest('figure') && !!imageIn(el.closest('figure')!);
+      return !inner && (words || !!imageIn(el));
+    });
     blocks[focusIdx]?.classList.add('focused');
     anchors = anchorsIn(articleEl);
+    untrack(() => {
+      if (ranging) drawRange();
+      if (popover) tick().then(placeGrips);
+    });
     // The marks of the find were on the old nodes.
     untrack(() => findOpen && finder?.refresh());
     untrack(readAgain);
@@ -904,7 +922,7 @@
     if (player.state !== 'playing') spoken = false;
     followedAt = -Infinity;
     if (to !== page) {
-      popover = null;
+      popover = pick = null;
       lastMade = null;
     }
     showPage(to);
@@ -1021,7 +1039,7 @@
   function onTouchStart(e: TouchEvent) {
     const [t] = e.touches;
     const target = e.target as HTMLElement;
-    const free = paged && e.touches.length === 1 && !userSelection() && !target.closest('.pop') && !scrollsInside(target, 1, 0) && !scrollsInside(target, -1, 0);
+    const free = paged && e.touches.length === 1 && !userSelection() && !target.closest('.pop, .grip, .pick') && !scrollsInside(target, 1, 0) && !scrollsInside(target, -1, 0);
     finger = free ? { x: t.clientX, y: t.clientY, at: performance.now() } : null;
   }
   function onTouchEnd(e: TouchEvent) {
@@ -1041,11 +1059,12 @@
   /** A click at the edge of the text turns the page. A double click turns one page. */
   function onPageClick(e: MouseEvent) {
     if (!paged || !scrollEl || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
-    if ((e.target as HTMLElement).closest('a, mark, button, summary, table, input, textarea, video, audio, .pop')) return;
+    if ((e.target as HTMLElement).closest('a, [data-hid], button, summary, table, input, textarea, video, audio, .pop, .grip')) return;
     const { left, width } = scrollEl.getBoundingClientRect();
     const by = edgeAt(e.clientX - left, width);
     if (press.busy) {
       popover = null;
+      if (!(e.target as HTMLElement).closest('img')) pick = null;
       // The next click of this row can turn.
       if (by) clicks = { ...clicks, row: true };
       return;
@@ -1072,6 +1091,13 @@
       const lines = view.clientWidth !== shownWidth;
       if (lines || performance.now() - scrolledAt > 200) keepPlace(lines);
       else later = setTimeout(look, 200);
+      pick = null;
+      // What was above it can have another height now. The mark can be out of sight for a moment while the article is made again, but
+      // with another width it is really gone.
+      if (popover && !grab && !writing()) {
+        if (visiblePart(popover.hid)) showPopover(popover.hid);
+        else if (lines) popover = null;
+      }
     };
     const watch = new ResizeObserver(look);
     watch.observe(view);
@@ -1304,6 +1330,8 @@
 
   /** The text moved under it. Not while the user writes in it: focus alone can scroll the text on a phone, and what comes next would go nowhere. */
   function closePopover() {
+    pick = null;
+    if (grab) return;
     if (document.activeElement !== popNoteEl && (popNoteEl?.value ?? '') === (active ? (draftOf('highlight', active.id)?.text ?? active.note ?? '') : '')) popover = null;
   }
 
@@ -1339,6 +1367,8 @@
 
   /** On a phone this is often the last that the page hears before the system ends it. */
   function onHidden() {
+    // The keys wait a moment for more, and the window can be gone by then.
+    if (document.hidden && ranging?.by === 'key') endRange(true);
     if (document.hidden && unsaved && doc && !error) saveProgress();
   }
 
@@ -1648,27 +1678,31 @@
 
   // ------------------------------------------------------------ highlights
 
-  function fullText(start: number, end: number) {
-    return (articleEl?.textContent ?? '').slice(start, end).trim().replace(/\s+/g, ' ');
-  }
+  /** The article as text. Its nodes are new after each paint. */
+  let flat: Flat | null = null;
+  const textNow = () => (flat ??= flatText(articleEl!));
 
   /**
    * `page` is set for the pages of a PDF: offsets are then into that page's text, and only highlights on the same page merge. In the text
    * of a PDF the page is only for the order and the label.
    */
   async function addHighlight(o: { start: number; end: number; page?: number; text?: string }) {
-    // A new highlight that touches existing highlights merges with them.
+    // A new highlight that touches existing highlights merges with them. An image stays one of its own.
     const page = o.page ?? null;
-    const touching = highlights
-      .filter((h) => (h.page ?? null) === page && h.start_offset <= o.end && h.end_offset >= o.start)
-      .sort(byPosition);
+    const touching = textMarksIn(highlights, o, { page, touching: true });
     const start = Math.min(o.start, ...touching.map((h) => h.start_offset));
     const end = Math.max(o.end, ...touching.map((h) => h.end_offset));
     const note = touching.map((h) => draftOf('highlight', h.id)?.text ?? h.note).filter(Boolean).join('\n') || undefined;
-    const text = page === null ? fullText(start, end) : (pdfView?.pageText(page, start, end) ?? o.text ?? '');
+    const text = page === null ? textOf(textNow(), { start, end }) : (pdfView?.pageText(page, start, end) ?? o.text ?? '');
+    if (!text.trim()) return;
     const tags = [...new Set(touching.flatMap((h) => h.tags))];
-    const text_page = (textView && articleEl && pageOfOffset(articleEl, start)) || undefined;
+    const text_page = (textView && articleEl && pageOfOffset(textNow(), start)) || undefined;
     const body = { text, start_offset: start, end_offset: end, page: page ?? undefined, text_page, note, color: touching[0]?.color, tags, feed_text: feedText };
+    return makeHighlight(body, touching);
+  }
+
+  /** `touching`: the highlights that the new one takes the place of. */
+  async function makeHighlight(body: NewHighlight, touching: Highlight[] = []) {
     const hid = newId();
     const old = touching.map((h) => h.id);
     const changing = [hid, ...old];
@@ -1731,6 +1765,244 @@
     }
   }
 
+  // ------------------------------------------------------------ the range of a highlight
+
+  /** An end of the open highlight moves. `by` says if a handle does it, or the keys. */
+  let ranging = $state.raw<{ hid: string; span: Span; by: 'handle' | 'key' } | null>(null);
+  /** The handle that is held. `dx` and `dy` lead from the pointer to the middle of its line, because a finger covers the text. */
+  let grab = $state.raw<{ side: Side; id: number; x: number; y: number; dx: number; dy: number } | null>(null);
+  /** The handles: the area for a finger, and in it the beginning and the height of the line. In pixels of the text that scrolls. */
+  let grips = $state.raw<Record<Side, { left: number; top: number; x: number; y: number; line: number }> | null>(null);
+  const GRIP = 44;
+  /** How much of the area lies over the line. The rest is above the beginning or below the end, so that those of a short word do not cover each other. */
+  const GRIP_IN = 8;
+  /** The keys are often pressed several times, and that is one change. */
+  const KEYS_END = 700;
+  let keysTimer: ReturnType<typeof setTimeout> | undefined;
+  let words: { of: Flat; words: Words } | null = null;
+
+  /** The pages of a PDF have a text of their own, and an image has none. */
+  const canRange = (h: Highlight | undefined) => !!h && isArticle && h.page == null && !h.image && h.end_offset > h.start_offset;
+
+  function wordsNow(): Words {
+    const of = textNow();
+    if (words?.of !== of) words = { of, words: new Words(of) };
+    return words.words;
+  }
+
+  function placeGrips() {
+    const h = active;
+    if (closed || !h || !articleEl || !scrollEl || !canRange(h)) return void (grips = null);
+    const span = ranging?.span ?? spanOf(h);
+    const view = scrollEl.getBoundingClientRect();
+    let [start, end] = [lineAt(textNow(), span, 'start'), lineAt(textNow(), span, 'end')];
+    if (sheet) {
+      // A part of the highlight can be on another page. The handle is at the edge of what shows here.
+      const range = rangeOf(textNow().pieces, span);
+      const parts = range ? partsInView(range) : [];
+      const here = (x: number) => x >= view.left - 1 && x <= view.right + 1;
+      const [a, b] = [parts[0], parts.at(-1)];
+      if (a && start && !here(start.x)) start = { x: a.left, top: a.top, bottom: a.bottom };
+      if (b && end && !here(end.x)) end = { x: b.right, top: b.top, bottom: b.bottom };
+    }
+    if (!start || !end) return void (grips = null);
+    const { scrollLeft, scrollTop, clientWidth, clientHeight } = scrollEl;
+    const grip = (line: { x: number; top: number; bottom: number }, side: Side) => {
+      const [x, edge] = [line.x - view.left + scrollLeft, (side === 'start' ? line.top : line.bottom) - view.top + scrollTop];
+      // It must not make the text scroll sideways, or the page downwards.
+      const left = Math.max(scrollLeft, Math.min(x - GRIP / 2, scrollLeft + clientWidth - GRIP));
+      let top = side === 'start' ? edge - GRIP + GRIP_IN : edge - GRIP_IN;
+      if (sheet) top = Math.max(0, Math.min(top, clientHeight - GRIP));
+      const height = line.bottom - line.top;
+      return { left, top, x: x - left, y: (side === 'start' ? edge : edge - height) - top, line: height };
+    };
+    grips = { start: grip(start, 'start'), end: grip(end, 'end') };
+  }
+
+  /** Shows the range that the user has moved to, without a change of the article. */
+  function drawRange() {
+    const h = ranging && highlights.find((x) => x.id === ranging!.hid);
+    const range = h && articleEl && rangeOf(textNow().pieces, ranging!.span);
+    if (range) showMoving(articleEl!, h.id, range, h.color);
+  }
+
+  /** `to` says where the side goes. */
+  function moveSide(h: Highlight, side: Side, by: 'handle' | 'key', to: (words: Words, span: Span, room: Span) => number) {
+    const span = ranging?.hid === h.id ? ranging.span : spanOf(h);
+    const room = roomFor(spanOf(h), textMarks.filter((x) => x.id !== h.id).map(spanOf), textNow().text.length);
+    const next = { ...span, [side]: to(wordsNow(), span, room) };
+    if (ranging && next.start === span.start && next.end === span.end) return;
+    ranging = { hid: h.id, span: next, by };
+    drawRange();
+    placeGrips();
+  }
+
+  function gripDown(e: PointerEvent, side: Side) {
+    // The focus stays where it is, and no text is selected.
+    e.preventDefault();
+    if (e.button || grab || !grips || !popover || !scrollEl) return;
+    endRange(true);
+    if (!connection.mayChange(true)) return;
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    const view = scrollEl.getBoundingClientRect();
+    const g = grips[side];
+    const x = g.left + g.x + view.left - scrollEl.scrollLeft;
+    const line = g.top + g.y + g.line / 2;
+    grab = { side, id: e.pointerId, x: e.clientX, y: e.clientY, dx: x - e.clientX, dy: line + view.top - scrollEl.scrollTop - e.clientY };
+  }
+
+  function gripMove(e: PointerEvent) {
+    const h = active;
+    if (!grab || e.pointerId !== grab.id || !h || !articleEl) return;
+    // A tap on a handle moves nothing.
+    if (!ranging && Math.hypot(e.clientX - grab.x, e.clientY - grab.y) < 4) return;
+    const { side } = grab;
+    const at = offsetAt(textNow(), articleEl, e.clientX + grab.dx, e.clientY + grab.dy);
+    if (at === null) return;
+    const exact = e.altKey && e.pointerType !== 'touch';
+    moveSide(h, side, 'handle', (words, span, room) => words[exact ? 'exact' : 'nearest'](at, side, span, room));
+  }
+
+  function gripUp(e: PointerEvent, save: boolean) {
+    if (!grab || e.pointerId !== grab.id) return;
+    if (save) gripMove(e);
+    endRange(save);
+  }
+
+  /** The keys move an end of the open highlight by a word. */
+  function moveByKey({ side, by }: { side: Side; by: 1 | -1 }) {
+    const h = active;
+    if (!h || grab || !connection.mayChange(true)) return;
+    moveSide(h, side, 'key', (words, span, room) => words.step(side, by, span, room));
+    clearTimeout(keysTimer);
+    keysTimer = setTimeout(() => endRange(true), KEYS_END);
+  }
+
+  /** The user is done, or gave it up: then the old range is there again. */
+  function endRange(save: boolean) {
+    clearTimeout(keysTimer);
+    grab = null;
+    if (!ranging) return;
+    const { hid, span } = ranging;
+    ranging = null;
+    endMoving(articleEl);
+    const h = highlights.find((x) => x.id === hid);
+    if (save && h && flat && (span.start !== h.start_offset || span.end !== h.end_offset)) saveRange(h, span, flat);
+    else placeGrips();
+  }
+
+  // The popover closed, or is that of another highlight.
+  $effect(() => {
+    const open = active?.id;
+    if (ranging && ranging.hid !== open) untrack(() => endRange(ranging?.by === 'key'));
+    // Another device deleted it, and the handle went with it. No release comes any more.
+    else if (grab && !open) grab = null;
+  });
+
+  function showRange(hid: string, range: MarkRange) {
+    showChange(hid, { text_page: null, ...range });
+    highlights = [...highlights].sort(byPosition);
+    if (!closed) tick().then(replacePopover);
+  }
+
+  async function saveRange(h: Highlight, span: Span, text: Flat) {
+    const old = $state.snapshot(h);
+    const before = markRange(old);
+    const range: MarkRange = { start_offset: span.start, end_offset: span.end, text: textOf(text, span), ...(textView && { text_page: pageOfOffset(text, span.start) ?? undefined }) };
+    // Without the nodes, because an undo can come much later.
+    const was = { text: text.text, breaks: text.breaks, pages: text.pages };
+    making.add(h.id);
+    showRange(h.id, range);
+    try {
+      const saved = await api.updateHighlight(old, { range });
+      // An older server does not know the range, and leaves it out.
+      if (saved.start_offset !== range.start_offset || saved.end_offset !== range.end_offset) throw new Error('This server cannot change a highlight yet.');
+      showChange(h.id, { updated_at: saved.updated_at });
+      const undo = () => undoRange(old.doc_id, old.id, before, was);
+      app.pushUndo('Highlight changed', undo, true);
+    } catch (e) {
+      const now = highlights.find((x) => x.id === old.id);
+      if (now?.start_offset === span.start && now.end_offset === span.end) showRange(old.id, before);
+      app.error(e);
+      // The text of the PDF was made again.
+      if (!closed && e instanceof ApiError && e.status === 409) load().catch(() => {});
+    } finally {
+      making.delete(old.id);
+      touched.set(old.id, Date.now());
+    }
+  }
+
+  /** The document can be closed by now, or open again. Answers what to say, if not all of the old range came back. */
+  async function undoRange(docId: string, hid: string, before: MarkRange, text: Pick<Flat, 'text' | 'breaks' | 'pages'>): Promise<string | void> {
+    const gone = 'This highlight is gone.';
+    const notThere = (e: unknown) => e instanceof ApiError && e.status === 404;
+    const list = !closed && id === docId ? highlights : await api.highlights(docId).catch((e) => (notThere(e) ? [] : Promise.reject(e)));
+    const now = list.find((h) => h.id === hid);
+    if (!now) return gone;
+    const others = list.filter((h) => h.id !== hid && !h.image && h.page == null).map(spanOf);
+    const span = rangeBack(text, spanOf(before), spanOf(now), others);
+    if (!span) return 'Nothing changed. Another highlight is there now.';
+    const whole = span.start === before.start_offset && span.end === before.end_offset;
+    const range: MarkRange = whole ? before : { start_offset: span.start, end_offset: span.end, text: textOf(text, span), ...(before.text_page && { text_page: pageOfOffset(text, span.start) ?? undefined }) };
+    try {
+      await api.updateHighlight($state.snapshot(now), { range });
+    } catch (e) {
+      if (notThere(e)) return gone;
+      throw e;
+    }
+    app.reader?.rangeSet(hid, range);
+    if (!whole) return 'Undone up to the next highlight.';
+  }
+
+  // ------------------------------------------------------------ images
+
+  /** The image that the user pressed, and where its buttons are. */
+  let pick = $state.raw<{ img: HTMLImageElement; x: number; y: number; link: string | null } | null>(null);
+  /** Smaller ones are icons and the like. */
+  const SMALL_IMAGE = 48;
+
+  /** The server takes only addresses like this. */
+  function canMark(img: HTMLImageElement): boolean {
+    const address = addressOfImage(img) ?? '';
+    if (doc?.category === 'pdf' || img.classList.contains('missing') || !/^https?:\/\//i.test(address) || new TextEncoder().encode(address).length > 4000) return false;
+    const width = Number(img.getAttribute('width')) || SMALL_IMAGE;
+    return width >= SMALL_IMAGE && (!img.naturalWidth || !img.clientWidth || (img.clientWidth >= SMALL_IMAGE && img.clientHeight >= SMALL_IMAGE));
+  }
+  const imageIn = (el: Element) => [...el.querySelectorAll('img')].find(canMark);
+
+  const linkOf = (el: Element | null | undefined) => {
+    const href = el?.closest('a')?.getAttribute('href') ?? '';
+    return href.startsWith('http') ? href : null;
+  };
+  /** The highlighted image can be a link, and a click on it opens the popover. */
+  const imageLink = $derived(active?.image ? linkOf(articleEl?.querySelector(`img[data-hid="${active.id}"]`)) : null);
+
+  function pickImage(e: MouseEvent) {
+    const img = e.target;
+    const same = img === pick?.img;
+    pick = null;
+    if (same || e.button || e.metaKey || e.ctrlKey || !(img instanceof HTMLImageElement) || !scrollEl || !canMark(img)) return;
+    const view = scrollEl.getBoundingClientRect();
+    const link = linkOf(img);
+    // There a click turns the page.
+    if (paged && !link && edgeAt(e.clientX - view.left, view.width)) return;
+    const box = img.getBoundingClientRect();
+    pick = {
+      img,
+      link,
+      x: Math.max(box.left, view.left) - view.left + scrollEl.scrollLeft + 8,
+      y: Math.max(box.top, view.top) - view.top + scrollEl.scrollTop + 8,
+    };
+  }
+
+  async function addImage(img: HTMLImageElement) {
+    pick = null;
+    const image = addressOfImage(img);
+    const at = textNow().images.find((i) => i.img === img)?.at;
+    if (!image || at === undefined) return;
+    return makeHighlight({ text: imageText(img), start_offset: at, end_offset: at, image, feed_text: feedText });
+  }
+
   /** Only what a request changed. Its answer can be older than another change, such as new tags. */
   function showChange(hid: string, changed: Partial<Highlight>) {
     touched.set(hid, Date.now());
@@ -1781,7 +2053,7 @@
   function madeInView(): string | null {
     const view = scrollEl?.getBoundingClientRect();
     if (!lastMade || !view) return null;
-    const seen = [...scrollEl!.querySelectorAll(`mark[data-hid="${lastMade}"]`)].some((mark) => {
+    const seen = [...scrollEl!.querySelectorAll(`[data-hid="${lastMade}"]`)].some((mark) => {
       const { top, bottom } = mark.getBoundingClientRect();
       return bottom > view.top && top < view.bottom && (!sheet || partsInView(mark).length > 0);
     });
@@ -1801,40 +2073,60 @@
     }
     const known = popover?.hid ?? madeInView();
     if (known && highlights.some((h) => h.id === known)) return tagHighlight(known);
-    const { o, over } = focusedHighlights();
-    if (!o) return setPanel('notebook');
-    const h = over[0] ?? (await addHighlight(o));
+    const focused = focusedHighlights();
+    if (!focused) return setPanel('notebook');
+    const h = focused.over[0] ?? (await focused.make());
     if (h) tagHighlight(h.id);
   }
 
   function showPopover(hid: string, focusNote = false) {
-    const mark = scrollEl?.querySelector<HTMLElement>(`mark[data-hid="${hid}"]`);
+    const mark = scrollEl?.querySelector<HTMLElement>(`[data-hid="${hid}"]`);
     if (!mark || !scrollEl) return;
+    pick = null;
     if (narrow.current) setPanel(null);
     if (sheet && !visiblePart(hid)) {
       jumping();
       landOn(pageOf(mark));
     }
-    // A mark can go on in the next column, and only a part of it is on this page.
-    const m = (sheet && visiblePart(hid)) || mark.getBoundingClientRect();
     const c = scrollEl.getBoundingClientRect();
+    const m = pdfPages ? mark.getBoundingClientRect() : (partInView(hid) ?? mark.getBoundingClientRect());
+    // The handles have their place between the text and the popover.
+    const gap = canRange(highlights.find((h) => h.id === hid)) ? 22 : 8;
     popover = {
       hid,
       x: Math.max(8, Math.min(m.left - c.left, scrollEl.clientWidth - 308)) + scrollEl.scrollLeft,
-      y: m.bottom - c.top + scrollEl.scrollTop + 8,
+      y: m.bottom - c.top + scrollEl.scrollTop + gap,
     };
+    placeGrips();
     tick().then(() => {
-      // A page does not scroll, so the popover has to fit on it: above the mark, or else at the bottom.
-      if (sheet && popover && popEl && scrollEl) {
-        const room = scrollEl.clientHeight - popEl.offsetHeight - 8;
-        const over = m.top - c.top - popEl.offsetHeight - 8;
-        if (popover.y > room) popover.y = over >= 8 ? over : Math.max(8, room);
+      // It has to fit in the view, because a page does not scroll, and a scroll closes it: above the mark, or else at the bottom.
+      if (!pdfPages && popover && popEl && scrollEl) {
+        const { scrollTop } = scrollEl;
+        const room = scrollTop + scrollEl.clientHeight - popEl.offsetHeight - 8;
+        const over = m.top - c.top + scrollTop - popEl.offsetHeight - gap;
+        if (popover.y > room) popover.y = over >= scrollTop + 8 ? over : Math.max(scrollTop + 8, room);
       }
       if (focusNote) popNoteEl?.focus();
     });
   }
 
-  const visiblePart = (hid: string) => [...(articleEl?.querySelectorAll(`mark[data-hid="${hid}"]`) ?? [])].flatMap(partsInView)[0];
+  const partsOfMark = (hid: string) => [...(articleEl?.querySelectorAll(`[data-hid="${hid}"]`) ?? [])].flatMap(partsInView);
+  const visiblePart = (hid: string): DOMRect | undefined => partsOfMark(hid)[0];
+
+  /** What of a highlight can be seen, as one box. Where it goes on in the next column, only what is in the last one. */
+  function partInView(hid: string) {
+    const parts = partsOfMark(hid);
+    const last = parts.at(-1);
+    if (!last || !scrollEl) return null;
+    const view = scrollEl.getBoundingClientRect();
+    const column = (r: DOMRect) => (sheet ? Math.floor((r.left - view.left) / (sheet.width + sheet.gap)) : 0);
+    const own = parts.filter((r) => column(r) === column(last));
+    return {
+      left: Math.min(...own.map((r) => r.left)),
+      top: Math.max(view.top, Math.min(...own.map((r) => r.top))),
+      bottom: Math.min(view.bottom, Math.max(...own.map((r) => r.bottom))),
+    };
+  }
 
   /** The text moved under the popover. It goes with its mark, or closes. */
   function replacePopover() {
@@ -1879,7 +2171,7 @@
     byTouch = e.pointerType === 'touch';
     // On the text or its scroll bar.
     pressed = !!scrollEl?.contains(e.target as Node);
-    press = { x: e.clientX, y: e.clientY, busy: !!popover || printOpen || !!userSelection() || (shortBar.current && typeOpen) };
+    press = { x: e.clientX, y: e.clientY, busy: !!popover || !!pick || printOpen || !!userSelection() || (shortBar.current && typeOpen) };
     if (!(e.target as HTMLElement).closest?.('.print-wrap')) printOpen = false;
     onText(e);
     onButton = !!(e.target as HTMLElement).closest?.('.touch-highlight');
@@ -1910,9 +2202,10 @@
       highlightRange(sel.getRangeAt(0));
       return;
     }
-    const mark = (e.target as HTMLElement).closest<HTMLElement>('mark[data-hid]');
-    if (mark) showPopover(mark.dataset.hid!);
-    else popover = null;
+    const mark = (e.target as HTMLElement).closest<HTMLElement>('[data-hid]');
+    if (mark) return showPopover(mark.dataset.hid!);
+    popover = null;
+    pickImage(e);
   }
 
   /** An image that does not load leaves no gap, only its description. */
@@ -1925,6 +2218,8 @@
     const a = (e.target as HTMLElement).closest('a');
     if (!a) return;
     e.preventDefault();
+    // The link of an image is a button beside "Highlight", or in the popover.
+    if (e.target instanceof HTMLImageElement && canMark(e.target) && !e.metaKey && !e.ctrlKey) return;
     const href = a.getAttribute('href') ?? '';
     if (href.startsWith('http')) openExternal(href);
   }
@@ -1967,10 +2262,13 @@
     } else setFocus(focusIdx + delta);
   }
 
-  function focusedHighlights() {
+  /** The highlights in the focused paragraph or on the focused image, and how to make one there. Null if nothing has the focus. */
+  function focusedHighlights(): { over: Highlight[]; make: () => Promise<Highlight | undefined> } | null {
     const el = blocks[focusIdx];
     const o = el && articleEl ? elementOffsets(articleEl, el) : null;
-    return { o, over: o ? textMarks.filter((h) => h.start_offset < o.end && h.end_offset > o.start) : [] };
+    const img = el && (el.tagName === 'FIGURE' || !el.textContent?.trim()) ? imageIn(el) : undefined;
+    if (img) return { over: highlights.filter((h) => h.id === img.dataset.hid), make: () => addImage(img) };
+    return o && { over: textMarksIn(textMarks, o), make: () => addHighlight(o) };
   }
 
   async function highlightFocused() {
@@ -1979,16 +2277,16 @@
       await highlightRange(sel.getRangeAt(0));
       return;
     }
-    const { o, over } = focusedHighlights();
-    if (!o) return;
-    if (over.length) for (const h of over) await removeHighlight(h);
-    else await addHighlight(o);
+    const focused = focusedHighlights();
+    if (!focused) return;
+    if (focused.over.length) for (const h of focused.over) await removeHighlight(h);
+    else await focused.make();
   }
 
   async function noteFocused() {
-    const { o, over } = focusedHighlights();
-    if (!o) return setPanel('notebook');
-    const h = over[0] ?? (await addHighlight(o));
+    const focused = focusedHighlights();
+    if (!focused) return setPanel('notebook');
+    const h = focused.over[0] ?? (await focused.make());
     if (h) tick().then(() => showPopover(h.id, true));
   }
 
@@ -2043,9 +2341,16 @@
       if (!e.repeat) print();
       return;
     }
+    // The old range is there again, and the popover stays. The note can have the focus.
+    if ((grab || ranging) && e.key === 'Escape') return endRange(false);
     if (isTyping(e)) {
       if (e.key === 'Escape') (e.target as HTMLElement).blur();
       return;
+    }
+    const step = canRange(active) && !userSelection() ? readRangeKey(e) : null;
+    if (step) {
+      e.preventDefault();
+      return moveByKey(step);
     }
     const action = app.actionFor(e, 'reading');
     // These two also work before the document is here, and after it did not open.
@@ -2075,6 +2380,7 @@
     switch (action) {
       case 'reading.back':
         if (popover) popover = null;
+        else if (pick) pick = null;
         else if (voiceMenu) voiceMenu = false;
         else if (printOpen) printOpen = false;
         else if (typeOpen) typeOpen = false;
@@ -2276,7 +2582,7 @@
   let prints = 0;
   let beforePrint = { top: 0, title: '' };
   /** The notes of the highlights, at the end of the paper. Also those that the server does not have yet. */
-  const printNotes = $derived(textMarks.map((h) => ({ id: h.id, note: (draftOf('highlight', h.id)?.text ?? h.note ?? '').trim() })).filter((h) => h.note));
+  const printNotes = $derived(textMarks.map((h) => ({ id: h.id, image: h.image ? h.text : '', note: (draftOf('highlight', h.id)?.text ?? h.note ?? '').trim() })).filter((h) => h.note));
 
   // Says to the styles in `app.css` that the article is what prints, also when the user prints with the menu of the browser.
   $effect(() => {
@@ -2296,10 +2602,12 @@
   $effect(() => {
     void [articleHtml, textMarks];
     if (!articleEl) return;
-    for (const mark of articleEl.querySelectorAll<HTMLElement>('mark[data-ref]')) delete mark.dataset.ref;
+    for (const mark of articleEl.querySelectorAll<HTMLElement>('[data-ref]')) delete mark.dataset.ref;
     printNotes.forEach(({ id }, i) => {
-      const last = [...articleEl!.querySelectorAll<HTMLElement>(`mark[data-hid="${id}"]`)].at(-1);
-      if (last) last.dataset.ref = String(i + 1);
+      const last = [...articleEl!.querySelectorAll<HTMLElement>(`[data-hid="${id}"]`)].at(-1);
+      // Nothing can be written after an image itself.
+      const at = last instanceof HTMLImageElement ? last.parentElement : last;
+      if (at && at !== articleEl) at.dataset.ref = `${at.dataset.ref ? `${at.dataset.ref}, ` : ''}${i + 1}`;
     });
   });
 
@@ -2388,7 +2696,7 @@
       await pdfView.reveal(h);
       marks = Array.from(scrollEl?.querySelectorAll<HTMLElement>(`mark[data-hid="${h.id}"]`) ?? []);
     } else {
-      const mark = articleEl?.querySelector<HTMLElement>(`mark[data-hid="${h.id}"]`);
+      const mark = articleEl?.querySelector<HTMLElement>(`[data-hid="${h.id}"]`);
       if (mark) jumping();
       if (mark && sheet) landOn(pageOf(mark));
       else mark?.scrollIntoView({ block: 'center', behavior: other ? 'auto' : 'smooth' });
@@ -2409,7 +2717,7 @@
 {#snippet highlightPopover()}
   {#if popover && active}
     <!-- svelte-ignore a11y_no_static_element_interactions -->
-    <div class="pop card" bind:this={popEl} style="left:{popover.x}px; top:{popover.y}px" onmouseup={(e) => e.stopPropagation()}>
+    <div class={['pop card', grab && ranging && 'away']} bind:this={popEl} style="left:{popover.x}px; top:{popover.y}px" onmouseup={(e) => e.stopPropagation()}>
       {#key active.id}
         <NoteField kind="highlight" of={active.id} stored={active.note} send={saveHighlightNote} rows={3} placeholder="Add a note…" bind:element={popNoteEl} ondone={() => (popover = null)} />
       {/key}
@@ -2417,10 +2725,12 @@
         {#each COLORS as c}
           <button class="dot hl-{c}" class:on={active.color === c} aria-label={c} onclick={() => setColor(active!, c)}></button>
         {/each}
-        <span class="spacer"></span>
-        <button class="icon-btn" title={app.withKey('Tags', 'reading.highlightTags')} onclick={() => tagHighlight(active!.id)}><Tag size={14} /></button>
-        <button class="icon-btn" title="Copy" onclick={() => copy(active!.text, 'Copied')}><Copy size={14} /></button>
-        <button class="icon-btn" title="Delete the highlight" onclick={() => removeHighlight(active!)}><Trash2 size={14} /></button>
+        <span class="pop-tools">
+          <button class="icon-btn" title={app.withKey('Tags', 'reading.highlightTags')} onclick={() => tagHighlight(active!.id)}><Tag size={14} /></button>
+          {#if imageLink}<button class="icon-btn" title="Open the link" onclick={() => openExternal(imageLink!)}><ExternalLink size={14} /></button>{/if}
+          <button class="icon-btn" title={active.image ? 'Copy the address' : 'Copy'} onclick={() => copy(active!.image ?? active!.text, 'Copied')}><Copy size={14} /></button>
+          <button class="icon-btn" title="Delete the highlight" onclick={() => removeHighlight(active!)}><Trash2 size={14} /></button>
+        </span>
       </div>
     </div>
   {/if}
@@ -2690,7 +3000,7 @@
             <section class="paper paper-notes">
               <h2>Notes</h2>
               <ol>
-                {#each printNotes as { id, note } (id)}<li>{note}</li>{/each}
+                {#each printNotes as { id, image, note } (id)}<li>{#if image}<em>{image}:</em>{' '}{/if}{note}</li>{/each}
               </ol>
             </section>
           {/if}
@@ -2698,6 +3008,27 @@
         <i class="end" bind:this={endEl}></i>
 
         {@render highlightPopover()}
+        {#if grips && popover}
+          {#each ['start', 'end'] as const as side (side)}
+            <!-- svelte-ignore a11y_no_static_element_interactions -->
+            <div
+              class={['grip', side === 'start' ? 'first' : 'last', grab && 'held']}
+              aria-hidden="true"
+              style="left:{grips[side].left}px; top:{grips[side].top}px; --x:{grips[side].x}px; --y:{grips[side].y}px; --line:{grips[side].line}px"
+              onpointerdown={(e) => gripDown(e, side)}
+              onpointermove={gripMove}
+              onpointerup={(e) => gripUp(e, true)}
+              onpointercancel={(e) => gripUp(e, false)}
+              onlostpointercapture={(e) => gripUp(e, false)}
+            ></div>
+          {/each}
+        {/if}
+        {#if pick}
+          <div class="pick" style="left:{pick.x}px; top:{pick.y}px">
+            <button onclick={() => addImage(pick!.img)}><Highlighter size={14} /> Highlight</button>
+            {#if pick.link}<button onclick={() => (openExternal(pick!.link!), (pick = null))}><ExternalLink size={14} /> Open the link</button>{/if}
+          </div>
+        {/if}
       </div>
       {#if listening}<div class="listen-place" inert={covered}><ListenBar {following} bind:menu={voiceMenu} onplay={pressListen} onback={backToVoice} /></div>{/if}
       {#if paged}
@@ -2782,7 +3113,10 @@
           {/if}
           {#each highlights as h (h.id)}
             <div class="nb hl-{h.color}">
-              <button class="nb-text" onclick={() => jumpTo(h)}>{h.text}</button>
+              <button class="nb-text" onclick={() => jumpTo(h)}>
+                {#if h.image}<HighlightImage {h} images={doc.images} />{/if}
+                <span>{h.text}</span>
+              </button>
               {#if doc.category === 'pdf'}<span class="nb-page">{h.page ? `Page ${h.page}` : h.text_page ? `Text, page ${h.text_page}` : 'Text'}</span>{/if}
               <NoteField kind="highlight" of={h.id} stored={h.note} send={saveHighlightNote} rows={h.note ? Math.min(6, Math.ceil(h.note.length / 34)) : 1} placeholder="Add a note…" plain />
               <HighlightTags
@@ -3356,6 +3690,99 @@
     border-bottom-style: dashed;
   }
 
+  /* An outline takes no room, so the text does not move. */
+  .article :global(img.hl) {
+    outline: 3px solid var(--bar);
+    outline-offset: 2px;
+    cursor: pointer;
+  }
+  .article :global(img.has-note) {
+    outline-style: dashed;
+  }
+  .article :global(img.hl.flash) {
+    outline-width: 6px;
+  }
+  /* `::highlight(range-…)` in `app.css` shows the new range. */
+  .article :global(mark.hl.moving) {
+    background: none;
+    border-color: transparent;
+    transition: none;
+  }
+
+  .grip {
+    position: absolute;
+    z-index: 16;
+    width: 44px;
+    height: 44px;
+    cursor: ew-resize;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+  }
+  /* The text under it is what counts. The handle keeps the pointer. */
+  .grip.held,
+  .pop.away {
+    pointer-events: none;
+  }
+  .pop.away {
+    visibility: hidden;
+  }
+  .grip::before,
+  .grip::after {
+    content: '';
+    position: absolute;
+    left: var(--x);
+    background: var(--accent);
+  }
+  .grip::before {
+    top: var(--y);
+    width: 2px;
+    height: var(--line);
+    margin-left: -1px;
+  }
+  .grip::after {
+    width: 12px;
+    height: 12px;
+    margin-left: -6px;
+    border-radius: 50%;
+    box-shadow: 0 0 0 2px var(--reader);
+  }
+  /* 8 px of the area are over the line (`GRIP_IN`). */
+  .grip.first::after {
+    bottom: 7px;
+  }
+  .grip.last::after {
+    top: 7px;
+  }
+
+  .pick {
+    position: absolute;
+    z-index: 15;
+    display: flex;
+    flex-wrap: wrap;
+    max-width: calc(100% - 16px);
+    border: 1px solid var(--border-strong);
+    border-radius: 9px;
+    background: var(--panel-solid);
+    box-shadow: var(--shadow-note);
+  }
+  .pick button {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 32px;
+    padding: 0 11px;
+    font-size: 12.5px;
+    font-weight: 600;
+  }
+  .pick button:hover {
+    color: var(--accent);
+  }
+  .pick button + button {
+    border-left: 1px solid var(--border);
+  }
+
   .pop {
     position: absolute;
     z-index: 15;
@@ -3363,6 +3790,7 @@
     max-width: calc(100% - 16px);
     padding: 9px;
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 7px;
     background: var(--panel-solid);
     box-shadow: var(--shadow-note);
@@ -3370,8 +3798,15 @@
   }
   .pop-row {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 6px;
+  }
+  /* They go to a line of their own together. */
+  .pop-tools {
+    display: flex;
+    gap: inherit;
+    margin-left: auto;
   }
   .dot {
     width: 18px;
@@ -3460,6 +3895,9 @@
     border-left: 2.5px solid var(--bar);
   }
   .nb-text {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
     text-align: left;
     font-family: var(--serif);
     font-size: 14.5px;
@@ -3635,6 +4073,9 @@
       width: 40px;
       height: 40px;
     }
+    .pick button {
+      height: 44px;
+    }
     /* The dots keep their size. The area around them is for the finger. */
     .dot {
       position: relative;
@@ -3774,7 +4215,7 @@
     .article :global(mark.has-note) {
       border-bottom-style: solid;
     }
-    .article :global(mark[data-ref]::after) {
+    .article :global([data-ref]::after) {
       content: attr(data-ref);
       margin-left: 1px;
       font: 700 0.68em/0 var(--sans);
@@ -3785,7 +4226,10 @@
       border: 0;
       background: none;
     }
-    :global([data-print='plain']) .article :global(mark.hl::after) {
+    :global([data-print='plain']) .article :global(img.hl) {
+      outline: none;
+    }
+    :global([data-print='plain']) .article :global([data-ref]::after) {
       content: none;
     }
   }

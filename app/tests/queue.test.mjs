@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { apply, atOnce, before, canGo, cleanTags, describe, enqueue, givesUp, metadataProblem, newId, nextSend, nextTime, outcome, problemOf, record, requestsOf, scopeOfBulk, scopeOfList, sendQueue, stuck, tagChange, waiting, without } from '../src/lib/queue.ts';
+import { apply, atOnce, before, canGo, cleanTags, describe, enqueue, givesUp, markRange, metadataProblem, newId, nextSend, nextTime, outcome, problemOf, record, requestsOf, scopeOfBulk, scopeOfList, sendQueue, stuck, tagChange, waiting, without } from '../src/lib/queue.ts';
 import { counts, tags as tagList } from '../src/lib/lists.ts';
 
 const AT = '2026-02-01T10:00:00.000Z';
@@ -14,7 +14,7 @@ const doc = (id, more) => ({
   id, title: id, author: null, site_name: null, excerpt: null, image_url: null, published_at: null, location: 'inbox', seen: false, note: null, tags: [], edited_fields: [], highlight_count: 0,
   deleted_at: null, feed_id: null, updated_at: '2026-01-01T00:00:00.000Z', saved_at: '2026-01-01T00:00:00.000Z', reading_progress: 0, word_count: 5, ...more,
 });
-const mark = (id, doc_id, more) => ({ id, doc_id, text: `text ${id}`, note: null, color: 'yellow', tags: [], start_offset: 0, end_offset: 5, page: null, text_page: null, created_at: '2026-01-01T00:00:00.000Z', updated_at: '2026-01-01T00:00:00.000Z', ...more });
+const mark = (id, doc_id, more) => ({ id, doc_id, text: `text ${id}`, note: null, color: 'yellow', tags: [], start_offset: 0, end_offset: 5, page: null, text_page: null, image: null, created_at: '2026-01-01T00:00:00.000Z', updated_at: '2026-01-01T00:00:00.000Z', ...more });
 const library = (documents, highlights = []) => ({ documents, highlights, feeds: [], views: [] });
 
 const move = (target, from, to) => ({ kind: 'move', target, from, to });
@@ -23,6 +23,7 @@ const trash = (target, trashed) => ({ kind: 'trash', target, trashed });
 const seen = (ids, seen) => ({ kind: 'seen', target: '', ids, seen });
 const make = (target, d, more) => ({ kind: 'highlight', target, doc: d, body: { text: 'words', start_offset: 1, end_offset: 6, ...more } });
 const change = (target, d, more) => ({ kind: 'mark', target, doc: d, quote: 'q', add: [], remove: [], ...more });
+const range = (start_offset, end_offset, text = `words ${start_offset}-${end_offset}`) => ({ start_offset, end_offset, text });
 const unmark = (target, d) => ({ kind: 'unmark', target, doc: d });
 const edit = (target, set, values, edited = [], found = []) => ({ kind: 'metadata', target, set, found, before: { values, edited } });
 
@@ -87,6 +88,56 @@ test('an undo leaves nothing to send', () => {
   assert.equal(add([], edit('a', { title: 'T' }, { title: 'a' }), edit('a', { title: 'a' }, { title: 'T' }, ['title'])).length, 1);
   // A deletion takes the changes of the highlight along.
   assert.deepEqual(add([], change('h', 'a', { add: ['x'] }), unmark('h', 'a')).map((e) => e.kind), ['unmark']);
+});
+
+test('the range of a highlight', () => {
+  const [a, b, c] = [range(0, 5), range(0, 9), range(2, 9)];
+  const from = (r, fromRange, more) => change('h', 'a', { range: r, fromRange, ...more });
+  // The last one counts, as a whole, and the user sees the words from before.
+  const [e, ...rest] = add([], from(b, a, { quote: 'old words' }), change('h', 'a', { color: 'pink', from: 'yellow', quote: b.text }), from(c, b, { quote: b.text }));
+  assert.deepEqual([rest, e.range, e.fromRange, e.color, e.quote], [[], c, a, 'pink', 'old words']);
+  assert.deepEqual(requestsOf(e)[0].body, { color: 'pink', add_tags: [], remove_tags: [], ...c });
+  assert.deepEqual(problemOf(e, 404, 'No.').values.find(([name]) => name === 'New text'), ['New text', c.text]);
+  // Back to the first range is nothing, and the rest stays.
+  assert.deepEqual(add([], from(b, a), from(c, b), from(a, c)), []);
+  const left = add([], from(b, a), change('h', 'a', { add: ['x'] }), from(a, b));
+  assert.deepEqual([left.length, left[0].range, left[0].add], [1, undefined, ['x']]);
+  // The server can have the first one, so the old range is sent.
+  assert.deepEqual(add(tried(add([], from(b, a))), from(a, b))[0].range, a);
+  // A new highlight that waits gets the range itself.
+  const [made, ...none] = add([], make('n', 'a', { text_page: 2, note: 'n', tags: ['t'] }), change('n', 'a', { range: { ...b, text_page: 1 }, fromRange: a }), change('n', 'a', { range: c, fromRange: b }));
+  assert.deepEqual([none, made.kind, made.body.start_offset, made.body.end_offset, made.body.text, made.body.text_page, made.body.note, made.body.tags], [[], 'highlight', 2, 9, c.text, undefined, 'n', ['t']]);
+  assert.deepEqual(add(tried(add([], make('n', 'a'))), change('n', 'a', { range: b, fromRange: a })).map((x) => x.kind), ['highlight', 'mark']);
+  // The lists have it at once, and nothing else changes.
+  const rows = library([doc('a')], [mark('h', 'a', { note: 'n', tags: ['t'], text_page: 3 })]);
+  const { updated_at: _, ...shown } = apply(rows, add([], from(c, a))).highlights[0];
+  const { updated_at: __, ...was } = rows.highlights[0];
+  assert.deepEqual(shown, { ...was, ...c, text_page: null });
+  // An entry of an older version has none.
+  const old = { id: 'o', at: AT, title: '', kind: 'mark', target: 'h', doc: 'a', quote: 'q', color: 'blue', add: [], remove: [] };
+  assert.deepEqual(requestsOf(old)[0].body, { color: 'blue', add_tags: [], remove_tags: [] });
+  assert.equal(apply(rows, [old]).highlights[0].text, 'text h');
+});
+
+test('a change of a highlight that is deleted already', () => {
+  const [a, b] = [range(0, 5), range(0, 9)];
+  const mark = (r, fromRange) => change('h', 'a', { range: r, fromRange });
+  // Resize, delete, and then the undo of the resize.
+  const deleted = add([], mark(b, a), unmark('h', 'a'));
+  assert.deepEqual(deleted.map((e) => e.kind), ['unmark']);
+  assert.equal(add(deleted, mark(a, b)), deleted);
+  assert.equal(add(deleted, change('h', 'a', { color: 'blue', from: 'yellow' })), deleted);
+  assert.equal(add(tried(deleted), mark(a, b)).length, 1);
+  // Another highlight has nothing to do with it.
+  assert.equal(add(deleted, change('g', 'a', { color: 'blue', from: 'yellow' })).length, 2);
+});
+
+test('the highlight of an image that waits', () => {
+  const rows = library([doc('a')]);
+  const q = add([], make('n', 'a', { text: 'A cat', start_offset: 4, end_offset: 4, image: 'https://a.test/i' }), change('n', 'a', { color: 'blue', from: 'yellow' }));
+  const h = apply(rows, q).highlights[0];
+  assert.deepEqual([q.length, h.image, h.start_offset, h.end_offset, h.color, h.text], [1, 'https://a.test/i', 4, 4, 'blue', 'A cat']);
+  assert.equal(requestsOf(q[0])[0].body.image, 'https://a.test/i');
 });
 
 test('what the server can have already is taken back with a request', () => {
@@ -154,13 +205,18 @@ class Server {
       if (method === 'DELETE') {
         this.highlights.delete(id);
         this.documents.get(row.doc_id).highlight_count--;
-      } else Object.assign(row, { color: body.color ?? row.color, tags: changeTags(row.tags, body) });
+      } else {
+        Object.assign(row, { color: body.color ?? row.color, tags: changeTags(row.tags, body) });
+        if (body.start_offset === undefined && body.end_offset === undefined && body.text === undefined) return;
+        assert.ok(body.end_offset > body.start_offset && body.text && !row.image);
+        Object.assign(row, { start_offset: body.start_offset, end_offset: body.end_offset, text: body.text, text_page: body.text_page ?? null });
+      }
     } else if (method === 'DELETE') row.deleted_at = AT;
     else if (more === 'restore') row.deleted_at = null;
     else if (more === 'highlights') {
       if (body.feed_text && row.replaced) throw new Refused(409);
       if (this.highlights.has(body.id)) return;
-      this.highlights.set(body.id, mark(body.id, id, { text: body.text, note: body.note ?? null, color: body.color ?? 'yellow', tags: cleanTags(body.tags ?? []), start_offset: body.start_offset, end_offset: body.end_offset, page: body.page ?? null, text_page: body.text_page ?? null }));
+      this.highlights.set(body.id, mark(body.id, id, { text: body.text, note: body.note ?? null, color: body.color ?? 'yellow', tags: cleanTags(body.tags ?? []), start_offset: body.start_offset, end_offset: body.end_offset, page: body.page ?? null, text_page: body.text_page ?? null, image: body.image ?? null }));
       row.highlight_count++;
     } else {
       if (body.location) Object.assign(row, { location: body.location, seen: true });
@@ -456,9 +512,11 @@ test('what the lists showed offline is what the server has after the send, in 20
         // The server marks nothing in the Trash. One case is left out: out of the Trash, seen, and into it again, all offline.
         () => d.deleted_at === null && s.documents.get(d.id).deleted_at === null && seen([d.id], !d.seen),
         () => edit(d.id, { title: pick(['T', 'U', d.id]) }, { title: d.title }, d.edited_fields, n(2) ? ['title'] : []),
-        () => make(`${seed}-${made++}`, d.id, { tags: n(2) ? ['x'] : [], ...(n(2) ? { text_page: 2 } : {}) }),
+        () => make(`${seed}-${made++}`, d.id, { tags: n(2) ? ['x'] : [], ...pick([{}, { text_page: 2 }, { end_offset: 1, image: 'https://a.test/i' }]) }),
         () => h && change(h.id, h.doc_id, { color: pick(['blue', 'yellow']), from: h.color }),
         () => h && { ...change(h.id, h.doc_id), ...tagChange(h.tags, tags(h.tags)) },
+        () => h && !h.image && change(h.id, h.doc_id, { range: { ...range(n(3), 5 + n(2)), ...(n(2) && { text_page: 1 + n(2) }) }, fromRange: markRange(h) }),
+        () => h && !h.image && n(2) && change(h.id, h.doc_id, { range: range(1, 6, 'words'), fromRange: markRange(h), color: 'pink', from: h.color }),
         () => h && unmark(h.id, h.doc_id),
       ];
       const c = pick(all)();

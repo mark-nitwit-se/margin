@@ -251,7 +251,7 @@ The web app can start without a connection only if the address of your server st
 - Read a PDF as pages or as text, with your font, size and layout. A scan has no text view.
 - Listen to an article, or to the text of a PDF, with the voices of your device. The spoken sentence is marked, and the text follows. It uses only voices that the browser says are on the device, and they work offline. You can allow online voices too.
 - Three layouts for articles and for the text of a PDF: scroll, pages, and two columns side by side. Print an article with its highlights and notes, or without them.
-- Highlights by selection or by keyboard, notes, colours, a Notebook with Markdown export
+- Highlights of text and images, by selection or by keyboard, with handles to change where they begin and end, notes, colours, a Notebook with Markdown export
 - Document tags, document notes, favourites, full text search, Trash, undo
 - Filtered views: saved queries such as `tag:favorite AND words__lt:1500`, pinned to the sidebar or to Home. The app has a query reference on the Views screen.
 - A layout for phones in the web UI, which can be added to the Home Screen

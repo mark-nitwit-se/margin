@@ -420,6 +420,19 @@ a {
   color: var(--find-now-ink);
   text-decoration: underline 2px;
 }
+/* The new range of a highlight while the user moves one of its ends (`lib/range.ts`). */
+::highlight(range-yellow) {
+  background-color: rgba(var(--hl-yellow), var(--hl-strong));
+}
+::highlight(range-green) {
+  background-color: rgba(var(--hl-green), var(--hl-strong));
+}
+::highlight(range-blue) {
+  background-color: rgba(var(--hl-blue), var(--hl-strong));
+}
+::highlight(range-pink) {
+  background-color: rgba(var(--hl-pink), var(--hl-strong));
+}
 /* The sentence that is read aloud (`lib/spoken.ts`). */
 ::highlight(speech) {
   background-color: var(--speech);

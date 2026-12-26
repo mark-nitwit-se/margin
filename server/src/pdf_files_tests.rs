@@ -457,10 +457,11 @@ async fn a_highlight_of_the_text_must_fit_it() {
     assert_eq!(send(list.clone(), at("One & 😀 two", 0, 12)).await.0, 200);
     assert_eq!(send(list.clone(), at("two", 9, 12)).await.0, 200);
     // From a text that was made again: other words, or a place behind the end of the new one.
-    for (start, end) in [(8, 11), (9, 13), (1_000_000, 1_000_001), (-3, 2)] {
+    for (start, end) in [(8, 11), (9, 13), (1_000_000, 1_000_001)] {
         let (status, error) = send(list.clone(), at("two", start, end)).await;
         assert!(status == 409 && error.contains("Select the text again"), "{status} {error}");
     }
+    assert_eq!(send(list.clone(), at("two", -3, 2)).await.0, 400);
     // An article is as it was, but it has no pages.
     t.s.db.run("INSERT INTO documents (user_id, id, title, content_html, saved_at, updated_at) VALUES ('a', 'art', '', '<p>x</p>', now(), now())").await;
     let article = "/api/documents/art/highlights".to_string();
