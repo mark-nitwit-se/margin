@@ -131,4 +131,6 @@ No agent can see the app window, so a person must check these.
 - [ ] Choose the final name. "Margin" is a working name.
 - [ ] Confirm the licence. The Cargo files say `AGPL-3.0-or-later`; there is no LICENSE file yet.
 - [ ] UI tests. The server has unit tests; the UI has none.
-- [ ] CI: build, test and type check on each push, when there is a remote.
+- [ ] CI: build, test and type check on each push. The remote exists now (GitHub, private).
+- [ ] First real installation on the owner's Linux server (Intel NUC). The image was never built for amd64 or run on a Linux host.
+- [ ] The commit author address in the history is the owner's work address. Decide before the repository becomes public.

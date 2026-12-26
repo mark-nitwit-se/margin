@@ -1,0 +1,50 @@
+# Decisions
+
+Why the project is the way it is. Read this before you propose a change to the architecture. Add an entry when a decision is made; do not delete old ones, mark them as replaced.
+
+The product reference is `docs/readwise-reader-analysis.md`: an analysis of the features, UX and UI of Readwise Reader. Margin aims for those features, without anything AI or LLM, and without EPUB in v1.
+
+## Product
+
+| Decision | Why |
+| --- | --- |
+| A clone of Readwise Reader for links, articles, PDFs and feeds | The owner's goal. EPUB and books are BookOrbit's field, not ours. |
+| No AI or LLM features | The owner's choice. This also rules out Reader's AI voices; text to speech is an open question. |
+| Open source, self-hosted first | People run their own server and point the app at it. |
+| The owner will also run a public server with sign-up | For people who do not want to host. It runs the same Docker image. |
+| BookOrbit is the model | For the look, and for packaging, setup, accounts and settings. Check how BookOrbit does it before you design such a thing (`github.com/bookorbit/bookorbit`). |
+| "Margin" is a working name | The final name is open. |
+
+## Architecture
+
+| Decision | Why | What was rejected |
+| --- | --- | --- |
+| Rust server (axum) | The owner asked for Rust. Low memory use suits small home servers. | BookOrbit's stack (TypeScript, NestJS). |
+| Tauri 2 shell with a Svelte 5 + TypeScript UI | The owner chose a TypeScript UI. One shell covers macOS, Windows, Linux, iOS and Android. The same UI is the web app. | A UI in Rust. Native mobile apps (BookOrbit has them; more work). |
+| The app is a client of the HTTP API only | The app, the web UI, a browser extension and mobile apps all use one API. No client talks to the database. | |
+| Heavy work runs on the server: page fetch, article extraction, PDF text | One result for all clients, and highlights need one stored copy of the text. | Extraction in each client. |
+| A saved document is never parsed again | A highlight is a pair of character offsets into the stored text. A second parse would move them. | |
+| A job queue in the database with one worker | No queue service to run. CPU and memory stay bounded on a small machine. | Work inside the request (the first version; saves were slow and could time out). |
+| PDF text extraction in a child process with a time limit | A bad PDF cannot crash or block the server. | |
+| PostgreSQL, through sqlx with runtime queries | Every server has many users, and a public server is planned. BookOrbit shows that self-hosters accept a Postgres container. The move was cheapest while the code was small. Runtime queries mean a build needs no database. | SQLite (the first version; still used by `import-sqlite`). MongoDB (the owner has Atlas; it meant a rewrite of all queries, search and the filter compiler). |
+| Postgres full-text search, configuration `simple` | No search service. `simple` behaves like the old FTS5 search and works for any language. | A search service. |
+| Numbered migrations that run at startup, forward only | Simple for self-hosters: a new image updates the database. | Guarded `ALTER TABLE` in code (the first version). |
+| One Docker image (server plus web UI) and a Postgres container, with `docker-compose.yml` and `.env` | BookOrbit's pattern. The same image serves self-hosters and the public server. | Function hosting such as Vercel: the server needs a disk, a worker that always runs, and child processes. Vercel can still host a static site. |
+| Development runs the server with `cargo run` against Postgres in Docker | A Rust build inside a container on a Mac is slow. The full image is built and tested at the end of an iteration. | The server in Docker for each edit. |
+| Many users on each server, self-hosted too | The owner invites family and friends, as in BookOrbit. | One user and one token (the first version). |
+| A setup token makes the first account, an admin | BookOrbit's pattern. No default password exists. Without a configured token the server prints one in its log. | |
+| Sessions are random tokens stored as hashes, sent as `Authorization: Bearer` | They can be revoked, and the desktop app, web UI and a future extension all work the same way. | JWT (BookOrbit uses it). Cookies. |
+| Sign-in by email address and password (argon2id) | The public server needs email addresses later. | User names. |
+| Invitations and password resets are single-use links that an admin hands over | No email server is necessary on a home server. | Email from the server (planned, see TODO.md). |
+| Each user has their own feeds | Simple and private. | Shared feed fetching between users (a later optimisation). |
+| Another user's data answers 404, the same as an unknown id | Nothing leaks about what exists. Admins manage accounts, never libraries. | |
+| The fetcher refuses private network addresses | With several users, a user could point the server at the owner's network. `MARGIN_ALLOW_PRIVATE_FETCH` turns it off for development. | |
+
+## Open
+
+- Where the public server runs (a container host with managed Postgres is the likely answer).
+- The licence. The Cargo files say `AGPL-3.0-or-later` (BookOrbit uses AGPL); the owner has not confirmed it and there is no LICENSE file.
+- The final name.
+- The commit author address. The history has the owner's work address. Decide before the repository becomes public.
+- Offline sync: the design is not started. Clients will keep a local copy (SQLite on the device is the likely store).
+- Text to speech without AI voices, and a daily review of highlights: in scope or not.

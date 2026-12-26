@@ -11,12 +11,12 @@ A self-hosted read-later app in the style of Readwise Reader: save links, PDFs a
 
 ## Direction
 
-These are decided. The first three are built. `TODO.md` (Architecture) has the rest of the work.
+`docs/DECISIONS.md` has each decision with its reason and what was rejected. Read it before you propose a change to the architecture. `docs/readwise-reader-analysis.md` is the product reference. `TODO.md` has the work that is left.
 
 - **BookOrbit is the model**, for the look and also for packaging, setup, accounts and settings. When such a question comes up, check how BookOrbit does it first (`github.com/bookorbit/bookorbit`).
 - **PostgreSQL is the only database.** SQLite stays in `convert.rs` only, to bring in an old library.
 - **One Docker image** (server plus web UI) with a Postgres container, started from `docker-compose.yml` and a `.env` file. The public server will run the same image.
-- **Many users on each server,** self-hosted too. Not built yet. The owner invites others. Do not add code that assumes one user.
+- **Many users on each server,** self-hosted too. The owner invites others. Do not add code that assumes one user.
 - **Clients will keep a local copy** and sync, so they work offline. Not built yet.
 
 ## Layout
@@ -61,6 +61,16 @@ cd app && pnpm tauri build --bundles app         # target/release/bundle/macos/M
 `.claude/launch.json` defines `margin-server` and `margin-app` for the preview tools. Restart the server after a Rust change; Vite reloads the UI by itself. With no `DATABASE_URL` and no `POSTGRES_*` variable, the server uses the development database (`docker-compose.dev.yml`).
 
 On this machine a hook blocks type checks, tests and builds unless the Bash timeout is 600000. Run them one at a time, never in parallel.
+
+## How to test
+
+- **Server tests** need the dev Postgres. Each test gets a schema of its own (`testdb.rs`), so they run in parallel and leave nothing.
+- **A feature test by hand** goes on a scratch database, not on the dev library: `CREATE DATABASE margin_scratch` in the dev Postgres container, a server on another port (`DATABASE_URL`, `MARGIN_BIND`, `MARGIN_DATA_DIR` in the scratchpad, `MARGIN_SETUP_TOKEN`), then drop the database and stop the server.
+- **Pages to save in a test** come from a small local HTTP server that you start and stop. This needs `MARGIN_ALLOW_PRIVATE_FETCH=true`. Do not fetch real sites in bulk.
+- **The first account.** A server with no users needs the setup. Without `MARGIN_SETUP_TOKEN` it prints a new token in its log at each start.
+- **The UI** is checked in the Browser pane: against the Vite dev server on 5173, or against the built UI that the server serves (build the UI in `app/`, then open the server's own port).
+- **A container test** uses its own project and image: `docker compose -p margin-test`, the image tag `margin:test`, a `.env` and a data folder in the scratchpad, and a free port. Never the tag `margin:local` or the project `margin`.
+- **The desktop app window** cannot be seen by an agent. Build it, say that it is not checked, and add what a person must check to `TODO.md`.
 
 ## How things work
 
@@ -107,10 +117,26 @@ The main chat (Fable) does the high level work: discussion, design, the brief, r
 
 The main chat can still make trivial edits itself, such as a doc change or a one-line fix.
 
+A brief that worked well has these parts:
+
+- **Read first:** the files and docs to read, by path.
+- **Design:** the decisions that are made, numbered, and where the sub-agent may choose (it must report each choice).
+- **Hard limits:** what it must not touch (see "What runs on the owner's Mac"), no commit, no push.
+- **Verify:** the exact checks, with numbers to measure, and what to do in the browser.
+- **Report:** files changed, choices, what was verified and how, what was not verified, and what is left running. Ask it to be exact about failures.
+
+When the report comes back, do not trust it alone: run the tests, read the risky parts of the diff (migrations, deletes, auth, SQL), and repeat the main flow yourself on a scratch server. Then tell the owner what you checked and what only the sub-agent checked.
+
 ## TODO.md
 
 `TODO.md` holds what we want to build (Features) and the known gaps (Fixes and improvements). When you finish an item, delete it. When you find a gap that you do not fix, or leave a part untested, add it.
 
+## How the owner works
+
+- The owner decides the scope and the order of work. Give a recommendation with reasons and the cost, then let the owner choose. Record a decision in `docs/DECISIONS.md` and the work in `TODO.md`.
+- Work in iterations: one feature, reviewed, tested and committed, then the next.
+- Say plainly what is not tested, what a sub-agent tested and you did not, and when you were wrong before.
+
 ## Git
 
-The remote `origin` is the private repository `mark-nitwit-se/margin` on GitHub. Commit locally. Push only when the user asks.
+The remote `origin` is the private repository `mark-nitwit-se/margin` on GitHub. The branch is `master`. Commit locally. Push only when the owner asks. Never commit `.env`, `./data`, `./margin-data` or `./backups`; `.gitignore` covers them.
