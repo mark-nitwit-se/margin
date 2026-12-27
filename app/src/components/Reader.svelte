@@ -3663,6 +3663,12 @@
     border-left: 3px solid var(--border-strong);
     color: var(--article-quote);
   }
+  /* The replies of a discussion. */
+  .article :global(blockquote blockquote) {
+    margin: 1em 0;
+    padding-left: 16px;
+    border-left-width: 2px;
+  }
   .article :global(pre) {
     padding: 14px 16px;
     border-radius: 10px;
@@ -4098,6 +4104,9 @@
     }
     header h1 {
       font-size: calc(var(--rs) * 1.5);
+    }
+    .article :global(blockquote blockquote) {
+      padding-left: 9px;
     }
     .type {
       top: 44px;

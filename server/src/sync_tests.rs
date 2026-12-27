@@ -702,6 +702,8 @@ async fn every_column_is_decided() {
             // Only the job that organizes the library uses these two, through the filter of the server. `found_title` is for the server alone.
             "documents.organize_version",
             "documents.organized_at",
+            // Only the start of the server asks for it.
+            "documents.pdf_refetched_at",
             "documents.pdf_search_version",
             "documents.pdf_text_version",
             "documents.url_key",

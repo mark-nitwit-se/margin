@@ -97,7 +97,7 @@ impl Routes<'_> {
 }
 
 /// The largest request with a PDF.
-const MAX_UPLOAD: usize = 500 * 1024 * 1024;
+const MAX_UPLOAD: usize = blobs::MAX_PDF as usize;
 
 /// The largest page that a client can send as HTML.
 pub const MAX_HTML: usize = 10 * 1024 * 1024;
@@ -816,8 +816,7 @@ async fn upload_document(State(state): State<AppState>, user: User, mut multipar
             file = file.write_async(chunk).await.map_err(not_stored)?;
         }
         let file = file.store(&state, blobs::PDF).await?;
-        let title = filename.trim_end_matches(".pdf").trim_end_matches(".PDF").replace(['_', '-'], " ");
-        let title = db::clean(title);
+        let title = blobs::title_of_file(&filename);
         // The text is read by a background job. The PDF can be read in the app before that. If this fails, no document
         // points to the file, and the sweep takes it.
         let mut tx = db::change(&state, &user.id).await?;

@@ -261,7 +261,7 @@ The web app can start without a connection only if the address of your server st
 - A Chrome extension that saves the page as the browser shows it
 - API tokens, to save links from an iPhone Shortcut or a script, or to read the library ([docs/API.md](docs/API.md))
 - A command line tool to save, list and export ([docs/CLI.md](docs/CLI.md))
-- Save links (clean article text), upload PDFs, subscribe to RSS and Atom feeds
+- Save links (clean article text, PDFs, and Hacker News discussions with their comments), upload PDFs, subscribe to RSS and Atom feeds
 - Library locations with three configurations: Triage, Shortlist, Classic
 - Feed with seen and unseen states, and folders for feeds
 - Home with a Daily Digest (a few feed items and documents from Later, new each day), Continue reading, Recently added, New in Feed, Quick reads, Long reads and your own views. You choose the sections and their order.

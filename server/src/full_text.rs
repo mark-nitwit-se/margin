@@ -1,6 +1,6 @@
 //! The full article for items of feeds that carry only a summary.
 //!
-//! A saved document is never parsed again, because highlights are offsets into its text. This is the one exception: the
+//! A saved document is never parsed again, because highlights are offsets into its text. This is an exception: the
 //! text of a feed item can be replaced by its page, once, and only while the document has no highlights. `full_text` of
 //! the document says how far that is (see `0007_full_text.sql`). The state changes only while the document is locked, and
 //! a new highlight locks the document too, so one of the two always comes first.
@@ -109,13 +109,15 @@ pub async fn run(state: &AppState, job: &Job) -> Outcome {
     let page = if wanted {
         let Some(url) = url else { return Outcome::Fail("This document has no address.".into()) };
         let parsed = match jobs::read_page(state, &url).await {
-            Ok((_, parsed)) => parsed,
+            Ok(jobs::Read::Page(_, parsed)) => Some(parsed),
+            // The item keeps the text of the feed. It is what the user reads now, and nobody asked for a file of any size.
+            Ok(jobs::Read::Pdf(_)) => None,
             Err(outcome) => return outcome,
         };
         // Parsing is CPU work, and it runs off the async threads.
-        let read = tokio::task::spawn_blocking(move || Page { images: images::addresses(&parsed.content_html), parsed }).await;
+        let read = tokio::task::spawn_blocking(move || parsed.map(|parsed| Page { images: images::addresses(&parsed.content_html), parsed })).await;
         match read {
-            Ok(page) => Some(page),
+            Ok(page) => page,
             Err(_) => return Outcome::Fail("Margin could not find an article on this page.".into()),
         }
     } else {

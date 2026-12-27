@@ -16,7 +16,7 @@
 //! (`state.jobs.notify_one()`) after the commit, not before: it cannot see the job until then.
 
 use crate::auth::UserId;
-use crate::{blobs, content, db, feeds, full_text, images, import, net, parser, pdf, reflow, AppState};
+use crate::{blobs, content, db, feeds, fetch, full_text, hackernews, images, import, net, parser, pdf, reflow, AppState};
 use chrono::{DateTime, Duration, Utc};
 use serde_json::{json, Value};
 use sqlx::{AssertSqlSafe, Connection, PgConnection};
@@ -40,6 +40,9 @@ pub const FETCH_IMAGES: &str = "fetch_images";
 /// Fetches the page of a feed item, which can replace the text of the feed. The document is ready already, and this job
 /// never changes that. See full_text.rs.
 pub const FETCH_FULL_TEXT: &str = "fetch_full_text";
+/// Fetches a PDF again whose bytes are stored as the text of an article. The document is ready already, and this job changes it only
+/// when it has the PDF. See `enqueue_pdfs_as_text`.
+pub const REFETCH_PDF: &str = "refetch_pdf";
 
 /// Jobs with a lower number run first.
 pub const PRIORITY_NORMAL: i64 = 0;
@@ -361,7 +364,7 @@ pub async fn fail(conn: &mut PgConnection, id: i64, error: &str, retryable: bool
 }
 
 /// Jobs that were running when the server stopped go back to the queue. A server that stops as it should puts its job back itself, so
-/// each of these counts as a hard stop (`stops`). Call this before the worker starts, and `give_up_on_pdfs` before this.
+/// each of these counts as a hard stop (`stops`). Call this before the worker starts, and `give_up_after_stops` before this.
 /// This assumes that no other server uses the database: it would take the running jobs of that server too.
 pub async fn reset_running(conn: &mut PgConnection) -> sqlx::Result<u64> {
     let done = sqlx::query("UPDATE jobs SET status = 'queued', started_at = NULL, stops = stops + 1 WHERE status = 'running'").execute(conn).await?;
@@ -371,27 +374,38 @@ pub async fn reset_running(conn: &mut PgConnection) -> sqlx::Result<u64> {
 /// So many hard stops of the server during one job are no chance.
 const MOST_STOPS: i64 = 3;
 
-/// A PDF that was being read each time that the server stopped without warning, `MOST_STOPS` times, is likely the reason, such as one
-/// that takes all the memory. Without this it would end the server at each start. The PDF stays readable. Call this before
-/// `reset_running`, when nothing else runs yet. The jobs of other kinds always run again.
-pub async fn give_up_on_pdfs(conn: &mut PgConnection, now: DateTime<Utc>) -> sqlx::Result<u64> {
+/// The kinds of jobs that work on what comes from outside, and can take all the memory with it.
+const CAN_STOP_US: [&str; 5] = [EXTRACT_PDF, REFLOW_PDF, FETCH_ARTICLE, READ_HTML, FETCH_FULL_TEXT];
+
+/// A PDF or a page that was being read each time that the server stopped without warning, `MOST_STOPS` times, is likely the reason,
+/// such as one that takes all the memory. Without this it would end the server at each start, for all users. A PDF stays readable, a
+/// feed item keeps its text, and the document of a page fails. Call this before `reset_running`, when nothing else runs yet. The jobs
+/// of other kinds always run again.
+pub async fn give_up_after_stops(conn: &mut PgConnection, now: DateTime<Utc>) -> sqlx::Result<u64> {
     let mut tx = conn.begin().await?;
-    let stuck: Vec<(i64, String, UserId)> =
-        sqlx::query_as("SELECT id, doc_id, user_id FROM jobs WHERE status = 'running' AND kind IN ($1, $2) AND stops + 1 >= $3 AND doc_id IS NOT NULL ORDER BY user_id, id")
-            .bind(EXTRACT_PDF)
-            .bind(REFLOW_PDF)
-            .bind(MOST_STOPS)
-            .fetch_all(&mut *tx)
-            .await?;
-    for (job, doc, user) in &stuck {
-        fail(&mut tx, *job, "Margin stopped each time it read this PDF.", false, now).await?;
+    let stuck: Vec<Job> = sqlx::query_as(
+        "SELECT id, kind, user_id, priority, doc_id, feed_id, attempts, payload FROM jobs
+         WHERE status = 'running' AND kind = ANY ($1) AND stops + 1 >= $2 AND doc_id IS NOT NULL ORDER BY user_id, id",
+    )
+    .bind(&CAN_STOP_US[..])
+    .bind(MOST_STOPS)
+    .fetch_all(&mut *tx)
+    .await?;
+    for job in &stuck {
+        let pdf = matches!(job.kind.as_str(), EXTRACT_PDF | REFLOW_PDF);
+        let why = if pdf { "Margin stopped each time it read this PDF." } else { "Margin stopped each time it read this page." };
+        fail(&mut tx, job.id, why, false, now).await?;
+        if !pdf {
+            give_up(&mut tx, job, why, now).await?;
+            continue;
+        }
         sqlx::query("UPDATE documents SET status = 'ready', error = NULL, updated_at = $1 WHERE id = $2 AND user_id = $3 AND status = 'processing'")
             .bind(db::now())
-            .bind(doc)
-            .bind(user)
+            .bind(job.doc())
+            .bind(&job.user_id)
             .execute(&mut *tx)
             .await?;
-        store_reflow(&mut tx, user, doc, None, "failed").await?;
+        store_reflow(&mut tx, &job.user_id, job.doc(), None, "failed").await?;
     }
     tx.commit().await?;
     Ok(stuck.len() as u64)
@@ -638,8 +652,8 @@ async fn give_up(conn: &mut PgConnection, job: &Job, msg: &str, now: DateTime<Ut
         // Nobody could read the file, so this says nothing about the PDF.
         return not_tried(conn, &job.user_id, doc_id).await;
     }
-    // An article is good without its images.
-    if let Some(doc_id) = job.doc_id.as_ref().filter(|_| job.kind != FETCH_IMAGES) {
+    // An article is good without its images, and one that has the bytes of a PDF stays as it is (`refetch_pdf`).
+    if let Some(doc_id) = job.doc_id.as_ref().filter(|_| !matches!(job.kind.as_str(), FETCH_IMAGES | REFETCH_PDF)) {
         sqlx::query("UPDATE documents SET status = 'failed', error = $1, updated_at = $2 WHERE id = $3").bind(msg).bind(db::now()).bind(doc_id).execute(conn).await?;
     }
     Ok(())
@@ -659,6 +673,7 @@ async fn run_job(state: &AppState, config: &Config, job: &Job) -> Outcome {
             Err(e) => Outcome::Retry(format!("Margin could not store the images ({e:#}).")),
         },
         FETCH_FULL_TEXT => full_text::run(state, job).await,
+        REFETCH_PDF => refetch_pdf(state, job).await,
         other => Outcome::Fail(format!("Margin does not know the job \"{other}\".")),
     }
 }
@@ -678,6 +693,9 @@ pub async fn lock_title(conn: &mut PgConnection, id: &str) -> sqlx::Result<Optio
 fn classify_fetch_error(e: &anyhow::Error) -> (String, bool) {
     if let Some(refused) = net::refused(e) {
         return (refused.to_string(), false);
+    }
+    if let Some(unusable) = e.downcast_ref::<fetch::Unusable>() {
+        return (unusable.to_string(), unusable.can_pass());
     }
     if let Some(re) = e.downcast_ref::<reqwest::Error>() {
         if let Some(status) = re.status() {
@@ -701,16 +719,33 @@ fn classify_fetch_error(e: &anyhow::Error) -> (String, bool) {
     ("Margin could not download the page.".into(), false)
 }
 
-/// Fetches a page and finds the article in it. Returns the address that answered and the article, or how the job ends.
-pub async fn read_page(state: &AppState, url: &str) -> Result<(String, parser::Parsed), Outcome> {
-    let (final_url, html) = parser::fetch_html(&state.http, url).await.map_err(|e| {
-        tracing::debug!("fetch {url}: {e:#}");
-        let (msg, retry) = classify_fetch_error(&e);
-        if retry { Outcome::Retry(msg) } else { Outcome::Fail(msg) }
-    })?;
-    let page_url = final_url.clone();
-    match find_article(html, final_url).await {
-        Ok(parsed) => Ok((page_url, parsed)),
+/// What was at an address.
+pub enum Read {
+    /// The address that answered, and the article.
+    Page(String, parser::Parsed),
+    /// Only its first bytes are here.
+    Pdf(fetch::PdfAnswer),
+}
+
+/// How a job ends after this error of a fetch.
+fn fetch_failed(url: &str, e: &anyhow::Error) -> Outcome {
+    tracing::debug!("fetch {url}: {e:#}");
+    let (msg, retry) = classify_fetch_error(e);
+    if retry { Outcome::Retry(msg) } else { Outcome::Fail(msg) }
+}
+
+/// Fetches a page and finds the article in it, or the start of a PDF. The error says how the job ends.
+pub async fn read_page(state: &AppState, url: &str) -> Result<Read, Outcome> {
+    // A thread is read from its beginning, also if the link goes to its second page.
+    let first = hackernews::first_page(url);
+    let fetched = fetch::fetch(&state.http, first.as_deref().unwrap_or(url)).await.map_err(|e| fetch_failed(url, &e))?;
+    let html = match fetched.body {
+        fetch::Body::Pdf(pdf) => return Ok(Read::Pdf(pdf)),
+        fetch::Body::Html(html) => html,
+    };
+    let page_url = fetched.url.clone();
+    match find_article(Some(&state.http), html, fetched.url).await {
+        Ok(parsed) => Ok(Read::Page(page_url, parsed)),
         Err(e) => {
             tracing::warn!("could not parse {url}: {e}");
             Err(no_article())
@@ -722,8 +757,13 @@ fn no_article() -> Outcome {
     Outcome::Fail("Margin could not find an article on this page.".into())
 }
 
-/// Finds the article in a page. `url` is the base of its relative addresses. The error is for the log.
-async fn find_article(html: String, url: String) -> Result<parser::Parsed, String> {
+/// Finds the article in a page. `url` is the base of its relative addresses. With `http`, the other pages of a long discussion are
+/// fetched too. The error is for the log.
+async fn find_article(http: Option<&net::Fetcher>, html: String, url: String) -> Result<parser::Parsed, String> {
+    let html = Arc::new(html);
+    if let Some(parsed) = hackernews::read(http, &url, html.clone()).await {
+        return Ok(parsed);
+    }
     // Article extraction is CPU work. It runs off the async threads.
     match tokio::task::spawn_blocking(move || parser::parse_article(&html, &url)).await {
         Ok(Ok(parsed)) => Ok(parsed),
@@ -740,14 +780,150 @@ async fn fetch_article(state: &AppState, job: &Job) -> Outcome {
     };
     let Some(url) = url else { return Outcome::Fail("This document has no address.".into()) };
 
-    let (page_url, parsed) = match read_page(state, &url).await {
-        Ok(r) => r,
+    let stored = match read_page(state, &url).await {
+        Ok(Read::Page(page_url, parsed)) => store_article(state, job, &url, &page_url, parsed).await,
+        Ok(Read::Pdf(pdf)) => match download(state, pdf).await {
+            Ok(file) => store_fetched_pdf(state, job, &url, &file).await,
+            Err(e) => return fetch_failed(&url, &e),
+        },
         Err(outcome) => return outcome,
     };
-    match store_article(state, job, &url, &page_url, parsed).await {
+    match stored {
         Ok(note) => Outcome::Done(note),
         Err(e) => Outcome::Retry(format!("Margin could not store the page ({e}).")),
     }
+}
+
+/// Downloads a PDF into the store. If no document points to the file in the end, the sweep takes it.
+async fn download(state: &AppState, pdf: fetch::PdfAnswer) -> anyhow::Result<blobs::Stored> {
+    if !fetch::has_space(&state.data_dir) {
+        tracing::warn!("a PDF is not downloaded: there is too little free space in {}", state.data_dir.display());
+        return Err(fetch::Unusable::NoSpace.into());
+    }
+    let file = pdf.save(&state.data_dir).await?;
+    file.store(state, blobs::PDF).await.map_err(|e| {
+        tracing::error!("could not store a PDF: {e:#}");
+        fetch::Unusable::Broken.into()
+    })
+}
+
+/// Makes the document of a link that goes to a PDF a PDF, as an upload does. Returns a note if the document is gone.
+async fn store_fetched_pdf(state: &AppState, job: &Job, url: &str, file: &blobs::Stored) -> sqlx::Result<Option<String>> {
+    let mut tx = change_with_result(state, job).await?;
+    let Some(title) = lock_title(&mut tx, job.doc()).await? else { return Ok(Some("the document was deleted".into())) };
+    become_pdf(&mut tx, job, &title, Some(url), file).await?;
+    tx.commit().await?;
+    Ok(None)
+}
+
+/// Fetches the PDF of a document that has the bytes of one as its text. The document stays as it is if there is no PDF at its address.
+/// Only an answer that would be the same the next time leaves a mark (`refetch_tried`). After a failure that can pass, such as a site
+/// that is away for a day, the next start tries again.
+async fn refetch_pdf(state: &AppState, job: &Job) -> Outcome {
+    let work = async {
+        let sql = format!("SELECT url FROM documents d WHERE id = $1 AND user_id = $2 AND {PDF_AS_TEXT}");
+        let url: Option<Option<String>> = sqlx::query_scalar(AssertSqlSafe(sql)).bind(job.doc()).bind(&job.user_id).fetch_optional(&state.db).await?;
+        let Some(Some(url)) = url else {
+            refetch_tried(state, job, Only::WithHighlights).await?;
+            return Ok(Outcome::Done(Some("nothing to do any more".into())));
+        };
+        let found = match fetch::fetch(&state.http, &url).await {
+            Ok(fetch::Fetched { body: fetch::Body::Pdf(pdf), .. }) => download(state, pdf).await,
+            Ok(_) => {
+                refetch_tried(state, job, Only::Always).await?;
+                return Ok(Outcome::Fail("There is no PDF at this address any more.".into()));
+            }
+            Err(e) => Err(e),
+        };
+        let file = match found {
+            Ok(file) => file,
+            Err(e) => {
+                let can_pass = classify_fetch_error(&e).1 || e.downcast_ref::<fetch::Unusable>().is_some_and(|u| u.is_of_now());
+                if !can_pass {
+                    refetch_tried(state, job, Only::Always).await?;
+                }
+                return Ok(fetch_failed(&url, &e));
+            }
+        };
+        if replace_text_with_pdf(state, job, &url, &file).await? {
+            return Ok(Outcome::Done(None));
+        }
+        refetch_tried(state, job, Only::WithHighlights).await?;
+        Ok::<_, sqlx::Error>(Outcome::Done(Some("nothing to do any more".into())))
+    };
+    work.await.unwrap_or_else(|e| Outcome::Retry(format!("Margin could not store the document ({e}).")))
+}
+
+/// Makes the document of `refetch_pdf` a PDF. False if it is not such a document any more.
+async fn replace_text_with_pdf(state: &AppState, job: &Job, url: &str, file: &blobs::Stored) -> sqlx::Result<bool> {
+    let mut tx = change_with_result(state, job).await?;
+    let Some(title) = lock_title(&mut tx, job.doc()).await? else { return Ok(false) };
+    // A statement of its own, after the lock: it has to see a highlight that was made while this waited for the lock. The place in
+    // the bytes says nothing about the PDF.
+    let sql = format!(
+        "UPDATE documents d SET content_html = '', word_count = 0, {}, reading_progress = 0, furthest_progress = 0, organized_at = NULL, organize_version = NULL
+         WHERE id = $1 AND user_id = $2 AND {PDF_AS_TEXT}",
+        db::unless_edited("excerpt", "NULL")
+    );
+    if sqlx::query(AssertSqlSafe(sql)).bind(job.doc()).bind(&job.user_id).execute(&mut *tx).await?.rows_affected() == 0 {
+        return Ok(false);
+    }
+    become_pdf(&mut tx, job, &title, Some(url), file).await?;
+    tx.commit().await?;
+    Ok(true)
+}
+
+/// The condition for `documents d` that has the bytes of a PDF as its text, and can be fetched again. The bytes themselves are lost:
+/// what was not text was replaced when they were stored. An import left them bare, and the article parser put them in elements.
+const PDF_AS_TEXT: &str = "d.category = 'article' AND d.status = 'ready' AND d.deleted_at IS NULL AND d.pdf_refetched_at IS NULL AND d.url ~* '^https?://'
+    AND left(d.content_html, 200) ~ '^(\\s|<[a-z][^>]*>)*%PDF-[0-9]' AND NOT EXISTS (SELECT 1 FROM highlights h WHERE h.doc_id = d.id)";
+
+/// Adds a job for each document whose text is the bytes of a PDF, for all users. Each start tries those that have no
+/// final answer yet (`refetch_tried`). Returns how many.
+pub async fn enqueue_pdfs_as_text(state: &AppState, now: DateTime<Utc>) -> sqlx::Result<u64> {
+    let sql = format!(
+        "INSERT INTO jobs (kind, doc_id, priority, run_after, created_at, user_id)
+         SELECT $1, d.id, $2, $3, $3, d.user_id FROM documents d WHERE {PDF_AS_TEXT}
+            AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.doc_id = d.id AND j.kind = $1 AND j.status IN ('queued', 'running'))
+         ORDER BY d.saved_at DESC, d.id"
+    );
+    Ok(sqlx::query(AssertSqlSafe(sql)).bind(REFETCH_PDF).bind(PRIORITY_OLD).bind(now).execute(&state.db).await?.rows_affected())
+}
+
+/// Runs `enqueue_pdfs_as_text`, wakes the worker and says in the log what happened.
+pub async fn enqueue_pdfs_as_text_and_log(state: &AppState) {
+    match enqueue_pdfs_as_text(state, Utc::now()).await {
+        Ok(0) => {}
+        Ok(n) => {
+            state.jobs.notify_one();
+            tracing::info!("jobs: {n} PDFs that were stored as articles are fetched again");
+        }
+        Err(e) => tracing::warn!("could not look for PDFs that were stored as articles; the next start tries again: {e}"),
+    }
+}
+
+/// Which documents `refetch_tried` marks.
+#[derive(PartialEq)]
+enum Only {
+    Always,
+    /// Not one that is in the Trash or changed in another way: that can come back.
+    WithHighlights,
+}
+
+/// The document keeps what it has, and no start tries it again.
+async fn refetch_tried(state: &AppState, job: &Job, only: Only) -> sqlx::Result<()> {
+    let mut tx = change_with_result(state, job).await?;
+    sqlx::query(
+        "UPDATE documents d SET pdf_refetched_at = $1 WHERE id = $2 AND user_id = $3 AND category = 'article'
+            AND (NOT $4 OR EXISTS (SELECT 1 FROM highlights h WHERE h.doc_id = d.id))",
+    )
+    .bind(db::now())
+    .bind(job.doc())
+    .bind(&job.user_id)
+    .bind(only == Only::WithHighlights)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await
 }
 
 /// The same as `fetch_article`, with the HTML that the client sent in the place of a request to the site.
@@ -768,7 +944,12 @@ async fn read_html(state: &AppState, job: &Job) -> Outcome {
         Ok(None) => return Outcome::Done(Some("the document was deleted".into())),
         Err(e) => return Outcome::Retry(format!("Margin could not read its database ({e}).")),
     };
-    let parsed = match find_article(html, url.clone()).await {
+    // It came as text, so the bytes of the file are lost. "Try again" fetches the address, and that can give a PDF.
+    if fetch::is_binary(html.as_bytes()) {
+        return Outcome::Fail("What was sent to Margin is a file and not a web page. Try again to let Margin fetch the address itself.".into());
+    }
+    // This job never asks the site for anything, so a long discussion has only the page that was sent.
+    let parsed = match find_article(None, html, url.clone()).await {
         Ok(parsed) => parsed,
         Err(e) => {
             // Without the address: this page can be behind a login, and its address can have a token in it.
@@ -897,7 +1078,7 @@ async fn import_content(state: &AppState, job: &Job) -> Outcome {
         Ok(Ok(content::Content::Page(page))) => store_page(state, job, page).await,
         // If no document points to the file in the end, the sweep takes it.
         Ok(Ok(content::Content::Pdf(file))) => match file.store(state, blobs::PDF).await {
-            Ok(file) => store_pdf_file(state, job, &user, &file).await,
+            Ok(file) => store_pdf_file(state, job, &file).await,
             Err(e) => return Outcome::Retry(format!("Margin could not store the file ({e:#}).")),
         },
         Ok(Err(content::ReadError::Entry(why))) => return fetch_instead(state, job, &user, &why).await,
@@ -940,23 +1121,41 @@ async fn store_page(state: &AppState, job: &Job, page: content::Page) -> sqlx::R
     Ok(None)
 }
 
-/// Makes the document a PDF with this file, and queues the job that reads its text. The document stays `processing`.
-/// Returns a note if the document is gone.
-async fn store_pdf_file(state: &AppState, job: &Job, user: &UserId, file: &blobs::Stored) -> sqlx::Result<Option<String>> {
+/// Makes the document a PDF with this file from an import. Returns a note if the document is gone.
+async fn store_pdf_file(state: &AppState, job: &Job, file: &blobs::Stored) -> sqlx::Result<Option<String>> {
     let mut tx = change(state, job).await?;
     let Some(title) = lock_title(&mut tx, job.doc()).await? else { return Ok(Some("the document was deleted".into())) };
-    let url: Option<String> = sqlx::query_scalar("UPDATE documents SET category = 'pdf', file_hash = $1, file_size = $2, updated_at = $3 WHERE id = $4 RETURNING url")
-        .bind(&file.hash)
-        .bind(file.size as i64)
-        .bind(db::now())
-        .bind(job.doc())
-        .fetch_one(&mut *tx)
-        .await?;
-    let payload = imported_pdf_payload(&title, url.as_deref());
-    enqueue_with(&mut tx, user, EXTRACT_PDF, Target::Doc(job.doc()), Some(&payload), PRIORITY_LOW, Utc::now()).await?;
-    complete(&mut tx, job.id, None, Utc::now()).await?;
+    become_pdf(&mut tx, job, &title, None, file).await?;
     tx.commit().await?;
     Ok(None)
+}
+
+/// Makes a document a PDF with this file, queues the job that reads its text with the priority of this job, and ends this job. The
+/// document is `processing` until its text is there. It must be locked, and `title` is the one that it has.
+/// `fetched` is the address that the file came from: if the document has no title but its address, it gets the name of the file.
+async fn become_pdf(conn: &mut PgConnection, job: &Job, title: &str, fetched: Option<&str>, file: &blobs::Stored) -> sqlx::Result<()> {
+    let name = fetched.filter(|url| *url == title).and_then(fetch::file_title);
+    let sql = format!(
+        "UPDATE documents SET category = 'pdf', file_hash = $1, file_size = $2, {}, status = 'processing', error = NULL, updated_at = $4
+         WHERE id = $5 AND user_id = $6 RETURNING url, title, author",
+        db::unless_edited("title", "$3")
+    );
+    let (url, new_title, author): (Option<String>, String, Option<String>) = sqlx::query_as(AssertSqlSafe(sql))
+        .bind(&file.hash)
+        .bind(file.size as i64)
+        .bind(name.as_deref().unwrap_or(title))
+        .bind(db::now())
+        .bind(job.doc())
+        .bind(&job.user_id)
+        .fetch_one(&mut *conn)
+        .await?;
+    // The PDF can have a better title than the name of its file.
+    let payload = if new_title != title { pdf_payload(&new_title) } else { imported_pdf_payload(title, url.as_deref()) };
+    if fetched.is_some() {
+        db::index_doc(&mut *conn, job.doc(), &new_title, author.as_deref(), "").await?;
+    }
+    enqueue_with(&mut *conn, &job.user_id, EXTRACT_PDF, Target::Doc(job.doc()), Some(&payload), job.priority, Utc::now()).await?;
+    complete(conn, job.id, None, Utc::now()).await
 }
 
 /// Queues the fetch from the web that the document would have had without the ZIP, and ends this job.
@@ -2055,20 +2254,47 @@ mod tests {
         let conn = &mut *db.pool.acquire().await.unwrap();
         db.run("UPDATE documents SET category = 'pdf', status = 'processing' WHERE id = 'a'").await;
         db.run("UPDATE documents SET category = 'pdf', pdf_text = 'done', content_html = '<p>x</p>', pdf_text_version = 0 WHERE id = 'b'").await;
-        for (kind, doc) in [(EXTRACT_PDF, "a"), (REFLOW_PDF, "b"), (FETCH_ARTICLE, "c")] {
+        for (kind, doc) in [(EXTRACT_PDF, "a"), (REFLOW_PDF, "b"), (FETCH_IMAGES, "c")] {
             enqueue(conn, &db.owner, kind, doc, None, t0()).await.unwrap();
         }
         for start in 1..=3 {
             for _ in 0..3 {
                 claim_next(conn, t0(), &[]).await.unwrap().unwrap();
             }
-            assert_eq!(give_up_on_pdfs(conn, t0()).await.unwrap(), if start < 3 { 0 } else { 2 });
+            assert_eq!(give_up_after_stops(conn, t0()).await.unwrap(), if start < 3 { 0 } else { 2 });
             assert_eq!(reset_running(conn).await.unwrap(), if start < 3 { 3 } else { 1 });
         }
         assert_eq!(claim_next(conn, t0(), &[]).await.unwrap().unwrap().doc(), "c");
         assert_eq!(db.count("SELECT count(*) FROM jobs WHERE status = 'failed'").await, 2);
         assert_eq!(db.count("SELECT count(*) FROM documents WHERE id = 'a' AND status = 'ready' AND pdf_text = 'failed'").await, 1);
         assert_eq!(db.count("SELECT count(*) FROM documents WHERE id = 'b' AND pdf_text = 'done' AND pdf_text_version = 2").await, 1);
+    }
+
+    /// The same for a page. The user sees it, and can try again.
+    #[tokio::test]
+    async fn a_page_that_ends_the_server_is_given_up() {
+        let db = db().await;
+        let conn = &mut *db.pool.acquire().await.unwrap();
+        db.run("UPDATE documents SET status = 'processing' WHERE id IN ('a', 'b')").await;
+        db.run("UPDATE documents SET status = 'ready', category = 'rss', content_html = '<p>feed</p>', full_text = 'pending' WHERE id = 'c'").await;
+        for (kind, doc) in [(FETCH_ARTICLE, "a"), (READ_HTML, "b"), (FETCH_FULL_TEXT, "c")] {
+            let id = enqueue(conn, &db.owner, kind, doc, None, t0()).await.unwrap();
+            if kind == READ_HTML {
+                sqlx::query("INSERT INTO supplied_html (job_id, html) VALUES ($1, '<table>')").bind(id).execute(&db.pool).await.unwrap();
+            }
+        }
+        for start in 1..=3 {
+            for _ in 0..3 {
+                claim_next(conn, t0(), &[]).await.unwrap().unwrap();
+            }
+            assert_eq!(db.count("SELECT count(*) FROM documents WHERE status = 'failed'").await, 0);
+            assert_eq!(give_up_after_stops(conn, t0()).await.unwrap(), if start < 3 { 0 } else { 3 });
+            assert_eq!(reset_running(conn).await.unwrap(), if start < 3 { 3 } else { 0 });
+        }
+        assert!(claim_next(conn, t0(), &[]).await.unwrap().is_none());
+        assert_eq!(db.count("SELECT count(*) FROM documents WHERE id IN ('a', 'b') AND status = 'failed' AND error = 'Margin stopped each time it read this page.'").await, 2);
+        assert_eq!(db.count("SELECT count(*) FROM documents WHERE id = 'c' AND status = 'ready' AND full_text = 'failed' AND content_html = '<p>feed</p>'").await, 1);
+        assert_eq!(db.count("SELECT count(*) FROM supplied_html").await, 0);
     }
 
     /// Failures that pass and a server that stops as it should are no hard stops.
@@ -2089,7 +2315,7 @@ mod tests {
             now = at;
         }
         assert_eq!(claim_next(conn, now, &[]).await.unwrap().unwrap().attempts, 3);
-        assert_eq!(give_up_on_pdfs(conn, now).await.unwrap(), 0);
+        assert_eq!(give_up_after_stops(conn, now).await.unwrap(), 0);
         assert_eq!(reset_running(conn).await.unwrap(), 1);
         assert_eq!(db.count("SELECT stops FROM jobs").await, 1);
     }

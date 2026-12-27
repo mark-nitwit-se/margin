@@ -3,7 +3,7 @@
 use crate::auth::UserId;
 use crate::net::Fetcher;
 use crate::jobs::{self, Job};
-use crate::{address, db, import, net, parser, AppState};
+use crate::{address, db, fetch, import, net, parser, AppState};
 use anyhow::{anyhow, Context, Result};
 use feed_rs::model::Feed;
 use sqlx::{AssertSqlSafe, PgConnection};
@@ -69,7 +69,9 @@ fn read_entry(key: String, entry: &feed_rs::model::Entry) -> Entry {
         .content
         .as_ref()
         .and_then(|c| c.body.clone())
-        .or_else(|| entry.summary.as_ref().map(|s| s.content.clone()))
+        // The bytes of a PDF are no text.
+        .filter(|body| !fetch::is_pdf(body.as_bytes()))
+        .or_else(|| entry.summary.as_ref().map(|s| s.content.clone()).filter(|s| !fetch::is_pdf(s.as_bytes())))
         .unwrap_or_default();
     let html = db::clean(parser::sanitize(&raw));
     let text = db::clean(parser::html_to_text(&html));

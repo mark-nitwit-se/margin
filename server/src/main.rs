@@ -12,9 +12,11 @@ mod error;
 mod events;
 mod exports;
 mod feeds;
+mod fetch;
 mod filter;
 mod flatten;
 mod full_text;
+mod hackernews;
 mod images;
 mod import;
 mod jobs;
@@ -34,6 +36,8 @@ mod address_tests;
 mod api_token_tests;
 #[cfg(test)]
 mod bulk_tests;
+#[cfg(test)]
+mod capture_tests;
 #[cfg(test)]
 mod content_tests;
 #[cfg(test)]
@@ -279,9 +283,9 @@ async fn serve() -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind(&bind).await.map_err(|e| anyhow::anyhow!("Margin cannot listen on {bind}: {e}"))?;
     // Jobs that were running when the server stopped run again.
     let mut conn = pool.acquire().await?;
-    let given_up = jobs::give_up_on_pdfs(&mut conn, chrono::Utc::now()).await?;
+    let given_up = jobs::give_up_after_stops(&mut conn, chrono::Utc::now()).await?;
     if given_up > 0 {
-        tracing::warn!("jobs: {given_up} PDFs are not read again, because the server stopped three times while it read them");
+        tracing::warn!("jobs: {given_up} documents are not read again, because the server stopped three times while it read them");
     }
     let reset = jobs::reset_running(&mut conn).await?;
     if reset > 0 {
@@ -356,7 +360,10 @@ async fn serve() -> anyhow::Result<()> {
     });
     // It looks for the file of each PDF, so nobody waits for it. Its jobs run after everything that a user asks for.
     let old = state.clone();
-    tokio::spawn(async move { jobs::enqueue_old_pdfs_and_log(&old).await });
+    tokio::spawn(async move {
+        jobs::enqueue_old_pdfs_and_log(&old).await;
+        jobs::enqueue_pdfs_as_text_and_log(&old).await;
+    });
     let mut stopping = stopped.clone();
     let server = axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>()).with_graceful_shutdown(async move {
         jobs::until_stopped(&mut stopping).await;

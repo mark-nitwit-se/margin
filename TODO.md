@@ -10,8 +10,6 @@ The server has what a job needs (`docs/DECISIONS.md`, "Help from outside"). What
 
 - [ ] **The daily job** on the owner's laptop, with Claude Code and the command line tool, and its manual: the instructions with their version, how to start it each day, which commands it may run, and that it must have no other way to send something out.
 - [ ] **The screens:** the summary, kind and topics in the lists and the reader, an edit of them by hand, a screen for the topics (rename, describe, delete), the log of a document with its undo, and "Remove all" in Settings. Until then only the API has these. Show a summary as text only.
-- [ ] **Hacker News threads whole.** Saving a discussion on that site drops the comments. For this one site, keep them all.
-- [ ] **PDFs that are stored as articles.** Find out how they came in, and make them real PDFs.
 - [ ] Two `organize` tokens that write to one document in turn get a row in the log each time, up to the limit of a day. Old rows of the log are never deleted. They go with their document.
 - [ ] A token can change a title between the moment the user looks at the preview of a public link and makes the link. After that it cannot.
 - [ ] Talk through the feature set, the code quality and the security with the owner: sorting and finding what was saved, also old things, counts more than the queue.
@@ -200,6 +198,13 @@ The phone layout was only seen in a browser pane of 375 and 320 px that emulates
 - [ ] A feed item that goes back to the Feed with an undo keeps its job, so its text can still become the full article.
 - [ ] Images of feed items are not copied while the items are in the Feed.
 - [ ] Images with a `data:` address are removed when a page is saved: the sanitizer does not let them through.
+- [ ] A Hacker News page that the extension sends has only the comments of that page. The text says so at its end, but the server does not fetch the others. Discussions that were saved before stay without comments: delete and save them again. A poll does not show its options.
+- [ ] A token with the scope `add` can still bring in up to 120 PDFs of 100 MB in 15 minutes: the limits are those for one PDF and for saves. See "A quota per user".
+- [ ] A feed item that links to a PDF keeps the text of the feed, also in the library. A way to turn it into a PDF.
+- [ ] A PDF that was stored as an article is fetched again at each start until there is a final answer (`pdf_refetched_at`). One whose address has no PDF any more stays as it is, and so does one with a highlight. Nothing tells the user.
+- [ ] A device that read such an article offline sends its place after the document became a PDF, where that place means nothing. The place is only wrong until the user reads on.
+- [ ] A page with tens of thousands of elements inside each other, such as `<div>`, takes the HTML parser very long (40,000 took 35 seconds in a build without optimisation, and the time grows with the square). The one worker is busy for all users meanwhile. A limit on the depth before the page is parsed.
+- [ ] A job with the content of an import (`import_content`) that stops the server runs again at each start. Jobs that read a page or a PDF are given up after three times (`give_up_after_stops`).
 - [ ] The text of a PDF is extracted once for each document, also when another document has the same file.
 - [ ] A quota per user, if one comes, has to decide how files that users share count. The admin list counts them in full for each user.
 - [ ] A PDF is read into memory as a whole when someone opens it, up to 500 MB, also from the copy on the device. Uploads are not. From the copy, pdf.js could read parts of it (`PDFDataRangeTransport`).

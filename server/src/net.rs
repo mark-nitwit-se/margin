@@ -152,7 +152,7 @@ fn is_public_v6(ip: Ipv6Addr) -> bool {
 #[cfg(test)]
 pub mod tests {
     use super::*;
-    use crate::parser;
+    use crate::fetch;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     #[test]
@@ -200,6 +200,32 @@ pub mod tests {
         port
     }
 
+    /// A web server whose answers do not end by themselves: the start, and then the same piece again and again with this pause, until
+    /// the client goes away. Without a piece the start is the whole answer.
+    pub async fn slow_site(answer: impl Fn(&str) -> (Vec<u8>, Vec<u8>, Duration) + Send + Sync + 'static) -> u16 {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let answer = Arc::new(answer);
+        tokio::spawn(async move {
+            while let Ok((mut conn, _)) = listener.accept().await {
+                let answer = answer.clone();
+                tokio::spawn(async move {
+                    let mut buf = vec![0; 8192];
+                    let n = conn.read(&mut buf).await.unwrap_or(0);
+                    let head = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let (start, piece, pause) = answer(head.split_whitespace().nth(1).unwrap_or("/"));
+                    let mut sent = conn.write_all(&start).await;
+                    while sent.is_ok() && !piece.is_empty() {
+                        tokio::time::sleep(pause).await;
+                        sent = conn.write_all(&piece).await;
+                    }
+                    let _ = conn.shutdown().await;
+                });
+            }
+        });
+        port
+    }
+
     pub fn page(kind: &str, body: &str) -> String {
         format!("HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
     }
@@ -208,8 +234,16 @@ pub mod tests {
         format!("HTTP/1.1 302 Found\r\nLocation: {to}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
     }
 
+    /// The page at an address, as text.
+    async fn read(http: &Fetcher, url: &str) -> anyhow::Result<String> {
+        match fetch::fetch(http, url).await?.body {
+            fetch::Body::Html(html) => Ok(html),
+            fetch::Body::Pdf(_) => anyhow::bail!("a PDF"),
+        }
+    }
+
     async fn reason(http: &Fetcher, url: &str) -> Option<Refused> {
-        refused(&parser::fetch_html(http, url).await.expect_err(url))
+        refused(&read(http, url).await.expect_err(url))
     }
 
     #[tokio::test]
@@ -217,7 +251,7 @@ pub mod tests {
         // A real page, so that the only thing that can stop the request is the check.
         let port = site(|_| page("text/html", "secret")).await;
         let open = Fetcher::new(true).unwrap();
-        assert_eq!(parser::fetch_html(&open, &format!("http://localhost:{port}/")).await.unwrap().1, "secret");
+        assert_eq!(read(&open, &format!("http://localhost:{port}/")).await.unwrap(), "secret");
         let http = Fetcher::new(false).unwrap();
         for url in [
             format!("http://127.0.0.1:{port}/"),
@@ -240,21 +274,21 @@ pub mod tests {
         }
     }
 
-    /// Lets the client reach the test server under a public name and address, and leaves everything else as it is.
-    fn with_public_name(port: u16) -> Fetcher {
-        struct Names(u16);
+    /// Lets the client reach the test server under this public name, and leaves everything else as it is.
+    pub fn with_public_name(public: &'static str, port: u16) -> Fetcher {
+        struct Names(&'static str, u16);
         impl Resolve for Names {
             fn resolve(&self, name: Name) -> Resolving {
-                let port = self.0;
+                let Names(public, port) = *self;
                 Box::pin(async move {
                     match name.as_str() {
-                        "public.test" => Ok(Box::new(std::iter::once(SocketAddr::from(([127, 0, 0, 1], port)))) as Addrs),
+                        n if n == public => Ok(Box::new(std::iter::once(SocketAddr::from(([127, 0, 0, 1], port)))) as Addrs),
                         _ => PublicOnly.resolve(name).await,
                     }
                 })
             }
         }
-        Fetcher::with_resolver(false, Names(port)).unwrap()
+        Fetcher::with_resolver(false, Names(public, port)).unwrap()
     }
 
     #[tokio::test]
@@ -273,15 +307,15 @@ pub mod tests {
             _ => page("text/html", "public"),
         })
         .await;
-        let http = with_public_name(port);
+        let http = with_public_name("public.test", port);
         // The public pages of the same server can be read.
-        assert_eq!(parser::fetch_html(&http, &format!("http://public.test:{port}/")).await.unwrap().1, "public");
+        assert_eq!(read(&http, &format!("http://public.test:{port}/")).await.unwrap(), "public");
         for path in ["number", "name", "metadata", "twice", "refresh", "refresh-name"] {
             assert_eq!(reason(&http, &format!("http://public.test:{port}/{path}")).await, Some(Refused::PrivateAddress), "{path}");
         }
         assert_eq!(reason(&http, &format!("http://public.test:{port}/refresh-file")).await, Some(Refused::Scheme));
         // The client itself does not follow a redirect to anything but http and https. The answer is an empty page.
-        assert_eq!(parser::fetch_html(&http, &format!("http://public.test:{port}/file")).await.unwrap().1, "");
+        assert_eq!(read(&http, &format!("http://public.test:{port}/file")).await.unwrap(), "");
         // The feed that a page declares.
         let e = crate::feeds::fetch_feed(&http, &format!("http://public.test:{port}/feed")).await.expect_err("feed");
         assert_eq!(refused(&e), Some(Refused::PrivateAddress));

@@ -324,7 +324,8 @@ mod tests {
         t.doc("a", "e", &[30]).await;
         assert_eq!(t.ids(next).await, ["e-0"]);
         t.s.db.run("DELETE FROM reviews").await;
-        t.s.db.run("UPDATE highlights SET reviewed_at = reviewed_at - interval '7 days' WHERE doc_id = 'd'").await;
+        // More than 7: `reviewed_at` is from the clock of this server and `now()` from that of the database, and they can differ a little.
+        t.s.db.run("UPDATE highlights SET reviewed_at = reviewed_at - interval '8 days' WHERE doc_id = 'd'").await;
         assert_eq!(t.ids(next).await.len(), 3);
     }
 

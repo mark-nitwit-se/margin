@@ -302,7 +302,7 @@ fn is_secret(name: &str) -> bool {
 }
 
 /// Makes a text safe between tags and in an attribute with double quotes. The only way for a text to get on the page.
-fn escape(text: &str) -> String {
+pub fn escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + text.len() / 8);
     for c in text.chars() {
         match c {

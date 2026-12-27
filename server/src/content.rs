@@ -6,7 +6,7 @@
 
 use crate::auth::UserId;
 use crate::error::AppError;
-use crate::{blobs, db, import, jobs, parser, AppState};
+use crate::{blobs, db, fetch, import, jobs, parser, AppState};
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
@@ -15,9 +15,8 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use tokio::io::AsyncWriteExt;
 
-/// The largest page and the largest PDF in a ZIP. A larger one is fetched from the web, like one that is missing.
+/// The largest page in a ZIP. A larger one is fetched from the web, like one that is missing, and so is a PDF over `blobs::MAX_PDF`.
 const MAX_HTML: u64 = 20 * 1024 * 1024;
-const MAX_PDF: u64 = 500 * 1024 * 1024;
 /// The most bytes that are read to open a ZIP. The list of entries is all in memory, and this limits its size.
 const MAX_DIRECTORY: u64 = 32 * 1024 * 1024;
 
@@ -170,6 +169,20 @@ pub fn read(zip: &Path, entry: &str, data_dir: &Path) -> Result<Content, ReadErr
             if bytes.len() as u64 > MAX_HTML {
                 return Err(no("the page is too large"));
             }
+            if fetch::is_pdf(&bytes) {
+                if !is_whole_pdf(&bytes) {
+                    return Err(no("the page is a damaged PDF"));
+                }
+                let mut out = blobs::Incoming::create(data_dir, blobs::MAX_PDF).map_err(ReadError::Disk)?;
+                return match out.write(&bytes) {
+                    Ok(()) => Ok(Content::Pdf(out)),
+                    Err(blobs::WriteError::TooLarge) => Err(no("the PDF is too large")),
+                    Err(blobs::WriteError::Disk(e)) => Err(ReadError::Disk(e)),
+                };
+            }
+            if fetch::is_binary(&bytes) {
+                return Err(no("the page is not text"));
+            }
             page(&String::from_utf8_lossy(&bytes)).map(Content::Page).ok_or_else(|| no("the page has no text"))
         }
         import::ContentKind::Pdf => {
@@ -177,7 +190,7 @@ pub fn read(zip: &Path, entry: &str, data_dir: &Path) -> Result<Content, ReadErr
             if file.read_exact(&mut head).is_err() || &head != b"%PDF" {
                 return Err(no("the file is not a PDF"));
             }
-            let mut out = blobs::Incoming::create(data_dir, MAX_PDF).map_err(ReadError::Disk)?;
+            let mut out = blobs::Incoming::create(data_dir, blobs::MAX_PDF).map_err(ReadError::Disk)?;
             let mut from = head.chain(file);
             let mut buf = vec![0; 128 * 1024];
             loop {
@@ -192,6 +205,14 @@ pub fn read(zip: &Path, entry: &str, data_dir: &Path) -> Result<Content, ReadErr
             }
         }
     }
+}
+
+/// Some exports have a PDF under the name of a page. Its bytes are of use only if nobody turned them into text on the way, which
+/// replaces most of them, and if the end is there.
+fn is_whole_pdf(bytes: &[u8]) -> bool {
+    let as_text = std::str::from_utf8(bytes).is_ok_and(|t| t.contains('\u{FFFD}'));
+    let end = &bytes[bytes.len().saturating_sub(1024)..];
+    !as_text && end.windows(5).any(|w| w == b"%%EOF")
 }
 
 /// Nothing if the page has no text.

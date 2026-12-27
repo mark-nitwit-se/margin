@@ -32,6 +32,14 @@ const FOLDER: &str = "blobs";
 
 pub const PDF: &str = "application/pdf";
 
+/// The largest PDF, however it comes in.
+pub const MAX_PDF: u64 = 500 * 1024 * 1024;
+
+/// The first title of a PDF: the name of its file.
+pub fn title_of_file(name: &str) -> String {
+    db::clean(name.trim_end_matches(".pdf").trim_end_matches(".PDF").replace(['_', '-'], " ")).trim().to_string()
+}
+
 /// How long a blob stays when nothing points to it. Everything that stores blobs must commit its rows in this time. It
 /// counts from the moment when the content is complete, so the time that an upload takes does not matter.
 const KEEP: Duration = Duration::hours(1);
