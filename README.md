@@ -239,6 +239,8 @@ A script or an app of your own can save links with an API token, and read your l
 
 The command line tool `margin` does this for you: it saves links, lists and shows documents, and writes your highlights to a folder as Markdown. See [docs/CLI.md](docs/CLI.md).
 
+It can also organize the library while you sleep: `margin organize run` asks Claude Code on your own computer, with your own Claude subscription, about each new document, and stores a summary, topics and a better title where the old one is broken. The text of these documents goes to Anthropic, and only if you run this. See [docs/ORGANIZE.md](docs/ORGANIZE.md).
+
 ```bash
 cargo install --locked --path cli
 margin login
@@ -260,7 +262,7 @@ The web app can start without a connection only if the address of your server st
 - Many users on one server: invitations, administrators and members, password reset links, open registration, a list of signed-in devices
 - A Chrome extension that saves the page as the browser shows it
 - API tokens, to save links from an iPhone Shortcut or a script, or to read the library ([docs/API.md](docs/API.md))
-- A command line tool to save, list and export ([docs/CLI.md](docs/CLI.md))
+- A command line tool to save, list and export ([docs/CLI.md](docs/CLI.md)), and to organize the library with Claude Code ([docs/ORGANIZE.md](docs/ORGANIZE.md))
 - Save links (clean article text, PDFs, and Hacker News discussions with their comments), upload PDFs, subscribe to RSS and Atom feeds
 - Library locations with three configurations: Triage, Shortlist, Classic
 - Feed with seen and unseen states, and folders for feeds

@@ -1,7 +1,7 @@
 //! `margin`: saves links to a Margin server, reads the library and exports highlights, with an API token.
 //!
 //! It uses only what `docs/API.md` describes. Results go to the standard output, everything else to the standard error.
-//! The exit code is 0, 1 for an error of the server, the network or a file, and 2 for wrong usage.
+//! The exit code is 0, 1 for an error of the server, the network or a file, and 2 for wrong usage. `margin organize run` has more of them.
 
 mod args;
 mod client;
@@ -9,7 +9,9 @@ mod commands;
 mod config;
 mod export;
 mod lock;
+mod model;
 mod organize;
+mod organize_run;
 mod text;
 
 use args::Request;
@@ -21,6 +23,8 @@ pub enum Fail {
     Error(String),
     /// An error that can go away by itself.
     Later(String),
+    /// The end of a run with an exit code of its own, so that a timer can tell why it ended.
+    Ended(u8, String),
     /// Everything is said already.
     Said,
     /// Whoever read the output has seen enough, such as `head`.
@@ -62,6 +66,7 @@ fn main() -> ExitCode {
         Err(Fail::Said) => return ExitCode::from(1),
         Err(Fail::Error(text) | Fail::Later(text)) => (text, 1),
         Err(Fail::Usage(text)) => (text, 2),
+        Err(Fail::Ended(code, text)) => (text, code),
     };
     say(&format!("margin: {}", hide_tokens(&text)));
     ExitCode::from(code)

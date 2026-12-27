@@ -16,6 +16,8 @@ use std::time::Duration;
 
 /// The largest number of documents in one answer.
 pub const PAGE: usize = 1000;
+/// The smallest page after the first one.
+const FEW: usize = 200;
 /// The most documents that one command reads. A library is far smaller, so a server that gives more has a mistake.
 pub const MOST: usize = 200_000;
 
@@ -46,6 +48,8 @@ pub enum Trouble {
     NotFound(String),
     /// Too many links. The number is the minutes to wait.
     TooMany(String, u64),
+    /// The user is removing all that tokens wrote. Later it works.
+    Busy(String),
     /// The server has a problem with this request. Another one can work, and this one later.
     Broken(String),
     /// No other request will work now, but later they can: nobody is there, or a proxy says that Margin is not.
@@ -58,7 +62,7 @@ impl From<Trouble> for Fail {
     fn from(t: Trouble) -> Fail {
         match t {
             Trouble::Refused(text) | Trouble::NotFound(text) | Trouble::Fatal(text) => Fail::Error(text),
-            Trouble::Broken(text) | Trouble::TooMany(text, _) | Trouble::Away(text) => Fail::Later(text),
+            Trouble::Busy(text) | Trouble::Broken(text) | Trouble::TooMany(text, _) | Trouble::Away(text) => Fail::Later(text),
         }
     }
 }
@@ -182,6 +186,7 @@ impl Client {
                 Trouble::TooMany(said, minutes)
             }
             StatusCode::NOT_FOUND => Trouble::NotFound(said),
+            StatusCode::CONFLICT => Trouble::Busy(said),
             _ if status.is_server_error() => Trouble::Broken(said),
             _ => Trouble::Refused(said),
         })
@@ -261,6 +266,11 @@ impl Client {
         Ok(Notebooks { library: library.into(), now: now.into(), complete, rows, next: v["next"].as_str().map(str::to_string), removed: strings(&v["removed"]) })
     }
 
+    /// The error for a token that cannot organize, before anything else is done for it.
+    pub fn needs_organize(&self) -> Fail {
+        Fail::Error(format!("{NEEDS_ORGANIZE} (The token is from {}.)", self.source))
+    }
+
     /// The address of the server, for people and for the list of an export.
     pub fn address_of_server(&self) -> String {
         shown(&self.server)
@@ -277,13 +287,19 @@ impl Client {
 
     /// Up to `most` documents, and if there are more. Page after page: one row more than needed says if there is another one.
     pub fn documents(&self, query: &[(&str, &str)], most: usize, mut each: impl FnMut(Value) -> Result<(), Fail>) -> Result<bool, Fail> {
+        self.documents_that(query, most, |d| each(d).map(|()| true))
+    }
+
+    /// The same, but only those count for which `each` says so.
+    pub fn documents_that(&self, query: &[(&str, &str)], most: usize, mut each: impl FnMut(Value) -> Result<bool, Fail>) -> Result<bool, Fail> {
         // The list can change between two pages, and then a document can come twice.
         let mut seen = std::collections::HashSet::new();
         let mut offset = 0;
         let mut left = most;
         loop {
             // The server gives 1,000 at most, with the one that only says that there are more.
-            let page = left.min(PAGE - 1).min(MOST - offset);
+            // After the first page at least a few, because it can be that none of them count.
+            let page = left.max(if offset > 0 { FEW } else { 0 }).min(PAGE - 1).min(MOST - offset);
             let (limit, from) = ((page + 1).to_string(), offset.to_string());
             let mut all = query.to_vec();
             all.extend([("limit", limit.as_str()), ("offset", from.as_str())]);
@@ -291,15 +307,18 @@ impl Client {
             let more = rows.len() > page;
             let before = seen.len();
             for row in rows.into_iter().take(page) {
-                if seen.insert(row["id"].as_str().unwrap_or_default().to_string()) {
-                    each(row)?;
+                if !seen.insert(row["id"].as_str().unwrap_or_default().to_string()) {
+                    continue;
                 }
+                if left == 0 {
+                    return Ok(true);
+                }
+                left -= usize::from(each(row)?);
             }
             if more && seen.len() == before {
                 return Err(self.same_again());
             }
             offset += page;
-            left -= page;
             if !more || left == 0 {
                 return Ok(more);
             }

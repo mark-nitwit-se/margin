@@ -4,7 +4,7 @@ use crate::args::{Parsed, EXPORT_FROM, LOCATIONS, SAVE_TO, SORTS};
 use crate::client::{Client, Trouble};
 use crate::config::{self, Config, Token};
 use crate::text::{from_html, json_line, lines, one_line, reading_time};
-use crate::{export, organize, print, say, Fail};
+use crate::{export, organize, organize_run, print, say, Fail};
 use serde_json::{json, Value};
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::PathBuf;
@@ -27,11 +27,13 @@ pub fn run(args: &Parsed) -> Result<(), Fail> {
     match args.command.name {
         "login" => return login(args),
         "logout" => return logout(),
+        "organize failed" => return organize_run::failed(args, config_file().as_deref()),
         _ => {}
     }
     // What is wrong in the command comes before the first request.
     let query = list_query(args)?;
     let found = if args.command.name == "organize set" { Some(organize::body(args)?) } else { None };
+    let job = if args.command.name == "organize run" { Some(organize_run::Job::new(args, config_file().as_deref())?) } else { None };
     let query: Vec<(&str, &str)> = query.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let Config { server, token, source, open_file, new_server } = config::resolve(args.get("--server"), args.get("--token-file"), &env, config_file().as_deref()).map_err(Fail::Error)?;
     if let Some(warning) = config::warning(&server).filter(|_| new_server) {
@@ -51,6 +53,7 @@ pub fn run(args: &Parsed) -> Result<(), Fail> {
         "topics" => rows(args, &client, "topics", |t| format!("{:>6}  {:<7}  {}  {}", number(t, "count"), field(t, "made_by"), field(t, "name"), field(t, "description")).trim_end().to_string()),
         "topics add" => organize::add_topic(args, &client),
         "organize next" => organize::next(args, &client),
+        "organize run" => job.expect("made above").run(&client),
         "organize text" => organize::text(args, &client),
         "organize set" => organize::set(args, &client, &found.unwrap_or_default()),
         "views" => rows(args, &client, "views", |v| format!("{}\n    {}", field(v, "name"), field(v, "query"))),
@@ -211,7 +214,7 @@ fn save(args: &Parsed, client: &Client) -> Result<(), Fail> {
                 }
                 None
             }
-            Err(Trouble::Refused(text) | Trouble::NotFound(text) | Trouble::Broken(text)) => {
+            Err(Trouble::Refused(text) | Trouble::NotFound(text) | Trouble::Busy(text) | Trouble::Broken(text)) => {
                 say(&format!("not saved: {}: {text}", one_line(link)));
                 failed = true;
                 None

@@ -6,10 +6,14 @@ The reference for features is Readwise Reader. The server calls no language mode
 
 ## First: help from outside
 
-The server has what a job needs (`docs/DECISIONS.md`, "Help from outside"). What is left, in this order:
+The server has what a job needs, and `margin organize run` is that job (`docs/ORGANIZE.md`; `docs/DECISIONS.md`, "Help from outside"). What is left, in this order:
 
-- [ ] **The daily job** on the owner's laptop, with Claude Code and the command line tool, and its manual: the instructions with their version, how to start it each day, which commands it may run, and that it must have no other way to send something out.
 - [ ] **The screens:** the summary, kind and topics in the lists and the reader, an edit of them by hand, a screen for the topics (rename, describe, delete), the log of a document with its undo, and "Remove all" in Settings. Until then only the API has these. Show a summary as text only.
+- [ ] **A look across documents.** The job sees one document at a time. Another pass could write a page for each topic, find documents that belong together or say the same (the problem `duplicate`, which the job never sets), and suggest topics to merge.
+- [ ] `margin organize run`: a way to leave documents out (a tag or a filter), because their text goes to Anthropic.
+- [ ] `margin organize run`: not tested yet with a real usage limit (its message is taken from the documentation of Claude Code), from a real launchd or systemd timer, and on Windows. There, only the program itself is ended after the time limit, not what it started.
+- [ ] `PUT /documents/{id}/organize` needs a condition, such as the `content_rev` that the job read. Without it, a text that changes between the second look of `margin organize run` and its write gets the answer about the old one.
+- [ ] `margin organize run`: on Windows, a second Ctrl+C can leave `claude` running.
 - [ ] Two `organize` tokens that write to one document in turn get a row in the log each time, up to the limit of a day. Old rows of the log are never deleted. They go with their document.
 - [ ] A token can change a title between the moment the user looks at the preview of a public link and makes the link. After that it cannot.
 - [ ] Talk through the feature set, the code quality and the security with the owner: sorting and finding what was saved, also old things, counts more than the queue.

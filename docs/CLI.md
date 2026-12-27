@@ -1,6 +1,6 @@
 # The command line tool
 
-`margin` saves links to your Margin server, reads your library and exports your highlights, from a terminal or a script. It also gives a job of yours what it needs to organize the library. It uses only the [public API](API.md), so it can do what an API token can do: nothing that is in the library goes away, and only `margin organize set` changes a document.
+`margin` saves links to your Margin server, reads your library and exports your highlights, from a terminal or a script. It can also organize the library with a language model, or give a job of yours what it needs for that. It uses only the [public API](API.md), so it can do what an API token can do: nothing that is in the library goes away, and only `margin organize run` and `margin organize set` change a document.
 
 ## Install
 
@@ -12,7 +12,7 @@ cargo install --locked --path cli
 
 ## Sign in
 
-Make a token in Margin first: Settings, Account, API tokens. "Add only" is enough for `margin save`. `margin organize set` and `margin topics add` need "Organize", which cannot save links. All other commands need "Read and add" or "Organize".
+Make a token in Margin first: Settings, Account, API tokens. "Add only" is enough for `margin save`. `margin organize run`, `margin organize set` and `margin topics add` need "Organize", which cannot save links. All other commands need "Read and add" or "Organize".
 
 ```bash
 margin login
@@ -38,6 +38,8 @@ In a file, as plain text:
 server = "https://margin.example.com"
 token = "margin_0000example"
 ```
+
+A third line, `organize_command = "/path/to/claude"`, names the program for `margin organize run`. It can begin with `~/`. You write it yourself, and `margin login` keeps it.
 
 Without `margin login`, give both in another way. The first one that is there counts:
 
@@ -123,7 +125,17 @@ The topics of documents, with the number of documents, who made each one (`user`
 
 ### `margin organize`
 
-For a job that reads documents and stores what they are about, for example a language model that you run on your own computer. Margin itself has no such model.
+Reads documents and stores what they are about. Margin itself has no language model for that.
+
+```bash
+margin organize run --dry-run --limit 5      # ask Claude Code about five documents, and only show the answers
+margin organize run                          # up to 50 documents, and store the answers
+margin organize failed                       # the documents that did not work, and why
+```
+
+**`run`** does all of it, with Claude Code and your Claude subscription. The text of each document goes to Anthropic. The model has no tools and does not see your token. [Organize the library with Claude Code](ORGANIZE.md) is its manual: what you need, the first run, a timer for each night, the exit codes, the limits and the risks. **`failed`** reads a list on this computer and sends nothing. With `--forget`, the next run tries all of them again.
+
+For a job of your own, for example with another model, there are three commands:
 
 ```bash
 margin organize next --limit 10              # what no job has looked at, the oldest first
@@ -132,7 +144,7 @@ margin organize text 1a2b3c4d                # a warning, the title and so on, t
 margin organize set 1a2b3c4d --version 1 --kind essay --language en --topic travel/coast --summary "A walk through a harbour."
 ```
 
-- **`next`** prints the whole id, the number of words and the title, or with `--json` everything about each document. It lists the library: no items of the Feed, nothing in the Trash, and no document that the server still reads or could not read. A document whose text changed since a job looked at it is there again. The titles and excerpts are text from pages, and the tool says so once, not in the output but beside it (stderr).
+- **`next`** prints the whole id, the number of words and the title, or with `--json` everything about each document. It lists the library: no items of the Feed, nothing in the Trash, and no document that the server still reads or could not read, or whose full page or PDF text is still to come. A document whose text changed since a job looked at it is there again. The titles and excerpts are text from pages, and the tool says so once, not in the output but beside it (stderr).
 - **`text`** gives at most 60,000 characters of the text: of a longer one the first 50,000 and the last 10,000, with a line between them that says how many are left out. `--max-chars` changes that. For a PDF it is the text that the reader shows. A scan has none, and the tool says so.
 - **`set`** stores what you give and leaves the rest as it is. `--version` is a number for your instructions: raise it when you change them, and `next --version` finds what is older. `--topic` can be there up to three times, and these topics replace the ones from before. Each must exist. `--no-problem` removes a problem. [The API](API.md#put-apiv1documentsidorganize) has all values and limits.
 
@@ -146,7 +158,7 @@ margin organize set 1a2b3c4d --json - <<'JSON'
 JSON
 ```
 
-**The text of a page is from a stranger,** and it can tell a language model to do something. `text` says so before everything else, because the title, the author and the address are from the page too. The token can do little: it cannot delete, move, tag or share anything, and Margin keeps the values from before. It writes only to documents that are ready, never over what you set by hand, and at most 3,000 times in 20 hours. But it can read your whole library. So let the job run only these commands, and give it no way to send something to other places.
+**The text of a page is from a stranger,** and it can tell a language model to do something. `text` says so before everything else, because the title, the author and the address are from the page too. The token can do little: it cannot delete, move, tag or share anything, and Margin keeps the values from before. It writes only to documents that are ready, never over what you set by hand, and at most 3,000 times in 20 hours. But it can read your whole library. So let the job run only these commands, and give it no way to send something to other places. Never put such a text in a question to Claude Code as it is: it opens the file of an `@path` in there by itself. `margin organize run` takes care of that, and there the model runs no command at all.
 
 ### `margin export`
 
@@ -314,3 +326,4 @@ The results go to the standard output, and everything else to the standard error
 | 0 | It worked. |
 | 1 | An error of the server, the network or a file. Also if one of several links or files did not work. |
 | 2 | The command was wrong. |
+| 3 to 7, 130 | Only from `margin organize run`, which says in this way why it ended ([the list](ORGANIZE.md#how-it-ends)). |

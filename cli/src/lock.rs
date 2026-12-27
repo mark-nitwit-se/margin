@@ -1,4 +1,5 @@
-//! One export at a time in a folder. Two at once would each store a list of their own, and the files of one would be unknown.
+//! One run at a time in a folder. Two exports at once would each store a list of their own, and the files of one would be unknown. Two runs
+//! that organize would ask the model twice for the same documents.
 //!
 //! The lock is a file with the number of the process and the time. It is made only if it is not there, and it goes when the run ends.
 //! After a run that was killed it stays, so a lock of a process that is gone, or one older than an hour, does not count.
@@ -10,23 +11,37 @@ use std::fs;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
-pub const LOCK: &str = ".margin-export.lock";
+/// What a lock is for.
+pub struct Kind {
+    pub file: &'static str,
+    /// What runs, as in "Another margin export works in this folder".
+    pub another: &'static str,
+    pub earlier: &'static str,
+}
+
+pub const EXPORT: Kind = Kind { file: ".margin-export.lock", another: "Another margin export works in this folder", earlier: "An earlier export in this folder" };
+pub const ORGANIZE: Kind = Kind { file: ".margin-organize.lock", another: "Another margin organize run works now", earlier: "An earlier margin organize run" };
+
+fn text_now() -> String {
+    json!({ "process": std::process::id(), "since": Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true) }).to_string()
+}
 
 pub struct Lock {
+    kind: &'static Kind,
     path: PathBuf,
     text: String,
 }
 
 impl Lock {
-    pub fn take(dir: &Path) -> Result<Lock, Fail> {
-        let path = dir.join(LOCK);
+    pub fn take(dir: &Path, kind: &'static Kind) -> Result<Lock, Fail> {
+        let path = dir.join(kind.file);
         let cannot = |e: std::io::Error| Fail::Error(format!("Cannot lock the folder {}: {e}", crate::text::one_line(&dir.display().to_string())));
-        let text = json!({ "process": std::process::id(), "since": Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true) }).to_string();
+        let text = text_now();
         // Again only after an old lock went away.
         for _ in 0..3 {
             match fs::OpenOptions::new().write(true).create_new(true).open(&path) {
                 Ok(mut file) => {
-                    let lock = Lock { path, text };
+                    let lock = Lock { kind, path, text };
                     file.write_all(lock.text.as_bytes()).map_err(cannot)?;
                     return Ok(lock);
                 }
@@ -46,10 +61,10 @@ impl Lock {
             } else if Utc::now() - since > chrono::TimeDelta::hours(1) {
                 "that is more than an hour ago"
             } else {
-                return Err(Fail::Later(format!("Another margin export works in this folder ({who}, since {since_text}), so this one did nothing.")));
+                return Err(Fail::Later(format!("{} ({who}, since {since_text}), so this one did nothing.", kind.another)));
             };
             // Another export can take over at the same moment, and then the lock is a new one. So move it away, and look at what it was.
-            let aside = dir.join(format!("{LOCK}.{}", std::process::id()));
+            let aside = dir.join(format!("{}.{}", kind.file, std::process::id()));
             match fs::rename(&path, &aside) {
                 Err(e) if e.kind() == ErrorKind::NotFound => continue,
                 moved => moved.map_err(cannot)?,
@@ -59,9 +74,24 @@ impl Lock {
                 continue;
             }
             fs::remove_file(&aside).map_err(cannot)?;
-            say(&format!("An earlier export in this folder did not come to its end ({who}, since {since_text}: {why}). This one goes on."));
+            say(&format!("{} did not come to its end ({who}, since {since_text}: {why}). This one goes on.", kind.earlier));
         }
-        Err(Fail::Later("Another margin export works in this folder, so this one did nothing.".into()))
+        Err(Fail::Later(format!("{}, so this one did nothing.", kind.another)))
+    }
+
+    /// Gives the lock the time of now, for a run that can be longer than an hour. An error if somebody else took it over, for example while
+    /// this computer slept.
+    pub fn renew(&mut self) -> Result<(), Fail> {
+        let lost = || Fail::Later(format!("{}, and took over from this one.", self.kind.another));
+        if !fs::read(&self.path).is_ok_and(|text| text == self.text.as_bytes()) {
+            return Err(lost());
+        }
+        // A new file in its place, so that nobody reads half of it.
+        let (new, text) = (self.path.with_file_name(format!("{}.{}", self.kind.file, std::process::id())), text_now());
+        let done = fs::write(&new, &text).and_then(|()| fs::rename(&new, &self.path));
+        done.map_err(|e| Fail::Error(format!("Cannot renew the lock {}: {e}", crate::text::one_line(&self.path.display().to_string()))))?;
+        self.text = text;
+        Ok(())
     }
 }
 
@@ -107,11 +137,11 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("margin-cli-lock-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
-        let path = dir.join(LOCK);
+        let path = dir.join(EXPORT.file);
         let ago = |minutes: i64| (Utc::now() - chrono::TimeDelta::minutes(minutes)).to_rfc3339();
         let taken = |text: String| {
             fs::write(&path, text).unwrap();
-            Lock::take(&dir).is_ok()
+            Lock::take(&dir, &EXPORT).is_ok()
         };
         // Process 1 always runs.
         assert!(!taken(json!({ "process": 1, "since": ago(59) }).to_string()));
@@ -125,8 +155,11 @@ mod tests {
         assert!(!taken("{\"proc".into()) && !taken("[]".into()) && !taken(String::new()));
         fs::File::options().write(true).open(&path).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(3700)).unwrap();
         // Somebody took it over in the meantime: their lock stays.
-        let lock = Lock::take(&dir).ok().unwrap();
+        let mut lock = Lock::take(&dir, &EXPORT).ok().unwrap();
+        lock.renew().ok().unwrap();
+        assert!(fs::read(&path).unwrap() == lock.text.as_bytes() && fs::read_dir(&dir).unwrap().count() == 1);
         fs::write(&path, "other").unwrap();
+        assert!(lock.renew().is_err());
         drop(lock);
         assert!(path.exists());
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1, "nothing else is left");

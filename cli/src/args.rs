@@ -47,7 +47,7 @@ const GLOBAL: [Flag; 4] = [
     flag("--help", "Show help"),
 ];
 
-pub const COMMANDS: [Command; 17] = [
+pub const COMMANDS: [Command; 19] = [
     Command {
         name: "login",
         operands: "",
@@ -112,14 +112,37 @@ pub const COMMANDS: [Command; 17] = [
         flags: &[value("--description", "<text>", "What the topic is for: one line of letters, digits, spaces and , . - / ( ) '")],
         example: "margin topics add ai/agents --description \"Programs that work by themselves\"",
     },
-    // Only its help. `parse` finds the three commands below by both words.
+    // Only its help. `parse` finds the commands below by both words.
     Command {
         name: "organize",
-        operands: "next|text|set",
+        operands: "run|failed|next|text|set",
         count: (1, 1),
-        about: "For a job that reads documents and writes what they are about.\nmargin organize next lists the documents that need work, margin organize text gives the text of one, and margin organize set stores what you found.",
+        about: "For a job that reads documents and writes what they are about.\nmargin organize run does all of it with Claude Code, and margin organize failed shows what did not work. For a job of your own, margin organize next lists the documents that need work, margin organize text gives the text of one, and margin organize set stores what you found.",
         flags: &[],
-        example: "margin organize next --limit 10",
+        example: "margin organize run --limit 10",
+    },
+    Command {
+        name: "organize run",
+        operands: "",
+        count: (0, 0),
+        about: "Reads the documents that need work, asks Claude Code about each one, and stores a summary, a kind, topics and so on.\nIt needs a token that organizes, and Claude Code (claude) with your subscription. The text of each document goes to Anthropic.\nThe model has no tools and does not see the token. The manual is docs/ORGANIZE.md, with the exit codes and a timer for each night.",
+        flags: &[
+            value("--limit", "<n>", "How many documents at most. Without it: 50"),
+            flag("--dry-run", "Ask the model and show its answers, but store nothing"),
+            value("--model", "<name>", "The model. Without it: sonnet"),
+            value("--command", "<path>", "The program of Claude Code. Without it: organize_command in the settings file, or claude"),
+            value("--timeout", "<seconds>", "The longest time for one answer. Without it: 300"),
+            value("--version", "<n>", "Also documents from a version of the instructions below this. Without it: the version of this tool"),
+        ],
+        example: "margin organize run --dry-run --limit 5",
+    },
+    Command {
+        name: "organize failed",
+        operands: "",
+        count: (0, 0),
+        about: "Shows the documents that margin organize run could not do: the id, in how many runs, and why.\nA run takes them last. One that failed in 3 runs, in which others worked, is left out.",
+        flags: &[flag("--forget", "Forget them, so that the next run tries all of them again")],
+        example: "margin organize failed",
     },
     Command {
         name: "organize next",
@@ -298,7 +321,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Request, String> 
         return Ok(Request::Help(Some(operands.join(" ")).filter(|name| !name.is_empty()).map(|name| find_command(&name)).transpose()?));
     }
     if command.name == "organize" {
-        return Err("margin organize needs next, text or set after its name. See: margin help organize".into());
+        return Err("margin organize needs run, failed, next, text or set after its name. See: margin help organize".into());
     }
     Ok(Request::Run(Parsed { command, operands, flags }))
 }
@@ -359,7 +382,7 @@ mod tests {
     fn wrong_usage() {
         for line in [
             "", "nothing", "save", "list extra", "show", "show a b", "list --tag", "list --json=1", "list --to later", "--json list", "list --tag a --tag b", "tags --all", "-x", "help nothing", "help topics nothing", "organize", "organize nothing",
-            "topics x", "topics add", "topics add a b", "topics add a --json", "organize next x", "organize text", "organize set", "organize set a - b", "organize set a --kind x --kind y",
+            "topics x", "topics add", "topics add a b", "topics add a --json", "organize next x", "organize text", "organize run x", "organize set", "organize set a - b", "organize set a --kind x --kind y",
         ] {
             assert!(read(line).is_err(), "{line}");
         }
@@ -372,6 +395,7 @@ mod tests {
         assert_eq!(p.all("--topic").collect::<Vec<_>>(), ["x", "y/z"]);
         assert_eq!(run("organize set a --json -").operands, ["a", "-"]);
         assert_eq!((run("topics").command.name, run("--verbose topics add add").operands), ("topics", vec!["add".to_string()]));
+        assert_eq!((run("organize run --version 2").get("--version"), run("organize run --dry-run").has("--dry-run")), (Some("2"), true));
         // The version of the tool, where the command has no flag with that name.
         assert!(matches!(read("topics --version"), Ok(Request::Version)) && matches!(read("organize next -V"), Ok(Request::Version)));
         assert!(matches!(read("help organize set"), Ok(Request::Help(Some(c))) if c.name == "organize set"));

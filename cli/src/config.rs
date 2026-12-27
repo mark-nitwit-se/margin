@@ -95,7 +95,7 @@ pub fn resolve(server: Option<&str>, token_file: Option<&str>, env: Env, path: O
     let (server, token) = match (given, token) {
         (Some(server), Some(token)) => (server, token),
         (given, token) => {
-            let (stored, stored_token) = path.map(read_file).transpose()?.flatten().ok_or_else(|| format!("The tool does not know {} yet. {no_login}", if given.is_some() { "a token" } else { "your server" }))?;
+            let (stored, stored_token) = path.map(login_of).transpose()?.flatten().ok_or_else(|| format!("The tool does not know {} yet. {no_login}", if given.is_some() { "a token" } else { "your server" }))?;
             let server = given.unwrap_or_else(|| stored.clone());
             // A token must not go to another server than the one it was stored for.
             let token = match token {
@@ -135,22 +135,44 @@ pub fn file(env: Env, windows: bool) -> Option<PathBuf> {
     Some(dir.join("config.toml"))
 }
 
-/// Nothing if there is no file. The file has two lines of TOML and no more, so this reads only that. No message shows a
+/// What the settings file has.
+#[derive(Default)]
+struct Stored {
+    server: Option<Url>,
+    token: Option<Token>,
+    organize_command: Option<String>,
+}
+
+/// The address and the token of the file. Nothing if there is no file.
+fn login_of(path: &Path) -> Result<Option<(Url, Token)>, String> {
+    match read_file(path)? {
+        None => Ok(None),
+        Some(Stored { server: Some(server), token: Some(token), .. }) => Ok(Some((server, token))),
+        Some(_) => Err(format!("{} has no server or no token. Run margin login again.", one_line(&path.display().to_string()))),
+    }
+}
+
+/// The program that `margin organize run` asks, if the file names one.
+pub fn organize_command(path: &Path) -> Result<Option<String>, String> {
+    Ok(read_file(path)?.and_then(|stored| stored.organize_command))
+}
+
+/// Nothing if there is no file. The file has a few lines of TOML and no more, so this reads only that. No message shows a
 /// line of the file, because it can be the one with the token.
-fn read_file(path: &Path) -> Result<Option<(Url, Token)>, String> {
+fn read_file(path: &Path) -> Result<Option<Stored>, String> {
     let name = one_line(&path.display().to_string());
     let text = match fs::read_to_string(path) {
         Ok(text) => text,
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(format!("Cannot read {name}: {e}")),
     };
-    let (mut server, mut token) = (None, None);
+    let mut stored = Stored::default();
     for (i, line) in text.lines().enumerate() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        let wrong = || format!("Line {} of {name} is not server = \"...\" or token = \"...\".", i + 1);
+        let wrong = || format!("Line {} of {name} is not server = \"...\", token = \"...\" or organize_command = \"...\".", i + 1);
         let (key, value) = line.split_once('=').ok_or_else(wrong)?;
         let value = value.trim();
         let quote = value.chars().next().filter(|c| matches!(c, '"' | '\'')).ok_or_else(wrong)?;
@@ -159,25 +181,29 @@ fn read_file(path: &Path) -> Result<Option<(Url, Token)>, String> {
             return Err(wrong());
         }
         match key.trim() {
-            "server" => server = Some(server_address(value).map_err(|e| format!("{name}: {e}"))?),
-            "token" => token = Some(Token::new(value).map_err(|e| format!("{name}: {e}"))?),
+            "server" => stored.server = Some(server_address(value).map_err(|e| format!("{name}: {e}"))?),
+            "token" => stored.token = Some(Token::new(value).map_err(|e| format!("{name}: {e}"))?),
+            "organize_command" => stored.organize_command = Some(value.to_string()).filter(|v| !v.is_empty()),
             _ => return Err(wrong()),
         }
     }
-    match (server, token) {
-        (Some(server), Some(token)) => Ok(Some((server, token))),
-        _ => Err(format!("{name} has no server or no token. Run margin login again.")),
-    }
+    Ok(Some(stored))
 }
 
-/// Only the user can read the file, from its first moment on.
-pub fn write_file(path: &Path, server: &Url, token: &Token) -> std::io::Result<()> {
-    let dir = path.parent().unwrap_or(Path::new("."));
+/// Makes a folder that only the user can open, if it is not there.
+pub fn make_folder(dir: &Path) -> std::io::Result<()> {
     let mut folders = fs::DirBuilder::new();
     folders.recursive(true);
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut folders, 0o700);
-    folders.create(dir)?;
+    folders.create(dir)
+}
+
+/// Only the user can read the file, from its first moment on. The command for `margin organize run` stays in it.
+pub fn write_file(path: &Path, server: &Url, token: &Token) -> std::io::Result<()> {
+    let dir = path.parent().unwrap_or(Path::new("."));
+    make_folder(dir)?;
+    let command = organize_command(path).ok().flatten().map_or(String::new(), |c| format!("organize_command = {0}{c}{0}\n", if c.contains('"') { '\'' } else { '"' }));
     // A new file that takes the place of the old one: that one can be open to others.
     let new = dir.join(format!(".config-{}.tmp", std::process::id()));
     let _ = fs::remove_file(&new);
@@ -190,7 +216,7 @@ pub fn write_file(path: &Path, server: &Url, token: &Token) -> std::io::Result<(
         return Err(std::io::Error::other("this is not a token of Margin"));
     }
     let mut file = options.open(&new)?;
-    let text = format!("# Written by margin login. The token opens your library: keep this file to yourself.\nserver = \"{}\"\ntoken = \"{}\"\n", shown(server), token.0);
+    let text = format!("# Written by margin login. The token opens your library: keep this file to yourself.\nserver = \"{}\"\ntoken = \"{}\"\n{command}", shown(server), token.0);
     let done = file.write_all(text.as_bytes()).and_then(|()| file.sync_all()).and_then(|()| fs::rename(&new, path));
     if done.is_err() {
         let _ = fs::remove_file(&new);
@@ -259,12 +285,17 @@ mod tests {
         let path = dir.join("config.toml");
         for text in ["token = margin_secret", "token = \"margin_secret", "margin_secret", "server = \"https://a.test\"\ntoken = \"margin_secret\" x", "tokens = \"margin_secret\"", "token = \"margin_secret\"", "server = \"margin_secret\""] {
             fs::write(&path, text).unwrap();
-            let e = read_file(&path).err().unwrap();
+            let e = login_of(&path).err().unwrap();
             assert!(!e.contains("secret"), "{text}: {e}");
         }
         fs::write(&path, "\u{20}# mine\n\nserver='https://a.test/m/' # here\r\n token = \"t\"\r\n").unwrap();
-        let (server, token) = read_file(&path).unwrap().unwrap();
+        let (server, token) = login_of(&path).unwrap().unwrap();
         assert_eq!((shown(&server), token.0), ("https://a.test/m".into(), "t".into()));
+        // With the program for `organize run`, which stays after another login.
+        fs::write(&path, "organize_command = '/a b/\"c\"'").unwrap();
+        assert!(login_of(&path).is_err());
+        write_file(&path, &server, &Token::new("new").unwrap()).unwrap();
+        assert_eq!((organize_command(&path).unwrap().unwrap(), login_of(&path).unwrap().unwrap().1 .0), ("/a b/\"c\"".into(), "new".into()));
         fs::remove_dir_all(dir).unwrap();
     }
 

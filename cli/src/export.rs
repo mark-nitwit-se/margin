@@ -12,7 +12,7 @@
 use crate::args::Parsed;
 use crate::client::{Client, Notebooks, Trouble, MOST};
 use crate::commands::strings;
-use crate::lock::Lock;
+use crate::lock::{Lock, EXPORT};
 use crate::text::one_line;
 use crate::{hide_tokens, say, Fail};
 use chrono::{DateTime, NaiveDate, Utc};
@@ -50,7 +50,7 @@ fn once(args: &Parsed, client: &Client, query: &[(&str, &str)], first: bool) -> 
     let dir = Path::new(&args.operands[0]);
     fs::create_dir_all(dir).map_err(|e| cannot("make the folder", dir, e))?;
     // Until the end of this run, so not while `--watch` waits.
-    let _lock = Lock::take(dir)?;
+    let _lock = Lock::take(dir, &EXPORT)?;
     let mut folder = Folder::open(dir, first && args.has("--force"))?;
     folder.server = client.address_of_server();
     let export = Export {
@@ -163,7 +163,7 @@ fn again_and_again(every: Duration, stopped: &mpsc::Receiver<()>, mut work: impl
             Err(Fail::Closed) => return Ok(()),
             // Nobody wants to find out in an hour that the token was wrong. Later on the same error can be a server in the middle of an update.
             Err(e @ (Fail::Error(_) | Fail::Usage(_))) if first && failures == 0 => return Err(e),
-            Err(Fail::Error(text) | Fail::Usage(text) | Fail::Later(text)) => {
+            Err(Fail::Error(text) | Fail::Usage(text) | Fail::Later(text) | Fail::Ended(_, text)) => {
                 failures += 1;
                 wait = pause(every, failures);
                 say(&format!("margin: {}\nTrying again in {}.", hide_tokens(&text), minutes(wait)));
@@ -349,7 +349,7 @@ impl Export<'_> {
             match self.client.rows(&["documents", d["id"].as_str().unwrap_or_default(), "highlights"], &[]) {
                 Ok(rows) if rows.is_empty() => {}
                 // It was deleted a moment ago.
-                Err(Trouble::Refused(text) | Trouble::NotFound(text) | Trouble::Broken(text)) => folder.leave(d["title"].as_str().unwrap_or_default(), &text),
+                Err(Trouble::Refused(text) | Trouble::NotFound(text) | Trouble::Busy(text) | Trouble::Broken(text)) => folder.leave(d["title"].as_str().unwrap_or_default(), &text),
                 rows => self.put(folder, d, &rows?)?,
             }
         }
