@@ -1,8 +1,10 @@
 <script lang="ts">
+  import { kindName, problemName, problemSentence } from '../lib/organize';
   import type { Doc } from '../lib/types';
   import { readingTime, relativeDate } from '../lib/util';
   import { Globe, Highlighter, LoaderCircle, TriangleAlert } from '@lucide/svelte';
   import Cover from './Cover.svelte';
+  import TopicChips from './TopicChips.svelte';
 
   let { doc, focused = false, onopen, onfocus }: { doc: Doc; focused?: boolean; onopen: () => void; onfocus?: () => void } = $props();
   let el: HTMLElement;
@@ -12,7 +14,7 @@
   });
 </script>
 
-<div bind:this={el} class="row" class:focused role="button" tabindex="-1" onclick={onopen} onkeydown={() => {}} onmousemove={onfocus}>
+<div bind:this={el} class="row" class:focused role="button" tabindex="-1" onclick={(e) => (e.target as Element).closest('.topic') || onopen()} onkeydown={() => {}} onmousemove={onfocus}>
   <span class="unseen" class:on={!doc.seen}></span>
   <Cover {doc} />
   <div class="body">
@@ -21,14 +23,17 @@
       <div class="excerpt state"><LoaderCircle size={12} class="spin" /><span>{doc.category === 'pdf' ? 'Reading the text…' : 'Reading the page…'}</span></div>
     {:else if doc.status === 'failed'}
       <div class="excerpt state failed"><TriangleAlert size={12} /><span>{doc.error ?? 'Margin could not read this page.'}</span></div>
-    {:else if doc.excerpt}<div class="excerpt">{doc.excerpt}</div>{/if}
+    {:else if doc.summary || doc.excerpt}<div class="excerpt">{doc.summary || doc.excerpt}</div>{/if}
     <div class="meta">
       {#if doc.site_name}<span class="site">{doc.site_name}</span>{/if}
       {#if doc.author}<span>{doc.author}</span>{/if}
       {#if doc.word_count}<span>{readingTime(doc.word_count)}</span>{/if}
+      {#if doc.kind}<span>{kindName(doc.kind)}</span>{/if}
       {#if doc.highlight_count}<span class="hl"><Highlighter size={11} /> {doc.highlight_count}</span>{/if}
       {#if doc.shared_at}<span class="shared" role="img" title="Shared" aria-label="Shared"><Globe size={11} /></span>{/if}
+      {#if doc.problem}<span class="problem" title={problemSentence(doc.problem)}><TriangleAlert size={11} /> {problemName(doc.problem)}</span>{/if}
       {#each doc.tags as tag}<span class="chip">{tag}</span>{/each}
+      <TopicChips topics={doc.topics ?? []} inRow />
     </div>
   </div>
   <div class="side">
@@ -79,6 +84,7 @@
     flex: 1;
     min-width: 0;
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 3px;
   }
   .title {
@@ -147,6 +153,13 @@
     gap: 3px;
     color: var(--gold);
   }
+  .problem {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    color: var(--warn);
+    font-weight: 600;
+  }
   .shared {
     display: inline-flex;
     align-items: center;
@@ -200,9 +213,11 @@
       white-space: normal;
       overflow-wrap: anywhere;
     }
+    /* The place around a topic where a finger works reaches out of the line. */
     .meta {
       flex-wrap: wrap;
       gap: 3px 8px;
+      overflow: visible;
     }
     .meta > span {
       max-width: 100%;

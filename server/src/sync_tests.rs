@@ -696,10 +696,12 @@ async fn every_column_is_decided() {
         [
             // Where the file of a PDF is. The client asks the server for the file by the id of the document.
             "documents.file_path",
-            // Only the server uses these five.
+            // In the row, but it changes together with the title or `edited_fields`, or in a request that sets `updated_at`. The one
+            // exception is in `a_title_from_before_without_a_number`.
             "documents.found_title",
+            // Only the server uses this one.
             "documents.import_id",
-            // Only the job that organizes the library uses these two, through the filter of the server. `found_title` is for the server alone.
+            // Only the job that organizes the library uses these two, through the filter of the server.
             "documents.organize_version",
             "documents.organized_at",
             // Only the start of the server asks for it.
@@ -741,6 +743,40 @@ async fn every_column_is_decided() {
         .await
         .unwrap();
     assert_eq!(tables, ["doc_tags", "doc_topics", "document_images", "documents", "feeds", "highlights", "shares", "user_settings", "views"]);
+}
+
+/// `found_title` is in the row and in no trigger. Each request that changes it gives the row a number for another reason, except one.
+#[tokio::test]
+async fn a_title_from_before_without_a_number() {
+    let t = setup().await;
+    documents(&t.s, "a", "d", 1, "later", None).await;
+    let token = t.call("POST", "/api/account/tokens", json!({ "name": "Job", "scope": "organize" })).await["token"].as_str().unwrap().to_string();
+    let old = t.call("GET", "/api/documents/d1", json!(null)).await["title"].clone();
+    let job = async || {
+        let upto = t.upto().await;
+        call(&t.s, &token, "PUT", "/api/documents/d1/organize", json!({ "version": 1, "title": "Of the job" })).await;
+        assert_eq!(t.since(upto).await, changes(&["d1"], &[], &[]));
+        assert_eq!(t.call("GET", "/api/sync", json!(null)).await["documents"][0]["found_title"], old);
+    };
+    let gone = async || assert_eq!(t.call("GET", "/api/sync", json!(null)).await["documents"][0]["found_title"], json!(null));
+    job().await;
+    // "Put back", and the undo of an edit.
+    t.after("PATCH", "/api/documents/d1", json!({ "title": old }), changes(&["d1"], &[], &[])).await;
+    gone().await;
+    t.after("PATCH", "/api/documents/d1", json!({ "title": "Of the job" }), changes(&["d1"], &[], &[])).await;
+    assert_eq!(t.call("GET", "/api/sync", json!(null)).await["documents"][0]["found_title"], old);
+    // The undo of an entry of the log, and the removal of everything.
+    let log = t.call("GET", "/api/documents/d1/organize-log", json!(null)).await[0]["id"].clone();
+    t.after("POST", "/api/organize/undo", json!({ "log_id": log }), changes(&["d1"], &[], &[])).await;
+    gone().await;
+    job().await;
+    t.after("DELETE", "/api/organize", json!(null), changes(&["d1"], &[], &[])).await;
+    gone().await;
+    // The exception: the user sends the very title of the job to this route. No app of Margin sends a title there. The answer has the row,
+    // and other clients show the old title as "from before" until something else of the row changes.
+    job().await;
+    t.after("PUT", "/api/documents/d1/organize", json!({ "title": "Of the job" }), changes(&[], &[], &[])).await;
+    gone().await;
 }
 
 /// The furthest place gives a number by itself, and is not new content.

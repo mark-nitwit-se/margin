@@ -80,7 +80,8 @@ fn bad(text: impl Into<String>) -> AppError {
     AppError::bad_request(text)
 }
 
-fn is_topic(name: &str) -> bool {
+/// `topicProblem` in the app has the same rule, and `topic_cases.json` the cases for both.
+pub fn is_topic(name: &str) -> bool {
     let part = |p: &str| !p.is_empty() && !p.starts_with('-') && !p.ends_with('-') && p.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
     name.len() <= MOST_NAME && name.split('/').count() <= 2 && name.split('/').all(part)
 }
@@ -373,6 +374,8 @@ pub struct Done {
     changed: Vec<String>,
     /// The fields that kept their value, because it is from the user. A token also leaves the title of a document with a public link.
     left: Vec<String>,
+    /// The document as a list gives it, without its text. A client shows this row, also the parts that it did not ask to change.
+    document: api::Doc,
 }
 
 /// `PUT /documents/{id}/organize`
@@ -438,8 +441,9 @@ pub async fn write(State(state): State<AppState>, caller: Caller, Path(id): Path
                 .await?;
         }
     }
+    let document = api::load_doc(&mut tx, &caller.id, &id, false).await?;
     tx.commit().await?;
-    Ok(Json(Done { changed, left }))
+    Ok(Json(Done { changed, left, document }))
 }
 
 // ---------------------------------------------------------------- the log
@@ -514,8 +518,9 @@ pub async fn undo(State(state): State<AppState>, user: User, Json(body): Json<Un
         plan.set.insert(field, old);
     }
     let changed = plan.store(&mut tx, &user.id, &doc, None).await?;
+    let document = api::load_doc(&mut tx, &user.id, &doc.id, false).await?;
     tx.commit().await?;
-    Ok(Json(Done { changed, left }))
+    Ok(Json(Done { changed, left, document }))
 }
 
 // ---------------------------------------------------------------- everything back

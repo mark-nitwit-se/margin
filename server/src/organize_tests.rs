@@ -56,6 +56,14 @@ impl Setup {
     async fn job_ok(&self, body: Value) -> (Value, Value) {
         let (status, v) = self.job(body).await;
         assert_eq!(status, 200, "{v}");
+        self.done(v).await
+    }
+
+    /// The names in the answer to a write. Its row must be the one that the next sync brings, with the same number.
+    async fn done(&self, v: Value) -> (Value, Value) {
+        let sync = self.user("GET", "/api/sync", json!(null)).await;
+        let now = sync["documents"].as_array().unwrap().iter().find(|d| d["id"] == v["document"]["id"]).unwrap();
+        assert_eq!(&v["document"], now);
         (v["changed"].clone(), v["left"].clone())
     }
 
@@ -69,7 +77,7 @@ impl Setup {
 
     async fn undo(&self, id: &Value) -> (Value, Value) {
         let v = self.user("POST", "/api/organize/undo", json!({ "log_id": id })).await;
-        (v["changed"].clone(), v["left"].clone())
+        self.done(v).await
     }
 
     async fn found(&self, q: &str) -> usize {
@@ -133,7 +141,8 @@ async fn a_job_writes_each_field_once() {
     assert_eq!(t.job_ok(json!({ "topics": null, "summary": " \n" })).await, (json!(["summary", "topics"]), json!([])));
     assert_eq!((&t.doc().await["topics"], &t.doc().await["summary"]), (&json!([]), &json!(null)));
     // Only a version: the job looked, and has nothing to say.
-    assert_eq!(t.s.json(Some(&t.token), "PUT", "/api/v1/documents/d2/organize", json!({ "version": 1 })).await, (200, json!({ "changed": [], "left": [] })));
+    let (status, answer) = t.s.json(Some(&t.token), "PUT", "/api/v1/documents/d2/organize", json!({ "version": 1 })).await;
+    assert_eq!((status, &answer["document"]["id"], t.done(answer.clone()).await), (200, &json!("d2"), (json!([]), json!([]))));
     assert_eq!(t.s.db.count("SELECT count(*) FROM documents WHERE organized_at IS NOT NULL").await, 2);
 }
 
@@ -254,7 +263,9 @@ async fn what_the_user_wrote_stays() {
         assert_eq!(t.job_ok(json!({ field: all()[field] })).await, (json!([field]), json!([])), "{field}");
         // The user says the same as the token did. That makes it theirs, and is no change of the value.
         let rows = t.log().await.len();
-        assert_eq!(t.user("PUT", PUT, json!({ field: all()[field] })).await, json!({ "changed": [], "left": [] }));
+        let answer = t.user("PUT", PUT, json!({ field: all()[field] })).await;
+        assert!(answer["document"]["edited_fields"].as_array().unwrap().contains(&json!(field)), "{field}");
+        assert_eq!(t.done(answer).await, (json!([]), json!([])));
         assert_eq!(t.log().await.len(), rows);
         assert_eq!(t.job_ok(json!({ field: other(field) })).await, (json!([]), json!([field])), "{field}");
         // The user can always write.
@@ -307,7 +318,39 @@ async fn titles() {
     // The page of a public link shows the title to others, so the job does not write there.
     t.user("POST", "/api/documents/d2/share", json!(null)).await;
     let answer = t.s.json(Some(&t.token), "PUT", "/api/documents/d2/organize", json!({ "version": 1, "title": "Read this", "kind": "news" })).await;
-    assert_eq!(answer, (200, json!({ "changed": ["kind"], "left": ["title"] })));
+    assert_eq!((answer.0, t.done(answer.1).await), (200, (json!(["kind"]), json!(["title"]))));
+}
+
+/// The row says what the title was before the job. Null means that the title is not from a job.
+#[tokio::test]
+async fn the_row_has_the_title_from_before() {
+    let t = setup().await;
+    assert_eq!(t.doc().await["found_title"], json!(null));
+    t.job_ok(json!({ "title": "Of the job" })).await;
+    t.job_ok(json!({ "title": "Better" })).await;
+    assert_eq!(t.doc().await["found_title"], "Found 1");
+    let list = t.user("GET", "/api/documents?location=library", json!(null)).await;
+    assert_eq!(list.as_array().unwrap().iter().find(|d| d["id"] == "d1").unwrap()["found_title"], "Found 1");
+    // An edit of the title by the user, and its undo in the app: the title is the job's again.
+    assert_eq!(t.user("PATCH", DOC, json!({ "title": "Mine" })).await["found_title"], json!(null));
+    assert_eq!(t.user("PATCH", DOC, json!({ "title": "Better" })).await["found_title"], "Found 1");
+    // "Put back" in the app is an edit too.
+    assert_eq!(t.user("PATCH", DOC, json!({ "title": "Found 1" })).await["found_title"], json!(null));
+    t.user("PATCH", DOC, json!({ "title": "Better" })).await;
+    let row = t.log().await[0]["id"].clone();
+    assert_eq!(t.undo(&row).await.0, json!(["title"]));
+    assert_eq!((&t.doc().await["found_title"], &t.doc().await["title"]), (&json!(null), &json!("Found 1")));
+}
+
+/// `topic_cases.json` is also read by the test of the app, so both sides have the same rule.
+#[test]
+fn names_of_topics() {
+    let cases: Value = serde_json::from_str(include_str!("topic_cases.json")).unwrap();
+    for (list, right) in [("good", true), ("bad", false)] {
+        for name in cases[list].as_array().unwrap() {
+            assert_eq!(crate::organize::is_topic(name.as_str().unwrap()), right, "{name}");
+        }
+    }
 }
 
 #[tokio::test]

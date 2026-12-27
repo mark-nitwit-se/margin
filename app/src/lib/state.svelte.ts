@@ -6,8 +6,9 @@ import { hideSection, homeSections, moveSection, putViewLast, readLayout, type H
 import { readLayoutSetting } from './pages';
 import { player } from './player.svelte';
 import type { MarkRange } from './queue';
+import { problemName, undoSays } from './organize';
 import { findAction, mainKeySign, readShortcuts, resolveKeys, type ActionId, type Scope } from './shortcuts';
-import type { AccountLink, Counts, Digest, Doc, Feed, FeedFolder, Frequency, Highlight, HomeLayout, ImportRecord, Layout, LibraryMode, Location, Metadata, ReviewItem, SavedView, Settings, Shortcuts, SignedIn, Tag, User, View, PdfMode } from './types';
+import type { AccountLink, Counts, Digest, Doc, Feed, FeedFolder, Frequency, Highlight, HomeLayout, ImportRecord, Layout, LibraryMode, Location, LogEntry, Metadata, Organized, ReviewItem, SavedView, Settings, Shortcuts, SignedIn, Tag, Topic, User, View, PdfMode } from './types';
 import { count } from './drafts';
 import { localName } from './local';
 import { StuckError } from './order';
@@ -84,14 +85,29 @@ function readTemplate(value: unknown): string {
   return template.length <= MAX_TEMPLATE ? template : '';
 }
 
+export interface TopicEditing {
+  /** Null for a new one. */
+  topic: Topic | null;
+  first: 'name' | 'description';
+  /** How many topics are inside this one. */
+  inside: number;
+  /** After the dialog closed. `changed`: the server has something new. `name`: of the topic that was saved. */
+  onclose: (changed: boolean, name?: string) => void;
+}
+
+/** In a `problem` view: a job looked at the document and found no topic for it. */
+export const NO_TOPIC = 'no-topic';
+/** The query of a list of what needs a look. */
+export const problemQuery = (problem: string) => (problem === NO_TOPIC ? 'organized:true AND topic__exists:false' : `problem:${problem}`);
+
 /** A search that has a field, such as `tag:favorite`, is a query in the language of filtered views. */
 export function isFilterQuery(q: string): boolean {
   return /(^|[\s(])[a-z_]+:/i.test(q);
 }
 
-/** The fields of a document that its row shows. */
+/** The fields of a document that its row shows. What a job writes leaves `updated_at` as it is. */
 const rowKey = (d: Doc) =>
-  [d.updated_at, d.status, d.title, d.location, d.seen, d.reading_progress, d.highlight_count, d.tags.join(','), d.deleted_at, d.saved_at, d.image_url, d.word_count].join('\u001f');
+  [d.updated_at, d.status, d.title, d.location, d.seen, d.reading_progress, d.highlight_count, d.tags.join(','), d.deleted_at, d.saved_at, d.image_url, d.word_count, d.summary, d.kind, d.problem, d.topics?.join(',')].join('\u001f');
 
 /**
  * Keeps the objects of documents that did not change, so that a reload while documents are processing
@@ -265,6 +281,11 @@ class AppState {
   tags = $state<Tag[]>([]);
   /** The tags on highlights. Loaded where they are used. */
   highlightTags = $state<Tag[]>([]);
+  /** The topics, by name. Loaded where they are used, null until then. */
+  topics = $state.raw<Topic[] | null>(null);
+  /** They come from the copy on this device, so there are no descriptions. */
+  topicsLocal = $state(false);
+  private topicsSeq = 0;
   /** The last text of the find in the reader. */
   findText = '';
   feeds = $state<Feed[]>([]);
@@ -343,6 +364,12 @@ class AppState {
   editing = $state.raw<Doc | null>(null);
   /** The document in the "Share highlights" dialog. */
   sharing = $state.raw<Doc | null>(null);
+  /** The document in the dialog for its summary, kind and topics. */
+  describing = $state.raw<Doc | null>(null);
+  /** The document in the dialog with what the job changed. */
+  logOf = $state.raw<Doc | null>(null);
+  /** The topic in its dialog, or a new one. */
+  topicEditing = $state.raw<TopicEditing | null>(null);
   /** The list in the "Bulk actions" dialog, as it was when the dialog opened. */
   bulkList = $state.raw<ListParams | null>(null);
   /** The question before a sign-out that would lose something: what that is, and what happens after a yes. */
@@ -455,6 +482,12 @@ class AppState {
         return 'Search';
       case 'view':
         return this.views.find((x) => x.id === v.id)?.name ?? 'View';
+      case 'topics':
+        return 'Topics';
+      case 'topic':
+        return v.topic;
+      case 'problem':
+        return v.problem === NO_TOPIC ? 'No topic' : problemName(v.problem);
       case 'trash':
         return 'Trash';
       case 'feeds':
@@ -474,7 +507,7 @@ class AppState {
 
   /** A dialog or the menu is open, so the keys of the screen behind it do nothing. */
   get dialogOpen(): boolean {
-    return this.menuOpen || this.addOpen || this.paletteOpen || this.helpOpen || !!this.editing || !!this.sharing || !!this.bulkList || !!this.leaving || this.problemsOpen;
+    return this.menuOpen || this.addOpen || this.paletteOpen || this.helpOpen || !!this.editing || !!this.sharing || !!this.describing || !!this.logOf || !!this.topicEditing || !!this.bulkList || !!this.leaving || this.problemsOpen;
   }
 
   // ------------------------------------------------------------ connection
@@ -816,6 +849,9 @@ class AppState {
     this.counts = {};
     this.tags = [];
     this.highlightTags = [];
+    this.topics = null;
+    this.topicsLocal = false;
+    this.topicsSeq++;
     this.findText = '';
     this.feeds = [];
     this.savedViews = null;
@@ -833,7 +869,7 @@ class AppState {
     this.digestSeq++;
     this.reviews.reset();
     this.menuOpen = this.addOpen = this.paletteOpen = this.helpOpen = this.problemsOpen = false;
-    this.editing = this.sharing = this.reader = this.bulkList = this.leaving = null;
+    this.editing = this.sharing = this.describing = this.logOf = this.topicEditing = this.reader = this.bulkList = this.leaving = null;
     this.toasts = [];
     return deleted;
   }
@@ -865,6 +901,19 @@ class AppState {
     } catch (e) {
       if (epoch === this.epoch) this.error(e);
     }
+  }
+
+  /** Loads the topics. Gives why that failed. */
+  async loadTopics(): Promise<string> {
+    const seq = ++this.topicsSeq;
+    try {
+      const { topics, local } = await api.topics();
+      // A list with the descriptions is better than a newer one without them.
+      if (seq === this.topicsSeq && !(local && this.topics && !this.topicsLocal)) [this.topics, this.topicsLocal] = [topics, local];
+    } catch (e) {
+      if (seq === this.topicsSeq && !isSessionError(e)) return (e as Error).message;
+    }
+    return '';
   }
 
   async loadImports() {
@@ -952,6 +1001,10 @@ class AppState {
         if (view.split === 'seen' && this.splitTab) p.seen = this.splitTab === 'seen';
         return p;
       }
+      case 'topic':
+        return { filter: `topic:${v.topic}`, category };
+      case 'problem':
+        return { filter: problemQuery(v.problem), category };
       case 'trash':
         return { location: 'trash' };
       default:
@@ -1304,7 +1357,7 @@ class AppState {
   }
 
   /** The last values of a document that are known here. */
-  private latest(doc: Doc): Doc {
+  latest(doc: Doc): Doc {
     return (this.reader?.doc?.id === doc.id ? this.reader.doc : this.docs.find((d) => d.id === doc.id)) ?? doc;
   }
 
@@ -1317,14 +1370,14 @@ class AppState {
     if (this.openDocId === open && this.canEditMetadata(now)) this.editing = now;
   }
 
-  /** Saves the metadata that the user changed, one save after the other. The caller shows an error. */
-  saveMetadata(doc: Doc, changes: Partial<Metadata>): Promise<void> {
-    const save = this.metadataSave.then(() => this.storeMetadata(doc, changes));
+  /** Saves the metadata that the user changed, one save after the other. The caller shows an error. `asFound`: fields that are no edit but what Margin found. */
+  saveMetadata(doc: Doc, changes: Partial<Metadata>, asFound: string[] = []): Promise<void> {
+    const save = this.metadataSave.then(() => this.storeMetadata(doc, changes, asFound));
     this.metadataSave = save.catch(() => {});
     return save;
   }
 
-  private async storeMetadata(doc: Doc, changes: Partial<Metadata>) {
+  private async storeMetadata(doc: Doc, changes: Partial<Metadata>, asFound: string[] = []) {
     // A job can have changed the document since the edit began, and the undo must not take that away.
     const before = $state.snapshot(this.latest(doc));
     /** `from`: the values that this replaces. */
@@ -1336,9 +1389,71 @@ class AppState {
     };
     const fields = Object.keys(changes) as (keyof Metadata)[];
     const old: Partial<Metadata> = Object.fromEntries(fields.map((f) => [f, before[f] ?? '']));
-    await send(changes, [], old, before.edited_fields);
+    await send(changes, asFound, old, before.edited_fields);
     const found = fields.filter((f) => !before.edited_fields.includes(f));
     this.pushUndo('Metadata saved', () => send(old, found, changes, [...new Set([...before.edited_fields, ...fields])]), true);
+  }
+
+  // ------------------------------------------------------------ what a job wrote
+
+  /** A document of the Feed has nothing of this, and one that is processing gets a new text. */
+  canDescribe(doc: Doc | null | undefined): doc is Doc {
+    return this.canEditMetadata(doc) && doc.location !== 'feed';
+  }
+
+  /** Opens the dialog for the summary, the kind and the topics. The server has to take these changes at once. */
+  describe(doc: Doc | null | undefined) {
+    if (this.canDescribe(doc) && connection.mayChange()) this.describing = this.latest(doc);
+  }
+
+  /** Opens the dialog with what the job changed. Only the server has the log. */
+  openLog(doc: Doc | null | undefined) {
+    if (this.canDescribe(doc) && connection.mayChange()) this.logOf = this.latest(doc);
+  }
+
+  /** Saves what the user says of a document. The caller shows an error. */
+  async organize(doc: Doc, set: Partial<Organized>) {
+    const { epoch } = this;
+    const { document } = await api.organize(doc.id, set);
+    if (epoch !== this.epoch) return;
+    this.showOrganized(document);
+    this.toast('Saved');
+  }
+
+  /** Takes back one entry of the log, and says what that did. The caller shows an error. */
+  async undoOrganized(doc: Doc, entry: LogEntry): Promise<string> {
+    const { epoch } = this;
+    const { changed, left, document } = await api.organizeUndo(doc.id, entry.id);
+    if (epoch === this.epoch) this.showOrganized(document);
+    return undoSays(changed, left);
+  }
+
+  /** The title from before the job. It is the choice of the user from then on, unless it is longer than a title of a user can be. */
+  putTitleBack(doc: Doc, title: string) {
+    return this.saveMetadata(doc, { title }, Array.from(title).length > 500 ? ['title'] : []);
+  }
+
+  /** Shows the row that the server gave. Nothing here is a guess: without a row, the next sync brings it. */
+  private showOrganized(row: Doc | undefined) {
+    if (!row) return;
+    this.patchLocal(row);
+    if (this.reader?.doc?.id === row.id) this.reader.update(row);
+    this.revision++;
+  }
+
+  /** Removes all that a job wrote. The caller shows an error. */
+  async removeOrganized() {
+    const { epoch } = this;
+    try {
+      const { documents: n, topics } = await api.removeOrganized();
+      if (epoch === this.epoch) this.toast(`Removed what the job wrote about ${documents(n)}, and ${count(topics, 'topic')}`);
+    } finally {
+      // Also after an error: the server can have done it, or a part.
+      if (epoch === this.epoch) {
+        this.topics = null;
+        this.afterChange();
+      }
+    }
   }
 
   // ------------------------------------------------------------ public links
@@ -1814,7 +1929,7 @@ class AppState {
 
   /** Opens the list of what is not sent. It takes the place of a dialog that is open. */
   showProblems() {
-    this.bulkList = null;
+    this.bulkList = this.logOf = null;
     this.problemsOpen = true;
   }
 

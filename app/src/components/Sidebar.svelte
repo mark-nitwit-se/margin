@@ -5,7 +5,7 @@
   import type { Feed, FeedFolder, Location, View } from '../lib/types';
   import StatusLine from './StatusLine.svelte';
   import {
-    Archive, BookOpenText, ChevronRight, Clock, GalleryHorizontalEnd, Highlighter, House, Inbox, Plus, Rss, Search, Settings, Star, Tag, Trash2, Upload, Radio, X,
+    Archive, BookOpenText, ChevronRight, Clock, GalleryHorizontalEnd, Highlighter, House, Inbox, Plus, Rss, Search, Settings, Shapes, Star, Tag, Trash2, Upload, Radio, X,
   } from '@lucide/svelte';
 
   let { onupload, onclose }: { onupload: () => void; /** Closes the menu of the phone layout. */ onclose: () => void } = $props();
@@ -106,6 +106,10 @@
     {#each app.locations as loc}
       {@render item({ kind: 'library', location: loc }, LOCATION_LABEL[loc], icons[loc], app.counts[loc])}
     {/each}
+    <button class={['item', !app.openDocId && ['topics', 'topic', 'problem'].includes(app.view.kind) && 'active']} onclick={() => app.navigate({ kind: 'topics' })}>
+      <Shapes size={15} />
+      <span class="label">Topics</span>
+    </button>
 
     <div class="eyebrow">
       Views

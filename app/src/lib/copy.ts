@@ -483,6 +483,11 @@ class Copy {
   settings = async () => (await this.theStore.get('settings')) ?? {};
   counts = async () => lists.counts(await this.library());
   tags = async () => lists.tags(await this.library());
+  topics = async () => lists.topics(await this.library());
+  topicTotals = async () => lists.topicTotals(await this.library());
+  summaries = async () => lists.summaries(await this.library());
+  /** How many documents match a query. */
+  matches = async (query: string) => lists.matches(await this.library(), query);
   highlightTags = async () => lists.highlightTags(await this.library());
   feeds = async () => lists.feeds(await this.library());
   views = async () => lists.views(await this.library());

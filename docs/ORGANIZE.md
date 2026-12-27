@@ -22,18 +22,29 @@ The job always uses the sign-in of your subscription. Claude Code does not get t
 
 ## The first run
 
-Begin with a few topics of your own. The model uses the topics that exist, and adds a new one only if none fits, so a good first set matters more than anything else here:
+Begin with a few topics of your own. The model uses the topics that exist, and adds a new one only if none fits, so a good first set matters more than anything else here. In the app, open "Topics" in the sidebar, press "New topic" and then "Add several". Write one topic on each line, with its description after a dash:
+
+```
+software — Programming, tools and how to build programs
+ai — Language models, machine learning and what they change
+business — Companies, money, products and marketing
+society — Politics, law, history and culture
+science — Research and nature
+home — Food, repairs, garden and family
+```
+
+Ten to twenty broad ones are a good number. A topic should be one that dozens of your documents can share. Topics that you make in the app are yours: "Remove everything the job wrote" keeps them, and they do not stop the model from adding a new one when none of them fits.
+
+Without the app, `margin topics add` makes one at a time:
 
 ```bash
 margin topics add software --description "Programming, tools and how to build programs"
-margin topics add ai --description "Language models, machine learning and what they change"
-margin topics add business --description "Companies, money, products and marketing"
-margin topics add society --description "Politics, law, history and culture"
-margin topics add science --description "Research and nature"
-margin topics add home --description "Food, repairs, garden and family"
 ```
 
-Ten to twenty broad ones are a good number. A topic should be one that dozens of your documents can share. Topics that you make with the tool count as made by a machine, like all that a token does. While five or more of those have no document or only one, the model adds no topic of its own: yours must fill up first.
+Such a topic is not yours in the same way, because the server cannot tell you from the job when a token is used. This has two consequences until you change the topic in the app:
+
+- "Remove everything the job wrote" deletes it with its description, and nothing brings that back.
+- While five or more topics that were added with a token have no document or only one, the model adds no topic of its own. So a first set that is made this way must fill up first.
 
 Then look at five answers. This stores nothing:
 
@@ -186,13 +197,16 @@ If a text changes while the model reads it, the answer is not stored, and a late
 
 ## If you do not like the result
 
-- **A title, a summary or a topic is wrong.** You can change the title in Margin, and the job never touches it again. Margin has no screens yet for the rest: the log of what changed, an undo, an edit of summaries and topics, and "Remove all". Until then there are routes for them, see [Without a screen](#without-a-screen).
-- **Too many topics, or wrong ones.** Delete or rename them with `DELETE` and `PATCH` on `/api/v1/topics/<name>`, as in [Without a screen](#without-a-screen). `margin topics` shows who made each one. A better description of a topic changes what goes there from then on.
+- **A summary, a kind or a topic of a document is wrong.** Open the document, and the Info panel. The section "Summary" is at the top, or "Add a summary or topics" if the document has nothing yet. "Edit" changes the summary, kind, language, problem and topics. What you set by hand the job never changes again.
+- **A title is wrong.** If the job corrected it, the same section shows the title from before, with "Put back". You can also change the title in the panel. In both cases the job never touches it again. There is one exception: a title from before that is longer than 500 characters goes back too, but it is not yours then, and the job can change it again.
+- **You want to see what the job did.** "What the job changed" in the same section has each change with the values from before, and an "Undo" for each. An undo leaves a value that changed again since, and says so.
+- **Too many topics, or wrong ones.** "Topics" in the sidebar has all of them, with the number of documents. The button at the end of a topic renames it, changes its description or deletes it. A better description changes what goes there from then on. "Needs a look" at the end of that screen has the documents with a problem, and those that fit no topic.
+- **You want none of it.** Settings, Account, "Organize" has "Remove everything the job wrote". See [Remove everything](#remove-everything).
 - **All answers are bad.** Try `--model opus` with `--dry-run`. The instructions are in `cli/src/organize_prompt.md`: change them, raise `ORGANIZE_VERSION` in `cli/src/organize_run.rs`, and install the tool again.
 
-### Without a screen
+### Without the app
 
-These routes need a session, not an API token, because a job must not be able to hide what it did. They are for the apps of Margin and can change. The commands are for bash or zsh and need `jq`. Run one block at a time, in the same terminal.
+All of this also works from a terminal. These routes need a session, not an API token, because a job must not be able to hide what it did. They are for the apps of Margin and can change. The commands are for bash or zsh and need `jq`. Run one block at a time, in the same terminal.
 
 Sign in. It asks for your password and does not show it. The session is only in a file that nobody else can read:
 
@@ -218,7 +232,7 @@ Take one change back. The number is the `id` of a line of that log:
 curl -s "$SERVER/api/v1/organize/undo" -H @"$SESSION" -H 'Content-Type: application/json' -d '{"log_id": 123}'
 ```
 
-After an undo the document still counts as organized.
+`DELETE` and `PATCH` on `/api/v1/topics/<name>` delete and change a topic, and `margin topics` shows `machine` for those that were added with a token. After an undo the document still counts as organized.
 
 Sign out, and delete the file:
 
@@ -228,7 +242,7 @@ curl -s -X POST "$SERVER/api/v1/auth/sign-out" -H @"$SESSION"; rm "$SESSION"
 
 #### Remove everything
 
-**This removes all that tokens ever wrote, in your whole library:** every summary, kind, language, problem and topic from a job, and every title from a job goes back to the old one. There is no undo for it. What you wrote yourself stays. After it every document needs work again, so turn the timer off first if you do not want that. It needs the sign-in from above:
+**This removes all that tokens ever wrote, in your whole library:** every summary, kind, language, problem and topic from a job, and every title from a job goes back to the old one. Topics that were added with a token are deleted with their descriptions, also those from `margin topics add`, unless you changed them in the app or gave them to a document by hand. There is no undo for it, and no log has the descriptions. What you wrote yourself stays, and so do the topics that you made in the app. After it every document needs work again, so turn the timer off first if you do not want that. It needs the sign-in from above:
 
 ```bash
 curl -s -X DELETE "$SERVER/api/v1/organize" -H @"$SESSION"

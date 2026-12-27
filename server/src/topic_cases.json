@@ -1,0 +1,5 @@
+{
+  "about": "Names of topics that are right and wrong. `organize_tests.rs` and `app/tests/organize.test.mjs` read this, because both sides have the rule.",
+  "good": ["ai", "ai/agents", "a", "a/b", "a-1/2-b", "2026", "a--b", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "aaaaaaaaaaaaaaaaaaa/aaaaaaaaaaaaaaaaaaaa"],
+  "bad": ["", " ", "/", "-", "a/", "/a", "a//b", "a/b/c", "-a", "a-", "a-/b", "a/-b", "A", "Ai", "é", "å", "ａ", "١", "a b", " a", "a ", "a_b", "a.b", "a:b", "<b>", "a\nb", "a\n", "a\u0000", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "aaaaaaaaaaaaaaaaaaaa/aaaaaaaaaaaaaaaaaaaa"]
+}

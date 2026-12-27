@@ -1,7 +1,7 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import { connection } from '../lib/connection.svelte';
-  import { app, isFilterQuery, LOCATION_LABEL } from '../lib/state.svelte';
+  import { app, isFilterQuery, LOCATION_LABEL, NO_TOPIC } from '../lib/state.svelte';
   import type { Location } from '../lib/types';
   import { isTyping } from '../lib/util';
   import { Archive, ArrowUpToLine, BookmarkPlus, CheckCheck, CircleDot, Clock, EllipsisVertical, Hash, Heart, House, Inbox, ListChecks, LoaderCircle, Pencil, Pin, RefreshCw, RotateCw, Star, Trash2, Undo2 } from '@lucide/svelte';
@@ -95,7 +95,12 @@
     if (saved && connection.mayChange() && confirm(`Delete the view "${saved.name}"? Its documents stay in your library.`)) app.removeView(saved.id);
   }
 
-  const eyebrow = $derived(v.kind === 'library' ? 'Library' : v.kind === 'feed' ? (v.folder ? 'Feed folder' : 'Feed') : v.kind === 'tag' ? 'Tag' : v.kind === 'view' ? 'Filtered view' : '');
+  const eyebrow = $derived(v.kind === 'library' ? 'Library' : v.kind === 'feed' ? (v.folder ? 'Feed folder' : 'Feed') : v.kind === 'tag' ? 'Tag' : v.kind === 'view' ? 'Filtered view' : v.kind === 'topic' ? 'Topic' : v.kind === 'problem' ? 'Needs a look' : '');
+  /** What the topic is about. Loaded once: the list can open from a chip, before the Topics screen. */
+  const about = $derived(v.kind === 'topic' ? app.topics?.find((t) => t.name === v.topic)?.description : v.kind !== 'problem' ? '' : v.problem === NO_TOPIC ? 'These documents have no topic.' : 'What a job found here can be wrong.');
+  $effect(() => {
+    if (v.kind === 'topic' && !untrack(() => app.topics)) app.loadTopics();
+  });
   const categories = [
     { id: '', label: 'All' },
     { id: 'article', label: 'Articles' },
@@ -251,7 +256,7 @@
       <button class="icon-btn" class:active={saved.show_count} title="Show a count in the sidebar" onclick={() => app.updateView(saved.id, { show_count: !saved.show_count })}><Hash size={15} /></button>
       <button class="icon-btn" title="Delete this view" onclick={deleteView}><Trash2 size={15} /></button>
     {/if}
-    {#if v.kind === 'library' || v.kind === 'tag' || v.kind === 'search'}
+    {#if v.kind === 'library' || v.kind === 'tag' || v.kind === 'search' || v.kind === 'topic' || v.kind === 'problem'}
       <div class="seg scroll-x">
         {#each categories as c}
           <button
@@ -314,6 +319,8 @@
   {#if v.kind === 'search' && connection.away && !isFilterQuery(v.q)}
     <p class="hint" role="status">The server does not answer, so this searches the copy on this device. It looks in titles, authors, sites, summaries, notes and tags, not in the full text.</p>
   {/if}
+
+  {#if about}<p class="hint about" dir="auto">{about}</p>{/if}
 
   <div class="rows" bind:this={rowsEl} onscroll={loadNearEnd}>
     {#each app.docs as doc, i (doc.id)}
@@ -391,6 +398,12 @@
             <strong>Nothing new</strong>
             <span>Subscribe to a feed to see new items here.</span>
             <button class="btn" onclick={() => app.navigate({ kind: 'feeds' })}>Manage feeds</button>
+          {:else if v.kind === 'topic'}
+            <strong>No documents have this topic</strong>
+            <button class="btn" onclick={() => app.navigate({ kind: 'topics' })}>All topics</button>
+          {:else if v.kind === 'problem'}
+            <strong>No documents need a look here</strong>
+            <button class="btn" onclick={() => app.navigate({ kind: 'topics' })}>All topics</button>
           {:else if v.kind === 'trash'}
             <strong>The Trash is empty</strong>
           {:else}
@@ -431,6 +444,11 @@
     font-weight: 720;
     letter-spacing: -0.02em;
     white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .heading {
+    min-width: 0;
   }
   .vname {
     display: flex;
@@ -538,6 +556,9 @@
     border-bottom: 1px solid var(--border);
     color: var(--muted);
     font-size: 12.5px;
+  }
+  .about {
+    overflow-wrap: anywhere;
   }
   .rows {
     flex: 1;

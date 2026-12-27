@@ -68,6 +68,8 @@ for (const filter of [
 
 report('counts', await get('/counts'), { ...(await get('/counts')), ...lists.counts(library) });
 report('tags', tags, lists.tags(library));
+// The copy knows a topic only from its documents.
+report('topics', (await get('/topics')).filter((t) => t.count).map(({ name, count }) => ({ name, count })), lists.topics(library).map(({ name, count }) => ({ name, count })));
 report('highlight tags', await get('/highlights/tags'), lists.highlightTags(library));
 report('feeds', await get('/feeds'), lists.feeds(library));
 report('views', views, lists.views(library));

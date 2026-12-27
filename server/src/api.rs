@@ -274,6 +274,8 @@ pub struct Doc {
     language: Option<String>,
     problem: Option<String>,
     topics: Vec<String>,
+    /// The title from before a token changed it. Null if the title of now is not from a token.
+    found_title: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     content_html: Option<String>,
     /// The images of the article that are stored here. Only together with the content.
@@ -302,7 +304,7 @@ pub const SELECT_DOC: &str = "SELECT d.id, d.url, d.title, d.author, d.site_name
     CASE WHEN d.category = 'pdf' THEN octet_length(d.content_html)::bigint END AS text_size,
     (SELECT s.created_at FROM shares s WHERE s.doc_id = d.id AND s.user_id = d.user_id) AS shared_at,
     d.summary, d.kind, d.language, d.problem, ARRAY(SELECT name FROM doc_topics t WHERE t.doc_id = d.id AND t.user_id = d.user_id ORDER BY name COLLATE \"C\") AS topics,
-    d.rev, d.content_rev
+    d.found_title, d.rev, d.content_rev
     FROM documents d";
 
 pub fn time(r: &PgRow, col: &str) -> sqlx::Result<Option<String>> {
@@ -349,6 +351,7 @@ pub fn row_to_doc(r: &PgRow) -> sqlx::Result<Doc> {
         language: r.try_get("language")?,
         problem: r.try_get("problem")?,
         topics: r.try_get("topics")?,
+        found_title: r.try_get("found_title")?,
         content_html: None,
         images: None,
         rev: r.try_get("rev")?,
@@ -997,7 +1000,7 @@ fn metadata_edits(body: &mut UpdateBody) -> ApiResult<Vec<Edit>> {
         ("title", body.title.take(), "The title", 500),
         ("author", body.author.take(), "The author", 200),
         ("site_name", body.site_name.take(), "The source", 200),
-        ("excerpt", body.excerpt.take(), "The summary", 2000),
+        ("excerpt", body.excerpt.take(), "The summary from the page", 2000),
         ("image_url", body.image_url.take(), "The address of the cover image", 2000),
         ("published_at", body.published_at.take(), "The date", 100),
     ];

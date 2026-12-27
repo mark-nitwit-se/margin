@@ -90,6 +90,8 @@
   --danger-ink: #230606;
   --ok: #4ad295;
   --gold: #e9c46a;
+  /* The mark of a document that a job found a problem with. */
+  --warn: #f0a26b;
   --favorite: #ff7a9c;
 
   /* The text of an article. */
@@ -201,6 +203,7 @@
   --danger-ink: #ffffff;
   --ok: #1b7f4f;
   --gold: #8a6100;
+  --warn: #9a4500;
   --favorite: #c92a57;
 
   --article: #222c38;
@@ -308,6 +311,7 @@
   --danger-ink: #fff9ec;
   --ok: #4a6b1f;
   --gold: #805500;
+  --warn: #92330c;
   --favorite: #b32650;
 
   --article: #3f2f1f;

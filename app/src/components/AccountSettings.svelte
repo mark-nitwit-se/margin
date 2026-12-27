@@ -5,6 +5,7 @@
   import type { Device } from '../lib/types';
   import { relativeDate } from '../lib/util';
   import ApiTokens from './ApiTokens.svelte';
+  import OrganizeSettings from './OrganizeSettings.svelte';
   import ConfirmDialog from './ConfirmDialog.svelte';
   import PasswordInput from './PasswordInput.svelte';
 
@@ -136,6 +137,8 @@
 </section>
 
 <ApiTokens />
+
+<OrganizeSettings />
 
 <section>
   <div class="eyebrow">Delete my account</div>

@@ -6,7 +6,7 @@ import { cleanTags, frequencyOf, inScope, metadataProblem, markRange, scopeOfBul
 import { ApiError, isAnswer, OfflineError, Requests } from './requests';
 import { shareLink, type SharePreview } from './shares';
 import type {
-  AccountLink, ApiToken, Counts, Device, Digest, Doc, ExportCounts, ExportKind, Feed, Frequency, FullText, Highlight, ImportRecord, ImportSummary, Invite, ListParams, Location, Metadata, NewLink, PdfText, Person, Review, ReviewItem, Role, SavedView, ServerStatus, Settings, SignedIn, SyncAnswer, SyncContent, Tag, TokenScope, User,
+  AccountLink, ApiToken, Counts, Device, Digest, Doc, ExportCounts, ExportKind, Feed, Frequency, FullText, Highlight, ImportRecord, ImportSummary, Invite, ListParams, Location, LogEntry, Metadata, NewLink, Organized, OrganizeDone, PdfText, Person, Review, ReviewItem, Role, SavedView, ServerStatus, Settings, SignedIn, SyncAnswer, SyncContent, Tag, TokenScope, Topic, User,
 } from './types';
 
 export type { ListParams };
@@ -108,6 +108,15 @@ async function bulk(select: BulkSelect, action: BulkAction) {
   if ('list' in select) select = { list: Object.fromEntries(given({ ...select.list })) };
   return after(scopeOfBulk(select, action), () => change<BulkAnswer>('POST', '/documents/bulk', { select, action }));
 }
+
+/** The entries of the log in one answer, as in `organize.rs`. */
+export const LOG_ROWS = 200;
+
+/** The `/` in a name is a part of the path. */
+const topicPath = (name: string) => `/topics/${name.split('/').map(encodeURIComponent).join('/')}`;
+
+/** The row in this answer, with the changes on top that still wait here. A server from before it gave the row has none: the next sync brings it. */
+const withRow = ({ document, ...done }: OrganizeDone): OrganizeDone => ({ ...done, document: document && copy.holds ? copy.withChanges(document) : document });
 
 /** What the server answers to a new highlight. */
 export function madeOf(docId: string, id: string, { text, note, color, tags, start_offset, end_offset, page, text_page, image, review }: NewHighlight): Highlight {
@@ -343,6 +352,45 @@ export const api = {
   /** Sends a change that waited. */
   sendQueued: ({ method, path, body }: QueueRequest) => requests.sendWhileThere<unknown>(method, path, body),
   tags: () => readLibrary<Tag[]>('/tags', copy.tags),
+  /**
+   * The topics of the user. `local`: from the copy, which has only the names that documents have, without descriptions. So the server
+   * answers as long as it is there, also while changes wait here: only a document on its way to the Trash can make a count differ.
+   */
+  topics: async () => {
+    let local = false;
+    const topics = await read<Topic[]>('/topics', async () => {
+      const topics = await copy.topics();
+      local = true;
+      return topics;
+    });
+    return { topics, local };
+  },
+  addTopic: (name: string, description: string) => change<Topic>('POST', '/topics', { name, description }),
+  updateTopic: (name: string, patch: { name?: string; description?: string }) => change<Topic>('PATCH', topicPath(name), patch),
+  /** Its documents lose it too. */
+  removeTopic: (name: string) => change<unknown>('DELETE', topicPath(name)),
+  /**
+   * How many documents match a query, for a number beside a link. The copy counts if it can, because a screen asks for several at once.
+   * Null if nobody can say now.
+   */
+  countMatches: async (query: string): Promise<number | null> => {
+    if (copy.ready) {
+      const n = await copy.matches(query).catch(() => null);
+      if (n !== null) return n;
+    }
+    return api.countDocs({ filter: query }).catch(() => null);
+  },
+  /** What only the copy can count. Null without one. */
+  topicTotals: async () => (copy.ready ? copy.topicTotals().catch(() => null) : null),
+  summaries: async () => (copy.ready ? copy.summaries().catch(() => null) : null),
+  /** What the user says of a document. A job never changes these fields again. */
+  organize: async (id: string, set: Partial<Organized>) => withRow(await change<OrganizeDone>('PUT', `/documents/${id}/organize`, set)),
+  /** The newest changes that a job and the user made to these fields, up to `LOG_ROWS`. `before`: only those older than this entry. */
+  organizeLog: (id: string, before?: number) => read<LogEntry[]>(`/documents/${id}/organize-log` + qs({ before_id: before })),
+  /** Gives the fields of one entry the values from before it. An edit of the title that waits goes first, or it would win later. */
+  organizeUndo: async (doc: string, entry: number) => withRow(await after({ kinds: ['metadata'], ids: [doc] }, () => change<OrganizeDone>('POST', '/organize/undo', { log_id: entry }))),
+  /** Removes all that tokens wrote, in the whole library. */
+  removeOrganized: () => after({ kinds: ['metadata'] }, () => change<{ documents: number; topics: number }>('DELETE', '/organize')),
   views: () => readLibrary<SavedView[]>('/views', copy.views),
   createView: (v: Partial<SavedView>) => change<{ id: string; views: SavedView[] }>('POST', '/views', v),
   orderViews: (ids: string[]) => change<SavedView[]>('POST', '/views/order', { ids }),

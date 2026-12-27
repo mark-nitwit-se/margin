@@ -1,11 +1,13 @@
 <script lang="ts">
   import { onMount, type Snippet } from 'svelte';
+  import { isPaletteKey } from '../lib/shortcuts';
 
   let {
     title,
     action,
     typed,
     danger = false,
+    hold = false,
     onconfirm,
     onclose,
     children,
@@ -16,6 +18,8 @@
     /** The user must type this text before the button works. */
     typed?: string;
     danger?: boolean;
+    /** Stays open while the action runs, so that an error has a place to show, and lets nothing open on top of it. */
+    hold?: boolean;
     /** An error keeps the dialog open and shows its message. */
     onconfirm: () => Promise<unknown>;
     onclose: () => void;
@@ -29,6 +33,8 @@
   const ready = $derived(!typed || text.trim().toLowerCase() === typed.toLowerCase());
 
   onMount(() => (form.querySelector('input') ?? form.querySelector<HTMLElement>('.cancel'))?.focus());
+
+  const cancel = () => (hold && busy) || onclose();
 
   async function submit(e: Event) {
     e.preventDefault();
@@ -46,10 +52,10 @@
   }
 </script>
 
-<svelte:window onkeydown={(e) => e.key === 'Escape' && onclose()} />
+<svelte:window onkeydowncapture={(e) => hold && isPaletteKey(e) && (e.preventDefault(), e.stopImmediatePropagation())} onkeydown={(e) => e.key === 'Escape' && cancel()} />
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-<div class="overlay" onclick={(e) => e.target === e.currentTarget && onclose()}>
+<div class="overlay" onclick={(e) => e.target === e.currentTarget && cancel()}>
   <form class="dialog" bind:this={form} onsubmit={submit} role="dialog" aria-modal="true" aria-label={title}>
     <h2>{title}</h2>
     {@render children()}
@@ -61,7 +67,7 @@
     {/if}
     {#if error}<div class="err" role="alert">{error}</div>{/if}
     <div class="row">
-      <button type="button" class="btn cancel" onclick={onclose}>Cancel</button>
+      <button type="button" class="btn cancel" disabled={hold && busy} onclick={cancel}>Cancel</button>
       <button class={['btn', danger ? 'destroy' : 'primary']} disabled={!ready || busy}>{busy ? 'One moment…' : action}</button>
     </div>
   </form>

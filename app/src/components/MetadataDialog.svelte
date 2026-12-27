@@ -100,7 +100,8 @@
         </label>
       </div>
       <label>
-        <span class="eyebrow">Summary</span>
+        <!-- Not the summary of a job, which is in `OrganizeDialog.svelte`. -->
+        <span class="eyebrow">Summary from the page</span>
         <textarea class="input" rows="4" bind:value={values.excerpt}></textarea>
       </label>
       <label>

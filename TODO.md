@@ -8,8 +8,9 @@ The reference for features is Readwise Reader. The server calls no language mode
 
 The server has what a job needs, and `margin organize run` is that job (`docs/ORGANIZE.md`; `docs/DECISIONS.md`, "Help from outside"). What is left, in this order:
 
-- [ ] **The screens:** the summary, kind and topics in the lists and the reader, an edit of them by hand, a screen for the topics (rename, describe, delete), the log of a document with its undo, and "Remove all" in Settings. Until then only the API has these. Show a summary as text only.
+- [ ] **Topics screen:** merge two topics into one. Today: give the documents the other topic by hand, then delete the first.
 - [ ] **A look across documents.** The job sees one document at a time. Another pass could write a page for each topic, find documents that belong together or say the same (the problem `duplicate`, which the job never sets), and suggest topics to merge.
+- [ ] A title that the job corrected before the server had `found_title` in the row: a client with an older copy shows "Title corrected" offline only after something else in that document changes. Online the reader gets it with the document.
 - [ ] `margin organize run`: a way to leave documents out (a tag or a filter), because their text goes to Anthropic.
 - [ ] `margin organize run`: not tested yet with a real usage limit (its message is taken from the documentation of Claude Code), from a real launchd or systemd timer, and on Windows. There, only the program itself is ended after the time limit, not what it started.
 - [ ] `PUT /documents/{id}/organize` needs a condition, such as the `content_rev` that the job read. Without it, a text that changes between the second look of `margin organize run` and its write gets the answer about the old one.

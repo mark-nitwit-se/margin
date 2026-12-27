@@ -52,6 +52,12 @@
     ...(app.openDocId && app.reader?.canPrint ? [{ label: 'Print', keys: app.keyOf('reading.print') || PRINT_KEY, run: () => app.reader?.print() }] : []),
     ...(app.openDocId && app.reader?.canPrint === 'article' ? [{ label: 'Print without annotations', run: () => app.reader?.print(true) }] : []),
     ...(app.openDocId && current && !current.deleted_at ? [{ label: 'Share highlights…', keys: app.keyOf('reading.share'), run: () => app.openShare(current) }] : []),
+    ...(app.openDocId && app.canDescribe(current)
+      ? [
+          { label: 'Edit summary and topics', keys: app.keyOf('reading.describe'), run: () => app.describe(current) },
+          { label: 'What the job changed', keys: app.keyOf('reading.jobLog'), run: () => app.openLog(current) },
+        ]
+      : []),
     ...(app.hasNeighbour(1) ? [{ label: 'Next document', keys: app.keyOf('reading.nextDocument'), run: () => app.openNeighbour(1) }] : []),
     ...(app.hasNeighbour(-1) ? [{ label: 'Previous document', keys: app.keyOf('reading.previousDocument'), run: () => app.openNeighbour(-1) }] : []),
     ...(app.canBulk ? [{ label: 'Bulk actions', keys: app.keyOf('lists.bulk'), run: () => app.openBulk() }] : []),
@@ -59,6 +65,7 @@
     { label: 'Edit Home', run: () => app.editHome() },
     ...app.locations.map((l) => ({ label: `Go to ${LOCATION_LABEL[l]}`, run: () => app.navigate({ kind: 'library', location: l }) })),
     { label: 'Go to Feed', run: () => app.navigate({ kind: 'feed', unseenOnly: true }) },
+    { label: 'Go to Topics', keys: app.keyOf('everywhere.topics'), run: () => app.navigate({ kind: 'topics' }) },
     { label: 'Go to Highlights', run: () => app.navigate({ kind: 'highlights' }) },
     ...(app.settings.dailyReview ? [{ label: 'Daily review', keys: app.keyOf('everywhere.review'), run: () => app.navigate({ kind: 'review' }) }] : []),
     { label: 'Go to Trash', run: () => app.navigate({ kind: 'trash' }) },
@@ -70,6 +77,7 @@
     { label: 'Open Settings', run: () => app.navigate({ kind: 'settings' }) },
     { label: `Your account (${app.user?.name})`, run: () => app.navigate({ kind: 'settings', tab: 'account' }) },
     { label: 'API tokens', run: () => app.navigate({ kind: 'settings', tab: 'account', section: 'tokens' }) },
+    { label: 'Organize: what the job wrote', run: () => app.navigate({ kind: 'settings', tab: 'account', section: 'organize' }) },
     ...(app.isAdmin ? [{ label: 'Manage people', run: () => app.navigate({ kind: 'settings', tab: 'people' }) }] : []),
     { label: 'Sign out', run: () => app.askSignOut() },
     { label: 'Undo', keys: app.keyOf('everywhere.undo'), run: () => app.undo() },

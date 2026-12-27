@@ -35,6 +35,7 @@
   import HighlightTags from './HighlightTags.svelte';
   import ListenBar from './ListenBar.svelte';
   import NoteField from './NoteField.svelte';
+  import OrganizeInfo from './OrganizeInfo.svelte';
   import TagEditor from './TagEditor.svelte';
   import ThemeChoice from './ThemeChoice.svelte';
   import PdfView from './PdfView.svelte';
@@ -2470,6 +2471,12 @@
       case 'reading.metadata':
         app.editMetadata(doc);
         break;
+      case 'reading.describe':
+        app.describe(doc);
+        break;
+      case 'reading.jobLog':
+        app.openLog(doc);
+        break;
       case 'reading.share':
         app.openShare(doc);
         break;
@@ -3095,6 +3102,7 @@
       </div>
       {#if panel === 'info'}
         <div class="pane">
+          {#if app.canDescribe(doc)}<OrganizeInfo {doc} />{/if}
           <label>
             <span class="eyebrow">Title</span>
             <input class="input" value={doc.title} disabled={!app.canEditMetadata(doc)} onchange={(e) => editField(e.currentTarget, 'title')} />

@@ -1,6 +1,6 @@
 import { byPosition } from './highlight.ts';
 import { compileFilter, lower } from './filter.ts';
-import type { Counts, Doc, Feed, Highlight, ListParams, SavedView, SyncPage, Tag } from './types';
+import type { Counts, Doc, Feed, Highlight, ListParams, SavedView, SyncPage, Tag, Topic } from './types';
 
 /**
  * The lists of the server from the copy on the device, for when there is no connection. Pure functions. Each one gives the
@@ -179,6 +179,28 @@ function countTags(lists: string[][]): Tag[] {
 }
 
 export const tags = (library: Library) => countTags(library.documents.filter((d) => d.deleted_at === null).map((d) => d.tags));
+
+/** The topics that a document has. A sync does not bring those without one, nor the descriptions and who made them. */
+export const topics = (library: Library): Topic[] =>
+  countTags(library.documents.filter((d) => d.deleted_at === null).map((d) => d.topics ?? [])).map((t) => ({ ...t, description: '', made_by: null }));
+
+/** How many documents each part before a `/` has, with all topics inside it. A document with two of them counts once. */
+export function topicTotals(library: Library): Map<string, number> {
+  const lists = library.documents.filter((d) => d.deleted_at === null).map((d) => (d.topics ?? []).map((t) => t.split('/')[0]));
+  return new Map(countTags(lists).map((t) => [t.name, t.count]));
+}
+
+/** How many documents match a query. Throws `NeedsServer` if the copy cannot tell. */
+export function matches(library: Library, query: string, now = Date.now()): number {
+  const test = compileFilter(query, now);
+  return library.documents.filter((d) => d.deleted_at === null && test(d)).length;
+}
+
+/** How many documents of the library have a summary, and how many there are. */
+export function summaries(library: Library): { done: number; all: number } {
+  const all = library.documents.filter((d) => d.deleted_at === null && d.location !== 'feed');
+  return { done: all.filter((d) => d.summary).length, all: all.length };
+}
 
 /** The highlights whose document is here and not in the Trash. A highlight can come before its document. */
 function shownHighlights(library: Library): Highlight[] {

@@ -39,8 +39,8 @@
     {"field": "site_name", "length": 20000, "found": true, "error": null},
     {"field": "site_name", "length": 20001, "found": true, "error": "The source is too long. It can have 20,000 characters."},
     {"field": "excerpt", "length": 2000, "found": false, "error": null},
-    {"field": "excerpt", "length": 2001, "found": false, "error": "The summary is too long. It can have 2,000 characters."},
+    {"field": "excerpt", "length": 2001, "found": false, "error": "The summary from the page is too long. It can have 2,000 characters."},
     {"field": "excerpt", "length": 20000, "found": true, "error": null},
-    {"field": "excerpt", "length": 20001, "found": true, "error": "The summary is too long. It can have 20,000 characters."}
+    {"field": "excerpt", "length": 20001, "found": true, "error": "The summary from the page is too long. It can have 20,000 characters."}
   ]
 }

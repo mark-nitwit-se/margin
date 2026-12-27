@@ -375,7 +375,7 @@ const METADATA: Record<keyof Metadata, [string, number]> = {
   title: ['Title', 500],
   author: ['Author', 200],
   site_name: ['Source', 200],
-  excerpt: ['Summary', 2000],
+  excerpt: ['Summary from the page', 2000],
   image_url: ['Address of the cover image', 2000],
   published_at: ['Date', 100],
 };
@@ -462,6 +462,8 @@ export function apply(library: Library, queue: Queued[], drafts: Iterable<[strin
       case 'metadata':
         if (!d) break;
         for (const [f, value] of Object.entries(e.set) as [keyof Metadata, string][]) {
+          // Another title is not the one of a job any more.
+          if (f === 'title' && d.found_title && value.trim() !== d.title) d.found_title = null;
           // Only the title is never empty.
           d[f] = (value.trim() || null) as string;
           d.edited_fields = [...d.edited_fields.filter((x) => x !== f), ...(e.found.includes(f) ? [] : [f])];

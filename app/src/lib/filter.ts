@@ -21,8 +21,8 @@ export class NeedsServer extends Error {
 }
 
 /** The same lists as in `organize.rs`. `filter_cases.json` has both in its errors. */
-const KINDS = ['essay', 'how-to', 'reference', 'paper', 'book', 'news', 'project', 'digest', 'story', 'recipe', 'discussion', 'other'];
-const PROBLEMS = ['captcha', 'paywall', 'not-found', 'empty', 'wrong-format', 'duplicate'];
+export const KINDS = ['essay', 'how-to', 'reference', 'paper', 'book', 'news', 'project', 'digest', 'story', 'recipe', 'discussion', 'other'];
+export const PROBLEMS = ['captcha', 'paywall', 'not-found', 'empty', 'wrong-format', 'duplicate'];
 
 type Answer = boolean | null;
 type Test = (doc: Doc) => Answer;

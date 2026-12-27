@@ -97,3 +97,23 @@ test('the highlights that the daily review never shows', () => {
   assert.deepEqual(lists.allHighlights(out, undefined, 'never').map((h) => h.id), ['h3', 'h1']);
   assert.deepEqual(lists.allHighlights(out, 'q', 'never').map((h) => h.id), ['h3']);
 });
+
+test('topics, their totals, the summaries and the matches of a query', () => {
+  const documents = [
+    doc('p', { summary: 'One', topics: ['ai', 'ai/agents'] }),
+    doc('q', { summary: null, topics: ['ai/agents'], problem: 'captcha' }),
+    doc('r'),
+    doc('s', { summary: 'Gone', topics: ['ai', 'old'], problem: 'captcha', deleted_at: at(9) }),
+    doc('t', { location: 'feed' }),
+  ];
+  const l = { ...library, documents };
+  assert.deepEqual(lists.topics(l), [
+    { name: 'ai', count: 1, description: '', made_by: null },
+    { name: 'ai/agents', count: 2, description: '', made_by: null },
+  ]);
+  // A document with two topics of a group counts once.
+  assert.deepEqual([...lists.topicTotals(l)], [['ai', 2]]);
+  assert.deepEqual(lists.summaries(l), { done: 1, all: 3 });
+  assert.equal(lists.matches(l, 'problem:captcha'), 1);
+  assert.throws(() => lists.matches(l, 'organized:true'), NeedsServer);
+});

@@ -81,6 +81,8 @@ export interface Doc {
   /** Why the text is not what the user wanted to save. Null if nothing is wrong. */
   problem?: string | null;
   topics?: string[];
+  /** The title from before the job changed it. Null if the title is not from a job, and missing in a row from before there was this. */
+  found_title?: string | null;
   content_html?: string;
   /** The images of the article that the server has a copy of. Comes together with `content_html`. */
   images?: StoredImage[];
@@ -168,6 +170,43 @@ export interface FeedFolder {
 export interface Tag {
   name: string;
   count: number;
+}
+
+/** A topic is for many documents, and a name can be inside another one: `ai/agents`. */
+export interface Topic {
+  name: string;
+  description: string;
+  /** Null if only the copy on this device knows the topic: a sync brings the names with the documents, and nothing else. */
+  made_by: 'user' | 'machine' | null;
+  /** The documents that have this very name, without those in the Trash. */
+  count: number;
+}
+
+/** What `PUT /documents/{id}/organize` takes from the user. Null removes a value. */
+export interface Organized {
+  summary: string | null;
+  kind: string | null;
+  language: string | null;
+  problem: string | null;
+  topics: string[];
+}
+
+/** One change in the log of what a job wrote. The values are by the names of the fields: texts or null, and for the topics a list. */
+export interface LogEntry {
+  id: number;
+  at: string;
+  by: 'token' | 'user';
+  /** The name of the token. Null for the user, and for a token that is gone. */
+  token: string | null;
+  before: Record<string, unknown>;
+  after: Record<string, unknown>;
+}
+
+/** What a write of these fields did. `left`: the fields that kept their value. `document`: its row after the write. */
+export interface OrganizeDone {
+  changed: string[];
+  left: string[];
+  document?: Doc;
 }
 
 export interface SavedView {
@@ -380,14 +419,19 @@ export type View =
   | { kind: 'tag'; tag: string }
   | { kind: 'search'; q: string }
   | { kind: 'view'; id: string }
+  | { kind: 'topics' }
+  /** The documents with a topic, or with one inside it. */
+  | { kind: 'topic'; topic: string }
+  /** The documents with a problem, or `no-topic`: those that a job looked at and that have no topic. */
+  | { kind: 'problem'; problem: string }
   | { kind: 'views' }
   /** All highlights, or those with one tag, or those that the daily review never shows. */
   | { kind: 'highlights'; tag?: string; review?: 'never' }
   | { kind: 'review' }
   | { kind: 'trash' }
   | { kind: 'feeds' }
-  /** `section` is a part of the tab to scroll to: 'images' and 'shares' on General, 'tokens' on Account. */
-  | { kind: 'settings'; tab?: SettingsTab; section?: 'export' | 'images' | 'shares' | 'tokens' }
+  /** `section` is a part of the tab to scroll to: 'images' and 'shares' on General, 'tokens' and 'organize' on Account. */
+  | { kind: 'settings'; tab?: SettingsTab; section?: 'export' | 'images' | 'shares' | 'tokens' | 'organize' }
   | { kind: 'import' };
 
 /**

@@ -24,6 +24,7 @@ const REGISTRY = [
   { id: 'everywhere.upload', label: 'Upload a PDF', keys: ['u'], fixed: [] },
   { id: 'everywhere.search', label: 'Search', keys: ['/'], fixed: [] },
   { id: 'everywhere.review', label: 'Open the daily review', keys: ['shift+r'], fixed: [] },
+  { id: 'everywhere.topics', label: 'Go to Topics', keys: [], fixed: [] },
   { id: 'everywhere.undo', label: 'Undo', keys: ['z'], fixed: [] },
   { id: 'everywhere.help', label: 'Show the keyboard shortcuts', keys: ['?'], fixed: [] },
 
@@ -58,6 +59,8 @@ const REGISTRY = [
   { id: 'reading.highlightTags', label: 'Tags of the highlight', keys: ['shift+t'], fixed: [] },
   { id: 'reading.tags', label: 'Tags', keys: ['t'], fixed: [] },
   { id: 'reading.metadata', label: 'Edit metadata', keys: ['shift+m'], fixed: [] },
+  { id: 'reading.describe', label: 'Edit summary and topics', keys: ['shift+s'], fixed: [] },
+  { id: 'reading.jobLog', label: 'What the job changed', keys: [], fixed: [] },
   { id: 'reading.autoHighlight', label: 'Auto highlighting on or off', keys: ['shift+h'], fixed: [] },
   { id: 'reading.original', label: 'Open the original', keys: ['o'], fixed: [] },
   { id: 'reading.find', label: 'Find in document', keys: ['shift+f'], fixed: [] },

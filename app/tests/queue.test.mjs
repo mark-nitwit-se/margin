@@ -409,10 +409,16 @@ test('a merged highlight that is refused leaves the old ones', async () => {
   assert.deepEqual(without(again.entries, again.entries[0]), []);
 });
 
+test('another title is not the one of a job any more', () => {
+  const title = (value) => apply(library([doc('a', { title: 'Of the job', found_title: 'Old' })]), add([], edit('a', { title: value }, { title: 'Of the job' }))).documents[0];
+  assert.deepEqual([title('Old').found_title, title('Mine').found_title], [null, null]);
+  assert.equal(title('Of the job').found_title, 'Old');
+});
+
 test('what the user did is in the problem', () => {
   const all = add([], edit('a', { excerpt: 'A long summary', author: '' }, {}), move('b', 'inbox', 'archive'), change('h', 'c', { color: 'blue', from: 'pink', add: ['x', 'y'], remove: ['z'] }), seen(['a', 'b'], true));
   assert.deepEqual(all.map((e) => problemOf(e, 400, 'No.').values), [
-    [['Summary', 'A long summary'], ['Author', 'Removed']],
+    [['Summary from the page', 'A long summary'], ['Author', 'Removed']],
     [['Moved to', 'Archive']],
     [['Color', 'blue'], ['Tags added', 'x, y'], ['Tags removed', 'z']],
     [['Marked as seen', '2 items']],

@@ -15,7 +15,9 @@
   import AddDialog from './components/AddDialog.svelte';
   import BulkDialog from './components/BulkDialog.svelte';
   import ConfirmDialog from './components/ConfirmDialog.svelte';
+  import LogDialog from './components/LogDialog.svelte';
   import MetadataDialog from './components/MetadataDialog.svelte';
+  import OrganizeDialog from './components/OrganizeDialog.svelte';
   import Palette from './components/Palette.svelte';
   import Help from './components/Help.svelte';
   import Problems from './components/Problems.svelte';
@@ -24,6 +26,8 @@
   import HighlightsView from './components/HighlightsView.svelte';
   import SettingsView from './components/SettingsView.svelte';
   import ShareDialog from './components/ShareDialog.svelte';
+  import TopicDialog from './components/TopicDialog.svelte';
+  import TopicsView from './components/TopicsView.svelte';
   import ViewsScreen from './components/ViewsScreen.svelte';
   import ImportView from './components/ImportView.svelte';
 
@@ -69,7 +73,7 @@
     if (isPaletteKey(e)) {
       e.preventDefault();
       // The palette on top of one of these dialogs could close it, and lose what the user typed.
-      if (!app.editing && !app.sharing && !app.bulkList) app.paletteOpen = !app.paletteOpen;
+      if (!app.editing && !app.sharing && !app.describing && !app.logOf && !app.topicEditing && !app.bulkList) app.paletteOpen = !app.paletteOpen;
       return;
     }
     if (isTyping(e) || modalOpen()) return;
@@ -89,6 +93,9 @@
       case 'everywhere.review':
         // A user who turned it off does not want to see it because of a wrong key.
         if (app.settings.dailyReview) app.navigate({ kind: 'review' });
+        break;
+      case 'everywhere.topics':
+        app.navigate({ kind: 'topics' });
         break;
       case 'everywhere.help':
         app.helpOpen = true;
@@ -150,7 +157,7 @@
   <div
     class="shell"
     role="application"
-    inert={!!app.editing || !!app.sharing || !!app.bulkList}
+    inert={!!app.editing || !!app.sharing || !!app.describing || !!app.logOf || !!app.topicEditing || !!app.bulkList}
     ondragover={(e) => {
       e.preventDefault();
       dragging = true;
@@ -178,6 +185,8 @@
         <HighlightsView />
       {:else if app.view.kind === 'review'}
         <ReviewView />
+      {:else if app.view.kind === 'topics'}
+        <TopicsView />
       {:else if app.view.kind === 'views'}
         <ViewsScreen />
       {:else if app.view.kind === 'settings'}
@@ -198,6 +207,9 @@
   {#if app.helpOpen}<Help />{/if}
   {#if app.editing}<MetadataDialog doc={app.editing} />{/if}
   {#if app.sharing}<ShareDialog doc={app.sharing} />{/if}
+  {#if app.describing}<OrganizeDialog doc={app.describing} />{/if}
+  {#if app.logOf}<LogDialog doc={app.logOf} />{/if}
+  {#if app.topicEditing}<TopicDialog edit={app.topicEditing} />{/if}
   {#if app.bulkList}<BulkDialog list={app.bulkList} />{/if}
   {#if app.leaving}
     <ConfirmDialog title="Sign out" action="Sign out" danger onconfirm={app.leaving.go} onclose={() => (app.leaving = null)}>
