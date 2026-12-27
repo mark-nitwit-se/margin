@@ -595,6 +595,7 @@ test('which changes a list or a bulk action waits for', () => {
   assert.equal(list({ filter: 'NOT (location:feed OR highlights__gt:0)' }), 'highlight,move,seen,trash');
   assert.equal(list({ filter: 'word author:x' }), 'metadata,trash');
   assert.equal(list({ filter: 'shared:true' }), 'trash');
+  assert.equal(list({ filter: 'topic:ai OR kind:news OR language:en OR problem:any OR organized:false OR organize_version__lt:2' }), 'trash');
   // Every change of a document changes the time of its last change. And nobody knows what a query means that is not valid.
   for (const filter of ['updated__gt:7daysago', 'opened__gt:1', 'nothing:1', 'tag:"x']) assert.equal(list({ filter }), kinds({}), filter);
   // An action waits for what it would mix with too.

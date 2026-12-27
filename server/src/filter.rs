@@ -13,6 +13,7 @@
 //! condition always holds the user, so it never matches a document of someone else.
 
 use crate::auth::UserId;
+use crate::organize::{KINDS, PROBLEMS};
 use chrono::{DateTime, Datelike, Duration, NaiveDate, NaiveDateTime, SubsecRound, Utc};
 use sqlx::postgres::{PgArguments, Postgres};
 
@@ -257,15 +258,16 @@ impl Parser {
                 }
                 self.exact("d.status", op, v).ok_or_else(bad_op)
             }
-            "feed" | "seen" | "shared" => {
+            "feed" | "seen" | "shared" | "organized" => {
                 let want = parse_bool(value).ok_or_else(|| format!("\"{field}\" must be true or false"))?;
                 let want = if op == "not" { !want } else if op == "eq" { want } else { return Err(bad_op()) };
                 let cond = match field {
                     "feed" => "d.location = 'feed'",
                     "seen" => "d.seen",
+                    "organized" => "d.organized_at IS NOT NULL",
                     _ => "EXISTS (SELECT 1 FROM shares s WHERE s.doc_id = d.id AND s.user_id = d.user_id)",
                 };
-                Ok(if want { format!("({cond})") } else { format!("(NOT {cond})") })
+                Ok(if want { format!("({cond})") } else { format!("(NOT ({cond}))") })
             }
             "tag" => {
                 let sub = "SELECT 1 FROM doc_tags t WHERE t.doc_id = d.id";
@@ -283,12 +285,52 @@ impl Parser {
                     _ => Err(bad_op()),
                 }
             }
-            "words" | "highlights" | "progress" | "furthest" => {
+            // These are never "unknown" as in SQL: a document without a kind is not of the kind `news`, so `NOT kind:news` matches it.
+            "topic" => {
+                let sub = "SELECT 1 FROM doc_topics t WHERE t.doc_id = d.id AND t.user_id = d.user_id";
+                match op {
+                    // A topic has the documents of the topics inside it too: `ai` also stands for `ai/agents`.
+                    "eq" | "not" => {
+                        let name = value.to_lowercase();
+                        let inside = self.text_arg(format!("{name}/"));
+                        let not = if op == "not" { "NOT " } else { "" };
+                        Ok(format!("{not}EXISTS ({sub} AND (t.name = {} OR starts_with(t.name, {inside})))", self.text_arg(name)))
+                    }
+                    "exists" => {
+                        let want = parse_bool(value).ok_or("\"topic__exists\" must be true or false")?;
+                        Ok(format!("{}EXISTS ({sub})", if want { "" } else { "NOT " }))
+                    }
+                    _ => Err(bad_op()),
+                }
+            }
+            "kind" | "language" | "problem" => {
+                let col = format!("d.{field}");
+                let v = value.to_lowercase();
+                if op == "exists" || (field == "problem" && v == "any" && matches!(op, "eq" | "not")) {
+                    let want = if op == "exists" { parse_bool(value).ok_or_else(|| format!("\"{field}__exists\" must be true or false"))? } else { op == "eq" };
+                    return Ok(format!("({col} IS {}NULL)", if want { "NOT " } else { "" }));
+                }
+                match field {
+                    "kind" if !KINDS.contains(&v.as_str()) => return Err(format!("\"{value}\" is not a kind. Use one of: {}", KINDS.join(", "))),
+                    "problem" if !PROBLEMS.contains(&v.as_str()) => return Err(format!("\"{value}\" is not a problem. Use any, or one of: {}", PROBLEMS.join(", "))),
+                    "language" if v.len() != 2 || !v.bytes().all(|b| b.is_ascii_lowercase()) => return Err(format!("\"{value}\" is not a language. Use two letters, such as en")),
+                    _ => {}
+                }
+                let cmp = match op {
+                    "eq" => "IS NOT DISTINCT FROM",
+                    "not" => "IS DISTINCT FROM",
+                    _ => return Err(bad_op()),
+                };
+                Ok(format!("({col} {cmp} {})", self.text_arg(v)))
+            }
+            "words" | "highlights" | "progress" | "furthest" | "organize_version" => {
                 let n: Option<f64> = value.trim_end_matches('%').parse().ok().filter(|n: &f64| !n.is_nan());
                 let mut n = n.ok_or_else(|| format!("\"{value}\" is not a number"))?;
                 let col = match field {
                     "words" => "d.word_count",
                     "highlights" => "(SELECT count(*) FROM highlights h WHERE h.doc_id = d.id)",
+                    // 0 for a document that no job looked at, so that "older than" finds it too.
+                    "organize_version" => "coalesce(d.organize_version, 0)",
                     _ => {
                         // Progress is stored as 0 to 1. A query can give it as a percentage.
                         if n > 1.0 || value.ends_with('%') {
@@ -503,9 +545,10 @@ mod tests {
             // The columns have the names of the fields.
             sqlx::query(
                 "INSERT INTO documents (user_id, id, title, location, category, word_count, reading_progress, saved_at, updated_at, url, seen, author, site_name,
-                    note, excerpt, status, published_at, published_time, last_opened_at, import_id, furthest_progress)
+                    note, excerpt, status, published_at, published_time, last_opened_at, import_id, furthest_progress, summary, kind, language, problem, organized_at, organize_version)
                  SELECT owner(), id, title, location, category, word_count, reading_progress, $2, $2, url, seen, author, site_name,
-                    note, excerpt, status, published_at, published_time, last_opened_at, import_id, coalesce(furthest_progress, reading_progress)
+                    note, excerpt, status, published_at, published_time, last_opened_at, import_id, coalesce(furthest_progress, reading_progress),
+                    summary, kind, language, problem, organized_at, organize_version
                  FROM jsonb_populate_record(NULL::documents, $1)",
             )
             .bind(doc)
@@ -514,6 +557,8 @@ mod tests {
             .await
             .unwrap();
             sqlx::query("INSERT INTO doc_tags (doc_id, name) SELECT $1->>'id', jsonb_array_elements_text($1->'tags')").bind(doc).execute(&db.pool).await.unwrap();
+            sqlx::query("INSERT INTO topics (user_id, name, made_by, created_at) SELECT owner(), t, 'user', now() FROM jsonb_array_elements_text($1->'topics') t ON CONFLICT DO NOTHING").bind(doc).execute(&db.pool).await.unwrap();
+            sqlx::query("INSERT INTO doc_topics (doc_id, user_id, name) SELECT $1->>'id', owner(), jsonb_array_elements_text($1->'topics')").bind(doc).execute(&db.pool).await.unwrap();
             sqlx::query("INSERT INTO shares (user_id, doc_id, token_hash, created_at) SELECT owner(), $1->>'id', '\\x00', now() WHERE $1->>'shared_at' IS NOT NULL").bind(doc).execute(&db.pool).await.unwrap();
             sqlx::query(
                 "INSERT INTO highlights (id, doc_id, text, start_offset, end_offset, created_at, updated_at)
@@ -603,6 +648,8 @@ mod tests {
         db.run("INSERT INTO imports (user_id, id, format, created_at) VALUES ('other', 8, 'pocket', now())").await;
         db.run("INSERT INTO documents (user_id, id, title, url, import_id, saved_at, updated_at, last_opened_at) VALUES ('other', 'z', 'Rust', 'https://z.example.com', 8, now(), now(), now())").await;
         db.run("INSERT INTO doc_tags VALUES ('z', 'favorite')").await;
+        db.run("INSERT INTO topics (user_id, name, made_by, created_at) VALUES ('other', 'theirs', 'user', now())").await;
+        db.run("INSERT INTO doc_topics (doc_id, user_id, name) VALUES ('z', 'other', 'theirs')").await;
         for (q, want) in [
             ("tag:favorite", "a"),
             ("NOT tag:favorite", "bcd"),
@@ -615,6 +662,9 @@ mod tests {
             ("tag__exists:true OR tag__exists:false", "abcd"),
             ("words__gte:0 OR title:x", "abcd"),
             ("import:8", ""),
+            ("topic:x OR topic__not:x", "abcd"),
+            ("topic:theirs", ""),
+            ("organized:true OR organized:false", "abcd"),
             ("import__not:7 OR import:8", "cd"),
             ("saved__gt:1900", "abcd"),
             (r#""x) OR (1=1" OR title__exists:true"#, "abcd"),

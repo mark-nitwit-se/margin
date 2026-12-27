@@ -801,7 +801,8 @@ async fn store_article(state: &AppState, job: &Job, url: &str, page_url: &str, p
     let metadata = metadata.map(|(column, value)| db::unless_edited(column, value)).join(", ");
     let sql = format!(
         "UPDATE documents SET {metadata}, published_time = CASE WHEN 'published_at' = ANY (edited_fields) THEN published_time ELSE $7 END,
-            content_html = $8, word_count = $9, status = 'ready', error = NULL, updated_at = $10
+            content_html = $8, word_count = $9, status = 'ready', error = NULL, updated_at = $10,
+            organized_at = NULL, organize_version = NULL
          WHERE id = $11 RETURNING title, author"
     );
     let (title, author): (String, Option<String>) = sqlx::query_as(AssertSqlSafe(sql))
@@ -918,7 +919,8 @@ async fn store_page(state: &AppState, job: &Job, page: content::Page) -> sqlx::R
     let mut tx = change(state, job).await?;
     let Some(title) = lock_title(&mut tx, job.doc()).await? else { return Ok(Some("the document was deleted".into())) };
     let sql = format!(
-        "UPDATE documents SET content_html = $1, word_count = $2, {}, {}, status = 'ready', error = NULL, updated_at = $5 WHERE id = $6 RETURNING author",
+        "UPDATE documents SET content_html = $1, word_count = $2, {}, {}, status = 'ready', error = NULL, updated_at = $5,
+            organized_at = NULL, organize_version = NULL WHERE id = $6 RETURNING author",
         db::unless_edited("excerpt", "$3"),
         db::unless_edited("image_url", "coalesce($4, image_url)"),
     );
@@ -1290,7 +1292,11 @@ async fn store_reflow(conn: &mut PgConnection, user: &UserId, id: &str, html: Op
         _ => Stored::New,
     };
     if stored == Stored::New {
-        sqlx::query("UPDATE documents SET content_html = $1, pdf_text = $2, pdf_text_version = $3 WHERE id = $4 AND user_id = $5")
+        // What a job said about another text is old. A new version of the reader that makes the same text again is no reason.
+        sqlx::query(
+            "UPDATE documents SET content_html = $1, pdf_text = $2, pdf_text_version = $3, organized_at = CASE WHEN content_html = $1 THEN organized_at END,
+                organize_version = CASE WHEN content_html = $1 THEN organize_version END WHERE id = $4 AND user_id = $5",
+        )
             .bind(html)
             .bind(state)
             .bind(reflow::REFLOW_VERSION)

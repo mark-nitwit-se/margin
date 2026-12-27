@@ -224,10 +224,12 @@ async fn saves_with_a_token_are_limited() {
 
 /// The routes that every API token opens. A change here is a decision: a token lies in a phone Shortcut or a script, and
 /// has no end. Think, then edit.
-const ADD_OPENS: [&str; 2] = ["GET /token", "POST /documents"];
+const ANY_OPENS: [&str; 1] = ["GET /token"];
+/// The routes that a token with the scope `add` opens besides, and one with `read` too.
+const ADD_OPENS: [&str; 1] = ["POST /documents"];
 /// The routes that a token with the scope `read` opens besides. They show the library, and must change nothing: a new one
 /// also needs a request in `a_token_that_reads_changes_nothing`.
-const READ_OPENS: [&str; 11] = [
+const READ_OPENS: [&str; 12] = [
     "GET /documents",
     "GET /documents/{id}",
     "GET /documents/{id}/file",
@@ -238,11 +240,19 @@ const READ_OPENS: [&str; 11] = [
     "GET /highlights/tags",
     "GET /notebooks",
     "GET /tags",
+    "GET /topics",
     "GET /views",
 ];
+/// The routes that only a token with the scope `organize` opens, besides those of `read`. It does not save links. Whoever holds it reads
+/// text from strangers: a new one here must be something that the user can take back.
+const ORGANIZE_OPENS: [&str; 2] = ["POST /topics", "PUT /documents/{id}/organize"];
 
 fn opened_by(scope: Scope) -> Vec<&'static str> {
-    if scope == Scope::Read { [&ADD_OPENS[..], &READ_OPENS].concat() } else { ADD_OPENS.to_vec() }
+    match scope {
+        Scope::Add => [&ANY_OPENS[..], &ADD_OPENS].concat(),
+        Scope::Read => [&ANY_OPENS[..], &ADD_OPENS, &READ_OPENS].concat(),
+        Scope::Organize => [&ANY_OPENS[..], &READ_OPENS, &ORGANIZE_OPENS].concat(),
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -250,13 +260,19 @@ async fn a_token_opens_nothing_else() {
     let t = Setup::new().await;
     // Of an admin, so that the role cannot be what stops it.
     t.s.db.run("UPDATE users SET role = 'admin' WHERE id = 'a'").await;
-    let made = [t.make("Phone").await, t.make_for("Script", Scope::Read).await];
+    let made = [t.make("Phone").await, t.make_for("Script", Scope::Read).await, t.make_for("Job", Scope::Organize).await];
     let (_, doc) = t.call("POST", "/api/documents", json!({ "url": "https://x.example.com" })).await;
     let sessions = t.call("GET", "/api/me/sessions", json!(null)).await.1;
+    assert_eq!(t.call("POST", "/api/topics", json!({ "name": "ai" })).await.0, 200);
     let wrong = auth::new_api_token();
     let routes = api::routes(&t.s.state).1;
-    for (scope, names) in [(Scope::Add, &ADD_OPENS[..]), (Scope::Read, &READ_OPENS)] {
-        let mut open: Vec<String> = routes.iter().filter(|r| r.access == Access::UserOrToken(scope)).map(|r| format!("{} {}", r.method, r.path)).collect();
+    for (access, names) in [
+        (Access::UserOrAnyToken, &ANY_OPENS[..]),
+        (Access::UserOrToken(Scope::Add), &ADD_OPENS),
+        (Access::UserOrToken(Scope::Read), &READ_OPENS),
+        (Access::UserOrToken(Scope::Organize), &ORGANIZE_OPENS),
+    ] {
+        let mut open: Vec<String> = routes.iter().filter(|r| r.access == access).map(|r| format!("{} {}", r.method, r.path)).collect();
         open.sort();
         assert_eq!(open, names);
     }
@@ -275,7 +291,7 @@ async fn a_token_opens_nothing_else() {
                     p if p.contains("/imports/") => "1",
                     _ => doc["id"].as_str().unwrap(),
                 };
-                let path = format!("{prefix}{}", route.path.replace("{id}", id).replace("{hash}", "x"));
+                let path = format!("{prefix}{}", route.path.replace("{id}", id).replace("{*name}", "ai").replace("{hash}", "x"));
                 let bodies = [
                     Send::Nothing,
                     Send::Json(json!({ "name": "x", "role": "member", "url": "https://y.example.com", "html": "<p>x</p>" })),
@@ -291,7 +307,9 @@ async fn a_token_opens_nothing_else() {
                         let unknown = t.s.send(Some(&wrong), method, &path, body.clone()).await;
                         assert_eq!(real, unknown, "{method} {path}: the answer must not show that the token is real");
                         if route.access != Access::Public {
-                            let text = if method == "HEAD" { "" } else { SIGNED_OUT };
+                            // Saving a link is open to other tokens, so its answer speaks of tokens.
+                            let closed = if ADD_OPENS.contains(&format!("{} {}", route.method, route.path).as_str()) { BAD_TOKEN } else { SIGNED_OUT };
+                            let text = if method == "HEAD" { "" } else { closed };
                             assert_eq!(real, (401, text.to_string()), "{scope:?}: {method} {path}");
                         }
                     }
@@ -303,7 +321,8 @@ async fn a_token_opens_nothing_else() {
     }
     // Nothing happened, and a closed route does not count as a use of the token.
     assert_eq!(t.s.db.count("SELECT count(*) FROM documents").await, 1);
-    assert_eq!(t.s.db.count("SELECT count(*) FROM api_tokens WHERE last_used_at IS NULL").await, 2);
+    assert_eq!(t.s.db.count("SELECT count(*) FROM topics WHERE name = 'ai' AND made_by = 'user'").await, 1);
+    assert_eq!(t.s.db.count("SELECT count(*) FROM api_tokens WHERE last_used_at IS NULL").await, 3);
     for made in &made {
         assert!(t.works(&made.token).await);
     }
@@ -321,6 +340,9 @@ async fn all_rows(t: &Setup) -> Vec<String> {
         "SELECT to_jsonb(t)::text FROM digests t ORDER BY user_id, day",
         "SELECT to_jsonb(t)::text FROM reviews t ORDER BY user_id, day",
         "SELECT to_jsonb(t)::text FROM export_tickets t ORDER BY token_hash",
+        "SELECT to_jsonb(t)::text FROM topics t ORDER BY user_id, name",
+        "SELECT to_jsonb(t)::text FROM doc_topics t ORDER BY doc_id, name",
+        "SELECT to_jsonb(t)::text FROM organize_log t ORDER BY id",
         // The number of the last change.
         "SELECT to_jsonb(t)::text FROM sync_state t ORDER BY user_id",
         "SELECT to_jsonb(t)::text FROM sync_deleted t ORDER BY user_id, rev, kind, id",
@@ -333,13 +355,16 @@ async fn all_rows(t: &Setup) -> Vec<String> {
 #[tokio::test]
 async fn a_token_that_reads_changes_nothing() {
     let t = Setup::new().await;
-    let token = t.make_for("Script", Scope::Read).await.token;
+    let tokens = [t.make_for("Script", Scope::Read).await.token, t.make_for("Job", Scope::Organize).await.token];
+    let token = &tokens[0];
     db::seed_views(&mut t.s.db.pool.acquire().await.unwrap(), &crate::auth::UserId::from("a")).await.unwrap();
     let doc = t.call("POST", "/api/documents", json!({ "url": "https://x.example.com/page", "tags": ["one"] })).await.1["id"].as_str().unwrap().to_string();
     let pdf = t.s.send(Some(&t.session), "POST", "/api/documents/upload", Send::Form(vec![("file", Some("paper.pdf"), "%PDF paper".into())])).await.1;
     let pdf = serde_json::from_str::<Value>(&pdf).unwrap()["id"].as_str().unwrap().to_string();
     let highlight = json!({ "text": "words", "start_offset": 0, "end_offset": 5, "tags": ["idea"] });
     assert_eq!(t.call("POST", &format!("/api/documents/{doc}/highlights"), highlight).await.0, 200);
+    assert_eq!(t.call("POST", "/api/topics", json!({ "name": "ai" })).await.0, 200);
+    assert_eq!(t.call("PUT", &format!("/api/documents/{doc}/organize"), json!({ "topics": ["ai"], "summary": "Short." })).await.0, 200);
     let image = crate::blobs::put(&t.s.state, b"GIF89a".to_vec(), "image/gif").await.unwrap();
     for sql in [
         "INSERT INTO feeds (user_id, id, url, title, created_at) VALUES ('a', 'f', 'https://feed.example.com/rss', 'News', now())",
@@ -375,11 +400,13 @@ async fn a_token_that_reads_changes_nothing() {
         ("GET /notebooks", "/notebooks".into()),
         ("GET /notebooks", "/notebooks?changed_after=2026-01-01T00:00:00Z&tag=one&limit=1".into()),
         ("GET /tags", "/tags".into()),
+        ("GET /topics", "/topics".into()),
         ("GET /views", "/views".into()),
     ] {
         for prefix in PREFIXES {
-            for method in ["GET", "HEAD"] {
-                let (status, _) = t.s.send(Some(&token), method, &format!("{prefix}{path}"), Send::Nothing).await;
+            // What only reads changes nothing for a token that can organize either.
+            for (method, token) in ["GET", "HEAD"].into_iter().flat_map(|m| tokens.iter().map(move |t| (m, t))) {
+                let (status, _) = t.s.send(Some(token), method, &format!("{prefix}{path}"), Send::Nothing).await;
                 assert_eq!(status, 200, "{method} {prefix}{path}");
                 assert_eq!(all_rows(&t).await, before, "{method} {prefix}{path}");
             }
@@ -391,7 +418,7 @@ async fn a_token_that_reads_changes_nothing() {
 
     // Also while a long change of the library runs, when the mark of a session is stored later.
     let turn = db::change(&t.s.state, &crate::auth::UserId::from("a")).await.unwrap();
-    let (status, v) = t.s.json(Some(&token), "GET", "/api/v1/documents/item", json!(null)).await;
+    let (status, v) = t.s.json(Some(token), "GET", "/api/v1/documents/item", json!(null)).await;
     assert_eq!((status, &v["seen"], &v["last_opened_at"], &v["content_html"]), (200, &json!(false), &json!(null), &json!("<p>short</p>")));
     drop(turn);
     // The app marks it as opened, as before.
@@ -403,8 +430,8 @@ async fn a_token_that_reads_changes_nothing() {
 async fn the_scope_of_a_token() {
     let t = Setup::new().await;
     let make = |scope: Value| t.call("POST", "/api/v1/account/tokens", json!({ "name": "x", "scope": scope }));
-    for wrong in ["", "Read", "write", "admin"] {
-        assert_eq!(make(json!(wrong)).await, (400, json!({ "error": "The scope of a token must be add or read." })), "{wrong}");
+    for wrong in ["", "Read", "write", "admin", "Organize"] {
+        assert_eq!(make(json!(wrong)).await, (400, json!({ "error": "The scope of a token must be add, read or organize." })), "{wrong}");
     }
     // Without a scope, as an older app asks.
     assert_eq!(make(json!(null)).await.1["scope"], "add");
@@ -459,7 +486,7 @@ fn the_document_has_the_open_routes() {
     }
     named.sort();
     named.dedup();
-    let mut open = opened_by(Scope::Read);
+    let mut open = [&ANY_OPENS[..], &ADD_OPENS, &READ_OPENS, &ORGANIZE_OPENS].concat();
     // What the server is. Anyone can ask.
     open.push("GET ");
     open.sort();
@@ -513,15 +540,21 @@ async fn only_the_header_and_only_the_whole_token() {
 
 #[tokio::test]
 async fn a_new_password_deletes_a_token_that_reads() {
+    for scope in [Scope::Read, Scope::Organize] {
+        a_new_password_deletes(scope).await;
+    }
+}
+
+async fn a_new_password_deletes(scope: Scope) {
     let t = Setup::new().await;
     let b = t.s.db.user("b").await;
     let of_b = t.s.session(&b).await;
-    assert_eq!(t.s.json(Some(&of_b), "POST", "/api/account/tokens", json!({ "name": "Other", "scope": "read" })).await.0, 200);
+    assert_eq!(t.s.json(Some(&of_b), "POST", "/api/account/tokens", json!({ "name": "Other", "scope": scope.id() })).await.0, 200);
     let t = &t;
     let reads = |token: String| async move { (t.works(&token).await, t.s.send(Some(&token), "GET", "/api/v1/tags", Send::Nothing).await.0) };
 
     // Signing out the other devices is no new password.
-    let read = t.make_for("Script", Scope::Read).await.token;
+    let read = t.make_for("Script", scope).await.token;
     assert_eq!(t.call("POST", "/api/me/sessions/end-others", json!({})).await.0, 200);
     assert_eq!(reads(read.clone()).await, (true, 200));
 
@@ -534,7 +567,7 @@ async fn a_new_password_deletes_a_token_that_reads() {
 
     // A change by the user. One that is refused deletes nothing.
     let session = v["token"].as_str().unwrap();
-    let (status, v) = t.s.json(Some(session), "POST", "/api/account/tokens", json!({ "name": "Script", "scope": "read" })).await;
+    let (status, v) = t.s.json(Some(session), "POST", "/api/account/tokens", json!({ "name": "Script", "scope": scope.id() })).await;
     assert_eq!(status, 200, "{v}");
     let read = v["token"].as_str().unwrap().to_string();
     let change = |old: &str| json!({ "current_password": old, "new_password": "a newer password" });

@@ -105,15 +105,15 @@ function searchText(d: Doc): { first: string; all: string } {
     // The sign between two fields keeps words apart that do not follow each other.
     const hay = (fields: (string | null)[]) => fields.map((text) => ` ${words(text ?? '').join(' ')} `).join('|');
     const first = hay([d.title, d.author]);
-    text = { first, all: `${first}|${hay([d.site_name, d.excerpt, d.note, ...d.tags])}` };
+    text = { first, all: `${first}|${hay([d.site_name, d.excerpt, d.note, ...d.tags, d.summary ?? null, ...(d.topics ?? [])])}` };
     searched.set(d, text);
   }
   return text;
 }
 
 /**
- * The search on the device: each word has to be in the title, the author, the site, the excerpt, the note or the tags, and
- * the last one can be the start of a word. Words that are joined, as in `read-later`, have to follow each other. The answer
+ * The search on the device: each word has to be in the title, the author, the site, the excerpt, the note, the
+ * tags, the summary or the topics, and the last one can be the start of a word. Words that are joined, as in `read-later`, have to follow each other. The answer
  * is 2 if the title and the author have them all, else 1 or 0. Null if the text has no words: then it leaves nothing out.
  */
 function searchTest(q: string): ((d: Doc) => 0 | 1 | 2) | null {

@@ -133,6 +133,7 @@ pub fn state(db: &TestDb) -> crate::AppState {
         opened: Default::default(),
         live: Default::default(),
         shared_pages: crate::shares::turns(),
+        removals: Default::default(),
     }
 }
 

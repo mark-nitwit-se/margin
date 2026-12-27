@@ -65,6 +65,12 @@ test('the search in the fields of the copy', () => {
   assert.equal(ids({ q: 'read', sort: 'saved' }), 'db');
 });
 
+test('the search finds the summary and the topics, and an old row has none', () => {
+  const documents = [doc('p', { summary: 'About a <b>walrus</b>.', topics: ['ai/coding-agents'] }), doc('q')];
+  const found = (q) => lists.listDocs({ ...library, documents }, { q }).map((d) => d.id).join('');
+  assert.deepEqual(['walrus', 'coding-agents', 'title', 'nothing'].map(found), ['p', 'p', 'qp', '']);
+});
+
 test('a query that is wrong, or that needs the server', () => {
   assert.throws(() => ids({ filter: 'colour:red' }), QueryError);
   assert.throws(() => ids({ filter: 'import:3' }), NeedsServer);

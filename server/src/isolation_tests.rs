@@ -34,6 +34,11 @@ struct Person {
     session: String,
     /// An API token that can read, and its id.
     api_token: (String, String),
+    /// An API token that can organize.
+    organizer: String,
+    topic: String,
+    /// The row of the log for a write of that token.
+    log: i64,
 }
 
 fn password_hash() -> String {
@@ -110,8 +115,15 @@ async fn person(s: &TestServer, name: &str, role: &str) -> Person {
     let review = format!("/api/review?day={}", chrono::Utc::now().date_naive());
     let review = s.json(t, "GET", &review, json!(null)).await.1;
     assert_eq!(review["items"].as_array().map(Vec::len), Some(1), "{review}");
+    let (_, key) = s.json(t, "POST", "/api/account/tokens", json!({ "name": mark, "scope": "organize" })).await;
+    let organizer = key["token"].as_str().unwrap().to_string();
+    let topic = format!("{mark}/one");
+    assert_eq!(s.json(Some(&organizer), "POST", "/api/topics", json!({ "name": topic, "description": mark })).await.0, 200);
+    let about = json!({ "version": 1, "title": format!("{mark} title"), "summary": mark, "kind": "news", "language": "en", "problem": "paywall", "topics": [topic] });
+    assert_eq!(s.json(Some(&organizer), "PUT", &format!("/api/documents/{name}-old/organize"), about).await.0, 200);
+    let log = sqlx::query_scalar("SELECT id FROM organize_log WHERE user_id = $1").bind(&id).fetch_one(&mut *conn).await.unwrap();
     let session = sqlx::query_scalar("SELECT id FROM sessions WHERE user_id = $1").bind(&id).fetch_one(&mut *conn).await.unwrap();
-    Person { id, token, mark, ready, failed, trashed, pdf, item, highlight, view, feed, import, session, api_token }
+    Person { id, token, mark, ready, failed, trashed, pdf, item, highlight, view, feed, import, session, api_token, organizer, topic, log }
 }
 
 impl Person {
@@ -122,7 +134,7 @@ impl Person {
     /// Everything that must not be in an answer to someone else.
     fn secrets(&self) -> Vec<String> {
         let mut all = self.docs();
-        all.extend([&self.mark, &self.highlight, &self.view, &self.feed, &self.session, &self.token, &self.api_token.0, &self.api_token.1].map(String::clone));
+        all.extend([&self.mark, &self.highlight, &self.view, &self.feed, &self.session, &self.token, &self.api_token.0, &self.api_token.1, &self.organizer].map(String::clone));
         all
     }
 }
@@ -138,6 +150,9 @@ async fn everything(s: &TestServer, user: &UserId) -> String {
         "SELECT to_jsonb(t) FROM document_search t JOIN documents d ON d.id = t.doc_id WHERE d.user_id = $1 ORDER BY t.doc_id",
         "SELECT to_jsonb(t) FROM document_images t WHERE user_id = $1 ORDER BY doc_id, url",
         "SELECT to_jsonb(t) FROM shares t WHERE user_id = $1 ORDER BY doc_id",
+        "SELECT to_jsonb(t) FROM topics t WHERE user_id = $1 ORDER BY name",
+        "SELECT to_jsonb(t) FROM doc_topics t WHERE user_id = $1 ORDER BY doc_id, name",
+        "SELECT to_jsonb(t) FROM organize_log t WHERE user_id = $1 ORDER BY id",
         "SELECT to_jsonb(t) FROM feeds t WHERE user_id = $1 ORDER BY id",
         "SELECT to_jsonb(t) FROM imports t WHERE user_id = $1 ORDER BY id",
         "SELECT to_jsonb(t) FROM views t WHERE user_id = $1 ORDER BY id",
@@ -309,6 +324,18 @@ fn case(route: &Route, target: &Person) -> Case {
         // Whoever asks has the same image in a document of their own.
         ("GET", "/documents/{id}/images/{hash}") => Id(of(&[&t.ready]), Send::Nothing),
         ("GET", "/documents/{id}/share") | ("POST", "/documents/{id}/share") | ("DELETE", "/documents/{id}/share") => Id(t.docs(), Send::Nothing),
+        ("PUT", "/documents/{id}/organize") => Id(
+            t.docs(),
+            Send::Json(json!({ "version": 2, "title": "Mine", "summary": "Mine", "kind": "essay", "language": "sv", "problem": null, "topics": [], })),
+        ),
+        ("GET", "/documents/{id}/organize-log") => Id(vec![format!("{}-old", t.id.as_str())], Send::Nothing),
+        // The id is in the body. That it works for the own library is in `organize_tests.rs`, and so are topics of someone else.
+        ("POST", "/organize/undo") => Whole(post(json!({ "log_id": t.log, "user_id": t.id.as_str() })), false),
+        ("DELETE", "/organize") => Whole(vec![(format!("?user_id={}", t.id.as_str()), Send::Json(json!({ "user_id": t.id.as_str() })))], false),
+        ("GET", "/topics") => Whole(plain(), true),
+        ("POST", "/topics") => Whole(post(json!({ "name": t.topic, "description": "x", "user_id": t.id.as_str() })), false),
+        ("PATCH", "/topics/{*name}") => Id(vec![t.topic.clone(), t.topic.replace('/', "%2F")], Send::Json(json!({ "description": "Mine" }))),
+        ("DELETE", "/topics/{*name}") => Id(vec![t.topic.clone()], Send::Nothing),
         ("GET", "/documents/{id}/highlights") => Id(t.docs(), Send::Nothing),
         ("POST", "/documents/{id}/highlights") => Id(t.docs(), Send::Json(json!({ "text": "x", "start_offset": 0, "end_offset": 1 }))),
         ("GET", "/highlights") => Whole(["".into(), "?tag=shared".into(), format!("?tag={}", t.mark), "?limit=1000&offset=0&updated_after=2020-01-01T00:00:00Z".into()].map(|q: String| (q, Send::Nothing)).to_vec(), true),
@@ -383,7 +410,7 @@ fn case(route: &Route, target: &Person) -> Case {
 fn path_with(prefix: &str, route: &Route, id: &str) -> String {
     // `<id>?permanent=true` keeps its query at the end.
     let (id, query) = id.split_once('?').map_or((id, String::new()), |(id, q)| (id, format!("?{q}")));
-    format!("{prefix}{}{query}", route.path.replace("{id}", id).replace("{hash}", IMAGE_HASH))
+    format!("{prefix}{}{query}", route.path.replace("{id}", id).replace("{*name}", id).replace("{hash}", IMAGE_HASH))
 }
 
 /// An id in the same form that nothing has.
@@ -397,7 +424,7 @@ async fn try_all_routes(role: &str) {
     let s = TestServer::new(TestDb::new().await);
     let routes = api::routes(&s.state).1;
     let mut tried = 0;
-    let of_users = || routes.iter().filter(|r| matches!(r.access, Access::User | Access::UserOrToken(_)));
+    let of_users = || routes.iter().filter(|r| matches!(r.access, Access::User | Access::UserOrAnyToken | Access::UserOrToken(_)));
     for (n, (prefix, route)) in PREFIXES.iter().flat_map(|p| of_users().map(move |r| (*p, r))).enumerate() {
         let name = format!("{} {prefix}{}", route.method, route.path);
         // Two new users for each route, so that no route depends on what another one did.
@@ -408,10 +435,11 @@ async fn try_all_routes(role: &str) {
         let method = route.method.as_str();
         // A route that shows the library to an API token shows it that of its owner only.
         let reads = route.access == Access::UserOrToken(Scope::Read);
-        let keys = |p: &Person| [Some(p.token.clone()), reads.then(|| p.api_token.0.clone())].into_iter().flatten().collect::<Vec<_>>();
+        let organizes = reads || route.access == Access::UserOrToken(Scope::Organize);
+        let keys = |p: &Person| [Some(p.token.clone()), reads.then(|| p.api_token.0.clone()), organizes.then(|| p.organizer.clone())].into_iter().flatten().collect::<Vec<_>>();
         match case(route, &alice) {
             Case::Id(ids, body) => {
-                assert!(route.path.contains("{id}"), "{name}");
+                assert!(route.path.contains("{id}") || route.path.contains("{*name}"), "{name}");
                 for (id, key) in ids.iter().flat_map(|id| keys(&bob).into_iter().map(move |key| (id, key))) {
                     let theirs = s.send(Some(&key), method, &path_with(prefix, route, id), body.clone()).await;
                     let nothing = s.send(Some(&key), method, &path_with(prefix, route, &nothing_like(id)), body.clone()).await;
@@ -429,7 +457,7 @@ async fn try_all_routes(role: &str) {
                 }
             }
             Case::Whole(requests, shows) => {
-                assert!(!route.path.contains("{id}"), "{name}");
+                assert!(!route.path.contains('{'), "{name}");
                 let mut own = 0;
                 for ((query, body), key) in requests.iter().flat_map(|r| keys(&bob).into_iter().map(move |key| (r, key))) {
                     let path = format!("{prefix}{}{query}", route.path);

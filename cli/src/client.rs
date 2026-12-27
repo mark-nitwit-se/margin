@@ -25,6 +25,8 @@ const SMALL: u64 = 64 * 1024;
 
 pub const NEEDS_READ: &str = "The token was refused. It may be an add-only token: this command needs one that reads. Make one in Settings → API tokens.";
 const REFUSED: &str = "The token was refused. It is wrong, or somebody revoked it. Make a new one in Settings → API tokens.";
+const NEEDS_ADD: &str = "The token was refused. It is wrong, or somebody revoked it, or it is one that organizes: such a token cannot add links. Make a new one in Settings → API tokens.";
+const NEEDS_ORGANIZE: &str = "The token was refused. This command needs one that organizes. Make one in Settings → API tokens.";
 const OLD_SERVER: &str = "This server is older than this tool. Update the server.";
 
 pub struct Client {
@@ -79,8 +81,11 @@ pub struct Notebooks {
 #[derive(Clone, Copy, PartialEq)]
 enum Needs {
     Nothing,
+    /// Any token.
+    Any,
     Add,
     Read,
+    Organize,
 }
 
 impl Client {
@@ -163,7 +168,15 @@ impl Client {
         let said: String = one_line(&self.token.hide(said)).chars().take(500).collect();
         let said = if said.is_empty() { format!("{} answered {status}.", shown(&self.server)) } else { said };
         Err(match status {
-            StatusCode::UNAUTHORIZED => Trouble::Fatal(format!("{} (The token is from {}.)", if needs == Needs::Read { NEEDS_READ } else { REFUSED }, self.source)),
+            StatusCode::UNAUTHORIZED => Trouble::Fatal({
+                let text = match needs {
+                    Needs::Read => NEEDS_READ,
+                    Needs::Add => NEEDS_ADD,
+                    Needs::Organize => NEEDS_ORGANIZE,
+                    Needs::Any | Needs::Nothing => REFUSED,
+                };
+                format!("{text} (The token is from {}.)", self.source)
+            }),
             StatusCode::TOO_MANY_REQUESTS => {
                 let minutes = minutes_in(&said);
                 Trouble::TooMany(said, minutes)
@@ -207,13 +220,26 @@ impl Client {
 
     /// The name and the scope of the token.
     pub fn token(&self) -> Result<(String, String), Trouble> {
-        let v = self.json(Method::GET, &["token"], &[], None, Needs::Add)?;
+        let v = self.json(Method::GET, &["token"], &[], None, Needs::Any)?;
         let text = |key: &str| v[key].as_str().map(|t| one_line(&self.token.hide(t))).ok_or_else(|| self.not_margin());
         Ok((text("token")?, text("scope")?))
     }
 
     pub fn save(&self, body: &Value) -> Result<(), Trouble> {
         self.json(Method::POST, &["documents"], &[], Some(body), Needs::Add).map(|_| ())
+    }
+
+    /// Stores what a job found out about a document. The answer has the names of the fields that changed, and of those that did not.
+    pub fn organize(&self, id: &str, body: &Value) -> Result<(Vec<String>, Vec<String>), Trouble> {
+        let v = self.json(Method::PUT, &["documents", id, "organize"], &[], Some(body), Needs::Organize)?;
+        if !v["changed"].is_array() || !v["left"].is_array() {
+            return Err(self.not_margin());
+        }
+        Ok((strings(&v["changed"]), strings(&v["left"])))
+    }
+
+    pub fn add_topic(&self, body: &Value) -> Result<(), Trouble> {
+        self.json(Method::POST, &["topics"], &[], Some(body), Needs::Organize).map(|_| ())
     }
 
     pub fn get(&self, path: &[&str], query: &[(&str, &str)]) -> Result<Value, Trouble> {

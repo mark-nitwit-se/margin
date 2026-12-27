@@ -9,6 +9,7 @@ mod commands;
 mod config;
 mod export;
 mod lock;
+mod organize;
 mod text;
 
 use args::Request;

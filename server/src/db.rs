@@ -348,11 +348,11 @@ struct SearchText {
 
 /// The words of a document, ready for `to_tsvector`. In a document with a very large number of different words,
 /// the last ones are left out.
-fn search_text(title: &str, author: &str, body: &str) -> SearchText {
+fn search_text(title: &str, author: &str, about: &str, body: &str) -> SearchText {
     let mut text = String::new();
     let mut seen: HashSet<String> = HashSet::new();
     let (mut bytes, mut count) = (0, 0);
-    for w in words(title).chain(words(author)).chain(words(body)) {
+    for w in words(title).chain(words(author)).chain(words(about)).chain(words(body)) {
         if !seen.contains(&w) {
             if bytes + w.len() + 6 > MAX_WORD_BYTES {
                 continue;
@@ -383,9 +383,17 @@ pub fn relevance(config: &str, query: &str) -> String {
     )
 }
 
-/// Makes the search entry of a document, or replaces it.
+/// Makes the search entry of a document, or replaces it. The summary and the topics come from the row of the document, so that no
+/// caller can lose them. `body` is only the text: what is stored of it is compared with the text of a PDF later.
 pub async fn index_doc(conn: &mut PgConnection, id: &str, title: &str, author: Option<&str>, body: &str) -> sqlx::Result<()> {
-    let s = search_text(title, author.unwrap_or(""), body);
+    let about: Option<String> = sqlx::query_scalar(
+        "SELECT concat_ws(' ', d.summary, (SELECT string_agg(t.name, ' ' ORDER BY t.name) FROM doc_topics t WHERE t.doc_id = d.id AND t.user_id = d.user_id))
+         FROM documents d WHERE d.id = $1",
+    )
+    .bind(id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let s = search_text(title, author.unwrap_or(""), about.as_deref().unwrap_or(""), body);
     sqlx::query(
         "INSERT INTO document_search (doc_id, body, partial_positions, tsv) VALUES ($1, $2, $3, to_tsvector($4::text::regconfig, $5))
          ON CONFLICT (doc_id) DO UPDATE SET body = excluded.body, partial_positions = excluded.partial_positions, tsv = excluded.tsv",
@@ -402,7 +410,7 @@ pub async fn index_doc(conn: &mut PgConnection, id: &str, title: &str, author: O
 
 /// Makes the search entries of new documents that have a title only.
 pub async fn index_titles(conn: &mut PgConnection, ids: &[String], titles: &[String]) -> sqlx::Result<()> {
-    let texts: Vec<SearchText> = titles.iter().map(|t| search_text(t, "", "")).collect();
+    let texts: Vec<SearchText> = titles.iter().map(|t| search_text(t, "", "", "")).collect();
     let partial: Vec<bool> = texts.iter().map(|t| t.partial_positions).collect();
     let texts: Vec<String> = texts.into_iter().map(|t| t.text).collect();
     sqlx::query(
@@ -418,7 +426,7 @@ pub async fn index_titles(conn: &mut PgConnection, ids: &[String], titles: &[Str
     Ok(())
 }
 
-/// Makes the search entry again after the title or the author changed.
+/// Makes the search entry again after the title, the author, the summary or the topics changed.
 pub async fn reindex_doc(conn: &mut PgConnection, id: &str) -> sqlx::Result<()> {
     let row: Option<(String, Option<String>, Option<String>)> = sqlx::query_as(
         "SELECT d.title, d.author, s.body FROM documents d LEFT JOIN document_search s ON s.doc_id = d.id WHERE d.id = $1",

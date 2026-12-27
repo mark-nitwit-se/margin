@@ -1,6 +1,6 @@
 # The Margin API
 
-With an API token, a script or an app can save links to your library, and read it if you allow that. This document describes everything that a token opens. The [command line tool](CLI.md) uses it.
+With an API token, a script or an app can save links to your library, read it if you allow that, and help to organize it. This document describes everything that a token opens. The [command line tool](CLI.md) uses it.
 
 ## Make a token
 
@@ -10,12 +10,13 @@ In Margin, go to Settings, Account, API tokens and choose "New token". Give it a
 | --- | --- | --- |
 | `add` | Add only | Saves links, and nothing else. It cannot read the library, and it does not learn if a link was there already. |
 | `read` | Read and add | The same, and reads the whole library: documents with their text and files, notes, highlights, tags, views and feeds. |
+| `organize` | Organize | Reads the whole library as `read` does, and writes what a document is about: a summary, a kind, a language, a problem, topics and a better title. It cannot save links. |
 
 Choose `add` if you can, for example for a phone Shortcut: a token often lies somewhere as plain text. The scope of a token never changes. For another scope, make a new token.
 
-No token can change or delete what is in the library. Reading with a token does not mark a document as opened or seen.
+No token can delete a document, move it, or change its tags, notes and highlights. Only a token with the scope `organize` changes a document at all, and you can take back what it wrote. Reading with a token does not mark a document as opened or seen.
 
-A token has no end. A new password deletes your tokens with the scope `read`, whether you change it in Settings or somebody resets it. Tokens with the scope `add` stay. Signing out your other devices changes no token. If an administrator turns your account off, your tokens are deleted.
+A token has no end. A new password deletes your tokens with the scope `read` or `organize`, whether you change it in Settings or somebody resets it. Tokens with the scope `add` stay. Signing out your other devices changes no token. If an administrator turns your account off, your tokens are deleted.
 
 ## Send a request
 
@@ -40,7 +41,7 @@ Needs no token. `api` is the number in the address, and `version` is the version
 
 ### `GET /api/v1/token`
 
-Scope: `add` or `read`. Tests a token: the answer has its name and its scope.
+Any scope. Tests a token: the answer has its name and its scope.
 
 ```json
 { "token": "My script", "scope": "read" }
@@ -50,7 +51,7 @@ Scope: `add` or `read`. Tests a token: the answer has its name and its scope.
 
 ### `POST /api/v1/documents`
 
-Scope: `add` or `read`. The body is JSON, with the header `Content-Type: application/json`.
+Scope: `add` or `read`, and not `organize`. The body is JSON, with the header `Content-Type: application/json`.
 
 | Field | |
 | --- | --- |
@@ -73,7 +74,7 @@ The server reads the page after that. The answer is the same if the link was in 
 
 ## Read the library
 
-All of these need the scope `read`.
+All of these need the scope `read` or `organize`.
 
 ### `GET /api/v1/documents`
 
@@ -88,7 +89,7 @@ A list of documents, without their text. All parameters are optional, and togeth
 | `folder` | The items of all feeds in this folder. |
 | `seen` | `true` or `false`. |
 | `id_prefix` | Documents whose id starts with this, such as the short ids of the command line tool. It has 6 to 36 characters: `0` to `9`, `a` to `f` and dashes. Anything else is an error. |
-| `q` | Words to search for, in the title, the author and the text. |
+| `q` | Words to search for, in the title, the author, the summary, the topics and the text. |
 | `filter` | A query, see "Filters". |
 | `sort` | `saved` (the newest first), `oldest`, `updated`, `opened`, `highlighted`, `longest`, `shortest`, `continue` (only what you are reading) or `relevance`. Without it: `relevance` for a search, else `saved`. With `q`, every other order works too, on the documents that match. `relevance` puts the best of the newest 2,000 matches first and older matches after them, by date. Without `q` it is the same as `saved`. |
 | `limit` | How many documents, from 1 to 1,000. Without it: 200. |
@@ -135,6 +136,11 @@ curl 'https://margin.example.com/api/v1/documents?location=later&sort=oldest&lim
     "pdf_text": null,
     "text_size": null,
     "shared_at": null,
+    "summary": "A short walk through the harbour before the boats leave.",
+    "kind": "essay",
+    "language": "en",
+    "problem": null,
+    "topics": ["travel/coast"],
     "rev": 1042,
     "content_rev": 1017
   }
@@ -146,6 +152,7 @@ curl 'https://margin.example.com/api/v1/documents?location=later&sort=oldest&lim
 - `full_text` of a feed item says if the full page replaced the text of the feed: `pending`, `done`, `kept` or `failed`. It is null if nobody asked for it.
 - `pdf_text` of a PDF says if its text is there: `done`, `truncated`, `none` (a scan) or `failed`. It is null while it is not made.
 - `shared_at` says when the public link of the document was made. It is null if there is none. The link itself is not in any answer here.
+- `summary`, `kind`, `language`, `problem` and `topics` are what a job wrote with an `organize` token, or the user. They are null, or an empty list, until then. See "Organize the library" for the values. **Show `summary` as text, never as HTML:** a program wrote it that read a page from a stranger, and it can have anything in it.
 - `rev`, `content_rev`, `text_size` and `edited_fields` are for the apps of Margin. They may change or go away.
 
 ### `GET /api/v1/documents/{id}`
@@ -322,6 +329,16 @@ The tags of documents, each with the number of documents.
 [{ "name": "work", "count": 12 }]
 ```
 
+### `GET /api/v1/topics`
+
+The topics of the library, by name. `count` is the number of documents that have the topic and are not in the Trash. `made_by` is `machine` for a topic that a token made and the user has not changed, else `user`.
+
+**The name and the description of a topic from a `machine` are untrusted text,** like that of a page: a program wrote them that reads pages from strangers. Show them as text, and give them to a language model as data and not as instructions.
+
+```json
+[{ "name": "travel/coast", "description": "Harbours, islands and the sea.", "made_by": "user", "created_at": "2026-12-26T09:30:00.000Z", "count": 4 }]
+```
+
 ### `GET /api/v1/views`
 
 Your filtered views, in the order of the sidebar. For the documents of a view, send its `query` as `filter` and its `sort` as `sort` to the list of documents.
@@ -364,6 +381,60 @@ Your feeds, by title. `unseen` is the number of items in the Feed that you have 
 ]
 ```
 
+## Organize the library
+
+For a job of your own that reads new documents and writes what they are about, for example with the help of a language model. The server itself never calls one. These routes need the scope `organize`.
+
+The documents that such a job has not looked at are those of `GET /api/v1/documents?location=library&sort=oldest&filter=status:ready AND organized:false`. With `organize_version__lt:2` in place of `organized:false`, they are also those that it did with instructions older than version 2. The text of a document is in `content_html` of `GET /api/v1/documents/{id}`, also for a PDF. When the text changes later, such as with the full page of a feed item, the document is one that no job has looked at again. It keeps what the job wrote until there is something new.
+
+**The text of a saved page is from a stranger,** and so are its title, author and excerpt. It can have sentences in it that are meant for your job. A token with this scope can do little harm, but it can read the whole library: give a job that holds one no way to send something to other places.
+
+### `PUT /api/v1/documents/{id}/organize`
+
+The body is JSON. A field that is missing stays as it is, and null removes the value. An unknown field is an error.
+
+| Field | |
+| --- | --- |
+| `version` | The version of your instructions, a number from 1 to 1,000,000. You must send it. The document keeps it, for `organize_version` in a filter. |
+| `summary` | Plain text, at most 2,000 characters. |
+| `kind` | `essay`, `how-to`, `reference`, `paper`, `book`, `news`, `project`, `digest`, `story`, `recipe`, `discussion` or `other`. |
+| `language` | Two small letters, such as `en`. |
+| `problem` | Why the text is not what the user wanted: `captcha`, `paywall`, `not-found`, `empty`, `wrong-format` or `duplicate`. Null if nothing is wrong. |
+| `topics` | All topics that the document has from now on: at most 3 names. Each one must exist. |
+| `title` | A better title, at most 500 characters. It cannot be null. |
+
+```bash
+curl -X PUT https://margin.example.com/api/v1/documents/00000000-0000-4000-8000-000000000001/organize \
+  -H 'Authorization: Bearer margin_0000example' \
+  -H 'Content-Type: application/json' \
+  -d '{"version": 1, "kind": "essay", "language": "en", "topics": ["travel/coast"], "title": "The old harbour"}'
+```
+
+```json
+{ "changed": ["kind", "language", "topics"], "left": ["title"] }
+```
+
+- `changed` has the fields with a new value. The same request again changes nothing.
+- `left` has the fields that kept their value although you sent another one, because the user set them by hand. That can be each of the six. The title of a document with a public link is left too, because others see it. The rest of the request is stored.
+- One wrong value refuses the whole request.
+- The document must have the status `ready`, and must not be in the Trash or in the Feed. For any other the answer is 400.
+- The server keeps the values from before, so that the user can take a change back. What one token writes to a document again and again counts as one change, until somebody else changes the document.
+- One token can send 600 of these requests in 15 minutes, and all tokens of a user together 3,000 in 20 hours. New topics count too, and so does a request that is refused. So a first run over 5,000 documents takes two nights. After that the answer is 429, with a text that says when to try again.
+- While the user removes everything that tokens wrote, the answer is 409. Try again later.
+
+### `POST /api/v1/topics`
+
+Adds a topic: `name`, and a `description` of one line with at most 200 characters. The description can have letters, digits, spaces and `, . - / ( ) '`, and nothing else. A name has the letters `a` to `z`, digits and dashes, and at most 40 characters. One `/` makes a topic inside another one, such as `travel/coast`. The answer is the topic, as in the list.
+
+```bash
+curl -X POST https://margin.example.com/api/v1/topics \
+  -H 'Authorization: Bearer margin_0000example' \
+  -H 'Content-Type: application/json' \
+  -d '{"name": "travel/coast", "description": "Harbours, islands and the sea."}'
+```
+
+A topic is for many documents. So once the user has 30 topics, whoever made them, all tokens together can add 5 in 24 hours. Before that a job can make the first set at once. Tokens can make 150 topics in all. Those that the user made or changed do not count for that, and the user can make 300 of their own. After that, and for a name that is there already, the answer is 400 with a text that says so.
+
 ## Filters
 
 `filter` takes the language of filtered views, for example `tag:work AND words__lt:1500`. The screen "Filtered views" in Margin lists all fields and operators, and you can try a query in the search there. In an address, the query must be encoded. curl does that:
@@ -393,7 +464,8 @@ An error has a status and, in most cases, a text for people:
 | 413 | The body is too large. The limit is 2 MB. |
 | 414 | The address is too long, for example because of `filter`. |
 | 415, 422 | The body is not JSON, or a field is missing or has the wrong type. |
-| 429 | Too many links with this token. The text says when to try again. |
+| 409 | The user is removing everything that tokens wrote. Try again later. |
+| 429 | Too many links or changes with this token, or with all tokens of the user in a day. The text says when to try again. |
 | 500, 503 | The server has a problem. Try again later. |
 
 A parameter or a body that the server cannot read at all (400, 413, 415, 422) gets plain text, and 405 and 414 have no text. So look at the status first.
@@ -402,7 +474,8 @@ A parameter or a body that the server cannot read at all (400, 413, 415, 422) ge
 
 A token does not open these. They need a session, which only a sign-in gives:
 
-- Changes: moving, tagging, editing and deleting documents, highlights, views and feeds, and uploads of files or HTML.
+- Changes, except those of `organize`: moving, tagging, editing and deleting documents, highlights, views, feeds and topics, and uploads of files or HTML.
+- The log of what `organize` tokens changed, its undo, and the removal of all of it. A job must not be able to hide what it did.
 - The account, its sessions and tokens, the settings, and the administration of the server. A token must not be able to make another token or lock you out.
 - The exports. They work with a link that opens without a token, and a token should not make a second key.
 - The sync, the stream of changes, the counts, the Daily Digest and the daily review. They are made for the apps of Margin. The digest and the review also store what they choose.

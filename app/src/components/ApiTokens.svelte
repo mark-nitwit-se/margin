@@ -93,6 +93,7 @@
   const SCOPES: { id: TokenScope; name: string; text: string }[] = [
     { id: 'add', name: 'Add only', text: 'Can save links, and nothing else.' },
     { id: 'read', name: 'Read and add', text: 'Can also read the library.' },
+    { id: 'organize', name: 'Organize', text: 'Can read the library, and write summaries, kinds, topics and better titles. Cannot add links.' },
   ];
   const scopeName = (t: ApiToken) => SCOPES.find((s) => s.id === (t.scope ?? 'add'))?.name;
 
@@ -105,14 +106,14 @@
 
 <section bind:this={section}>
   <div class="eyebrow">API tokens</div>
-  <p>A key for a phone Shortcut or a script. No token can change or delete what is in your library.</p>
+  <p>A key for a phone Shortcut or a script. No token can delete anything, or change your tags, notes and highlights.</p>
   {#if made}
     <div class="made">
       <label>
         <span>The token “{made.name}”</span>
         <input class="input" bind:this={tokenField} readonly value={made.token} autocomplete="off" spellcheck="false" onfocus={(e) => e.currentTarget.select()} />
       </label>
-      {#if onlyAdds}<p class="warn" role="status">This server cannot make a token that reads. An add-only token was made.</p>{/if}
+      {#if onlyAdds}<p class="warn" role="status">This server cannot make such a token. An add-only token was made.</p>{/if}
       <p>Copy it now. It is not shown again.</p>
       <div class="row">
         <button class="btn primary" onclick={copy}><Copy size={14} /> Copy</button>
@@ -130,7 +131,7 @@
           <button type="button" class={{ on: scope === s.id }} aria-pressed={scope === s.id} onclick={() => (scope = s.id)}><b>{s.name}</b><span>{s.text}</span></button>
         {/each}
       </div>
-      {#if scope === 'read'}<p class="warn" role="status">Whoever has this token can read everything in your library: documents, files, notes and highlights, and also the addresses of your feeds. A new password removes this token.</p>{/if}
+      {#if scope !== 'add'}<p class="warn" role="status">Whoever has this token can read everything in your library: documents, files, notes and highlights, and also the addresses of your feeds. A new password removes this token.</p>{/if}
       {#if error}<div class="err" role="alert">{error}</div>{/if}
       <div class="row">
         <button class="btn primary" disabled={busy || !name.trim()}>Make the token</button>
@@ -196,7 +197,7 @@
   }
   .scopes {
     display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
     gap: 8px;
   }
   .scopes button {

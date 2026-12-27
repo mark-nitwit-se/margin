@@ -87,16 +87,20 @@ pub enum Scope {
     Add,
     /// The same, and reads the library.
     Read,
+    /// Reads the library, and writes what organize.rs allows. It does not save links: whoever holds it reads text from strangers, and must
+    /// be able to do as little as possible.
+    Organize,
 }
 
 impl Scope {
-    pub const ALL: [Scope; 2] = [Scope::Add, Scope::Read];
+    pub const ALL: [Scope; 3] = [Scope::Add, Scope::Read, Scope::Organize];
 
     /// The name in the database and in the API.
     pub fn id(self) -> &'static str {
         match self {
             Scope::Add => "add",
             Scope::Read => "read",
+            Scope::Organize => "organize",
         }
     }
 
@@ -106,7 +110,11 @@ impl Scope {
 
     /// True if a token with this scope opens a route that needs `needed`.
     fn covers(self, needed: Scope) -> bool {
-        self == Scope::Read || needed == Scope::Add
+        match self {
+            Scope::Add => needed == Scope::Add,
+            Scope::Read => matches!(needed, Scope::Add | Scope::Read),
+            Scope::Organize => matches!(needed, Scope::Read | Scope::Organize),
+        }
     }
 }
 
@@ -127,8 +135,8 @@ pub async fn require_admin(State(state): State<AppState>, mut req: Request, next
     Ok(next.run(req).await)
 }
 
-/// The gate for the few routes that an API token with the scope `needed` opens too.
-pub async fn require_user_or_token(State((state, needed)): State<(AppState, Scope)>, mut req: Request, next: Next) -> Result<Response, AppError> {
+/// The gate for the few routes that an API token with the scope `needed` opens too. Without one, every API token opens the route.
+pub async fn require_user_or_token(State((state, needed)): State<(AppState, Option<Scope>)>, mut req: Request, next: Next) -> Result<Response, AppError> {
     let with_token = bearer(req.headers()).is_some_and(|t| t.starts_with(API_TOKEN_PREFIX));
     let found = if with_token {
         authenticate_api_token(&state, req.headers(), needed).await
@@ -137,7 +145,7 @@ pub async fn require_user_or_token(State((state, needed)): State<(AppState, Scop
     };
     let caller = found.inspect_err(|_| {
         // The apps ask for the library all the time, and a session that has ended is nothing to look into.
-        if with_token || needed == Scope::Add {
+        if with_token || matches!(needed, None | Some(Scope::Add)) {
             tracing::warn!("refused on {} {}: {}", req.method(), req.uri().path(), shape(req.headers()));
         }
     })?;
@@ -308,12 +316,12 @@ pub async fn session_is_good(db: &sqlx::PgPool, user: &UserId, session: &str) ->
 
 /// Finds the user of an API token, for the routes that a token with the scope `needed` opens. Every failure gives the same
 /// answer, also a scope that is not enough: it must not show that the token is real.
-async fn authenticate_api_token(state: &AppState, headers: &HeaderMap, needed: Scope) -> Result<Caller, AppError> {
+async fn authenticate_api_token(state: &AppState, headers: &HeaderMap, needed: Option<Scope>) -> Result<Caller, AppError> {
     let bad_token = || match needed {
         // Only the prefix decides who gets this text, and everyone knows the prefix.
-        Scope::Add => AppError::unauthorized("This API token does not work. Make a new one in Settings."),
+        None | Some(Scope::Add) => AppError::unauthorized("This API token does not work. Make a new one in Settings."),
         // As on every route that is closed to the token.
-        Scope::Read => signed_out(),
+        Some(Scope::Read | Scope::Organize) => signed_out(),
     };
     let token = bearer(headers).ok_or_else(bad_token)?;
     let now = db::now();
@@ -326,7 +334,7 @@ async fn authenticate_api_token(state: &AppState, headers: &HeaderMap, needed: S
     .fetch_optional(&mut *conn)
     .await?;
     let (token_id, name, scope, last_used, id) = row.ok_or_else(bad_token)?;
-    let scope = Scope::from_id(&scope).filter(|s| s.covers(needed)).ok_or_else(bad_token)?;
+    let scope = Scope::from_id(&scope).filter(|s| needed.is_none_or(|needed| s.covers(needed))).ok_or_else(bad_token)?;
     if last_used.is_none_or(|t| now - t > Duration::minutes(TOUCH_MINUTES)) {
         sqlx::query("UPDATE api_tokens SET last_used_at = $1 WHERE id = $2 AND user_id = $3").bind(now).bind(&token_id).bind(&id).execute(&mut *conn).await?;
         sqlx::query("UPDATE users SET last_active_at = $1 WHERE id = $2").bind(now).bind(&id).execute(&mut *conn).await?;
@@ -487,7 +495,7 @@ impl Auth {
         if *count >= limit.max {
             let minutes = (*until - now).as_secs().div_ceil(60).max(1);
             let unit = if minutes == 1 { "minute" } else { "minutes" };
-            return Err(AppError(StatusCode::TOO_MANY_REQUESTS, format!("There were too many attempts. Try again in {minutes} {unit}.")));
+            return Err(AppError(StatusCode::TOO_MANY_REQUESTS, format!("{} Try again in {minutes} {unit}.", limit.text)));
         }
         *count += 1;
         Ok(())
@@ -526,11 +534,17 @@ pub struct Limit {
     name: &'static str,
     pub max: u32,
     window: std::time::Duration,
+    /// How the refusal begins.
+    text: &'static str,
 }
 
 impl Limit {
     const fn new(name: &'static str, max: u32, minutes: u64) -> Limit {
-        Limit { name, max, window: std::time::Duration::from_secs(minutes * 60) }
+        Limit { name, max, window: std::time::Duration::from_secs(minutes * 60), text: "There were too many attempts." }
+    }
+
+    const fn saying(self, text: &'static str) -> Limit {
+        Limit { text, ..self }
     }
 
     fn key(&self, who: &str) -> String {
@@ -554,6 +568,12 @@ pub const REGISTER: Limit = Limit::new("register", 10, 60);
 pub const OWN_PASSWORD: Limit = Limit::new("own password", 10, 15);
 /// Saves with one API token, also those that were refused. It keeps a token that was stolen from filling the library.
 pub const TOKEN_SAVES: Limit = Limit::new("token saves", 120, 15);
+/// Writes with one `organize` token, also those that were refused. Each one can make a search entry again, so a job that goes wrong must
+/// not go on without an end.
+pub const TOKEN_ORGANIZE: Limit = Limit::new("token organize", 600, 15);
+/// The same writes of all tokens of a user. The time is shorter than a day, so that a job that starts at the same time each night never
+/// meets what is left of the night before.
+pub const ORGANIZE_DAY: Limit = Limit::new("organize day", 3000, 20 * 60).saying("API tokens can organize at most 3,000 times in 20 hours.");
 
 /// The address of the client, for the limits.
 pub struct Client(pub String);

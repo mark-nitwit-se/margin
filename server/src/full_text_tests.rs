@@ -141,8 +141,11 @@ async fn a_summary_is_replaced_by_its_page() {
     let waiting = t.doc("one").await;
     assert_eq!((&waiting["status"], &waiting["word_count"]), (&json!("ready"), &json!(20)));
     assert_eq!((t.found("zebra").await, t.found("short").await), (0, 1));
+    t.s.db.run("UPDATE documents SET summary = 'Of the job', organized_at = now(), organize_version = 1 WHERE id = 'one'").await;
     t.work().await;
 
+    // What a job said about the text of the feed stays until it has read the page.
+    assert_eq!(t.s.db.count("SELECT count(*) FROM documents WHERE id = 'one' AND summary = 'Of the job' AND organized_at IS NULL AND organize_version IS NULL").await, 1);
     let d = t.doc("one").await;
     assert_eq!((&d["full_text"], &d["status"], &d["word_count"]), (&json!("done"), &json!("ready"), &json!(601)));
     assert_eq!((&d["title"], &d["author"]), (&json!("Title of the feed"), &json!("Page Author")));

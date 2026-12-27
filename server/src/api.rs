@@ -7,7 +7,7 @@
 use crate::auth::{self, Caller, Scope, User, UserId};
 use crate::error::{ApiResult, AppError};
 use crate::filter::{push, Arg};
-use crate::{accounts, address, blobs, bulk, content, db, digest, events, exports, feeds, filter, full_text, import, jobs, notebooks, parser, review, shares, sync, AppState};
+use crate::{accounts, address, blobs, bulk, content, db, digest, events, exports, feeds, filter, full_text, import, jobs, notebooks, organize, parser, review, shares, sync, AppState};
 use axum::body::Body;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, State};
@@ -33,9 +33,11 @@ pub enum Access {
     Public,
     /// A user who is signed in. An API token does not open these routes.
     User,
-    /// A user who is signed in, or an API token of a user with this scope or a wider one. The handler takes a `Caller`. For a
-    /// token, a route with `Scope::Add` must show nothing of the library and change nothing that is there. A route with
-    /// `Scope::Read` can show the library, and must change nothing at all.
+    /// A user who is signed in, or any API token of a user. The handler takes a `Caller`, and shows nothing of the library.
+    UserOrAnyToken,
+    /// A user who is signed in, or an API token of a user with this scope or one that covers it (`Scope::covers`). The handler takes a
+    /// `Caller`. For a token, a route with `Scope::Add` must show nothing of the library and change nothing that is there. A route with
+    /// `Scope::Read` can show the library, and must change nothing at all. One with `Scope::Organize` changes only what organize.rs allows.
     UserOrToken(Scope),
     Admin,
 }
@@ -82,7 +84,8 @@ impl Routes<'_> {
         let route = match access {
             Access::Public => route,
             Access::User => route.route_layer(from_fn_with_state(self.state.clone(), auth::require_user)),
-            Access::UserOrToken(scope) => route.route_layer(from_fn_with_state((self.state.clone(), scope), auth::require_user_or_token)),
+            Access::UserOrToken(scope) => route.route_layer(from_fn_with_state((self.state.clone(), Some(scope)), auth::require_user_or_token)),
+            Access::UserOrAnyToken => route.route_layer(from_fn_with_state((self.state.clone(), None), auth::require_user_or_token)),
             Access::Admin => route.route_layer(from_fn_with_state(self.state.clone(), auth::require_admin)),
         };
         for prefix in PREFIXES {
@@ -103,8 +106,8 @@ const MAX_HTML_BODY: usize = 12 * 1024 * 1024;
 
 /// The API, and the list of its routes. Add a route here only, with `add`: it is then at both `PREFIXES`.
 pub fn routes(state: &AppState) -> (Router<AppState>, Vec<Route>) {
-    use Access::{Admin, Public, User, UserOrToken};
-    use Scope::{Add, Read};
+    use Access::{Admin, Public, User, UserOrAnyToken, UserOrToken};
+    use Scope::{Add, Organize, Read};
     const GET: Method = Method::GET;
     const POST: Method = Method::POST;
     const PUT: Method = Method::PUT;
@@ -133,7 +136,7 @@ pub fn routes(state: &AppState) -> (Router<AppState>, Vec<Route>) {
         .add(User, GET, "/account/tokens", accounts::list_tokens)
         .add(User, POST, "/account/tokens", accounts::create_token)
         .add(User, DELETE, "/account/tokens/{id}", accounts::revoke_token)
-        .add(UserOrToken(Add), GET, "/token", accounts::read_token)
+        .add(UserOrAnyToken, GET, "/token", accounts::read_token)
         .add(Admin, GET, "/admin/users", accounts::list_users)
         .add(Admin, PATCH, "/admin/users/{id}", accounts::update_user)
         .add(Admin, DELETE, "/admin/users/{id}", accounts::delete_user)
@@ -160,6 +163,15 @@ pub fn routes(state: &AppState) -> (Router<AppState>, Vec<Route>) {
         .add(User, POST, "/documents/{id}/retry", retry_document)
         .add(User, POST, "/documents/{id}/full-text", ask_full_text)
         .add(User, POST, "/documents/{id}/pdf-text", hurry_pdf_text)
+        .add(UserOrToken(Organize), PUT, "/documents/{id}/organize", organize::write)
+        .add(User, GET, "/documents/{id}/organize-log", organize::log)
+        .add(User, POST, "/organize/undo", organize::undo)
+        .add(User, DELETE, "/organize", organize::remove_all)
+        .add(UserOrToken(Read), GET, "/topics", organize::list_topics)
+        .add(UserOrToken(Organize), POST, "/topics", organize::add_topic)
+        // A name can have a `/` in it. This takes it as it is and as `%2F`.
+        .add(User, PATCH, "/topics/{*name}", organize::update_topic)
+        .add(User, DELETE, "/topics/{*name}", organize::delete_topic)
         .add(User, GET, "/documents/{id}/share", shares::preview)
         .add(User, POST, "/documents/{id}/share", shares::create)
         .add(User, DELETE, "/documents/{id}/share", shares::delete)
@@ -235,7 +247,8 @@ pub struct Doc {
     note: Option<String>,
     feed_id: Option<String>,
     published_at: Option<String>,
-    /// The fields that the user changed, by the names that they have here. Jobs do not change these.
+    /// The fields that the user changed, by the names that they have here. Jobs do not change these. A title from an `organize` token is
+    /// in here too, for the same reason.
     edited_fields: Vec<String>,
     saved_at: String,
     updated_at: String,
@@ -255,6 +268,12 @@ pub struct Doc {
     text_size: Option<i64>,
     /// When its public link was made, or null if it has none. See shares.rs.
     shared_at: Option<String>,
+    /// These five are from a job outside the server, or from the user. See organize.rs. The summary is plain text, never HTML.
+    summary: Option<String>,
+    kind: Option<String>,
+    language: Option<String>,
+    problem: Option<String>,
+    topics: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     content_html: Option<String>,
     /// The images of the article that are stored here. Only together with the content.
@@ -281,7 +300,9 @@ pub const SELECT_DOC: &str = "SELECT d.id, d.url, d.title, d.author, d.site_name
     (SELECT count(*) FROM highlights h WHERE h.doc_id = d.id) AS highlight_count,
     d.status, d.error, d.full_text, d.pdf_text,
     CASE WHEN d.category = 'pdf' THEN octet_length(d.content_html)::bigint END AS text_size,
-    (SELECT s.created_at FROM shares s WHERE s.doc_id = d.id AND s.user_id = d.user_id) AS shared_at, d.rev, d.content_rev
+    (SELECT s.created_at FROM shares s WHERE s.doc_id = d.id AND s.user_id = d.user_id) AS shared_at,
+    d.summary, d.kind, d.language, d.problem, ARRAY(SELECT name FROM doc_topics t WHERE t.doc_id = d.id AND t.user_id = d.user_id ORDER BY name COLLATE \"C\") AS topics,
+    d.rev, d.content_rev
     FROM documents d";
 
 pub fn time(r: &PgRow, col: &str) -> sqlx::Result<Option<String>> {
@@ -323,6 +344,11 @@ pub fn row_to_doc(r: &PgRow) -> sqlx::Result<Doc> {
         pdf_text: r.try_get("pdf_text")?,
         text_size: r.try_get("text_size")?,
         shared_at: time(r, "shared_at")?,
+        summary: r.try_get("summary")?,
+        kind: r.try_get("kind")?,
+        language: r.try_get("language")?,
+        problem: r.try_get("problem")?,
+        topics: r.try_get("topics")?,
         content_html: None,
         images: None,
         rev: r.try_get("rev")?,
@@ -915,7 +941,7 @@ async fn mark_opened(conn: &mut PgConnection, user: &UserId, id: &str, now: Date
     Ok(())
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
 struct UpdateBody {
     location: Option<String>,
     reading_progress: Option<f64>,
@@ -1003,6 +1029,12 @@ fn metadata_edits(body: &mut UpdateBody) -> ApiResult<Vec<Edit>> {
     Ok(edits)
 }
 
+/// A title as it is stored, or what is wrong with it. The rules are those of an edit by the user.
+pub fn checked_title(title: &str) -> ApiResult<String> {
+    let edits = metadata_edits(&mut UpdateBody { title: Some(title.into()), ..Default::default() })?;
+    Ok(edits.into_iter().find_map(|e| e.value).unwrap_or_default())
+}
+
 /// What is wrong with the metadata in the body of a request.
 #[cfg(test)]
 pub fn metadata_problem(body: Value) -> Option<String> {
@@ -1028,6 +1060,15 @@ async fn store_edits(tx: &mut PgConnection, user: &UserId, id: &str, edits: &[Ed
             e.column
         );
         sqlx::query(AssertSqlSafe(sql)).bind(&e.value).bind(e.column).bind(e.by_user).bind(id).bind(user).execute(&mut *tx).await?;
+        if e.column == "title" {
+            // The title belongs to the user from now on, or it is the one that Margin found. Only a title that a token gave and that comes
+            // back, such as with the undo of an edit, belongs to the token again.
+            let found = match &e.value {
+                Some(title) if e.by_user => organize::found_before(tx, user, id, title).await?,
+                _ => None,
+            };
+            sqlx::query("UPDATE documents SET found_title = $1 WHERE id = $2 AND user_id = $3").bind(found).bind(id).bind(user).execute(&mut *tx).await?;
+        }
         if e.column == "published_at" {
             let time = e.value.as_deref().and_then(import::parse_date);
             sqlx::query("UPDATE documents SET published_time = $1 WHERE id = $2 AND user_id = $3").bind(time).bind(id).bind(user).execute(&mut *tx).await?;

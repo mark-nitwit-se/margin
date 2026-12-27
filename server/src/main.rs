@@ -20,6 +20,7 @@ mod import;
 mod jobs;
 mod net;
 mod notebooks;
+mod organize;
 mod parser;
 mod pdf;
 mod reflow;
@@ -55,6 +56,8 @@ mod notebooks_tests;
 mod metadata_tests;
 #[cfg(test)]
 mod progress_tests;
+#[cfg(test)]
+mod organize_tests;
 #[cfg(test)]
 mod pdf_files_tests;
 #[cfg(test)]
@@ -93,6 +96,8 @@ pub struct AppState {
     pub live: events::Live,
     /// The pages of public links that are made now. See `shares::turns`.
     pub shared_pages: Arc<tokio::sync::Semaphore>,
+    /// The users whose machine output is being removed.
+    pub removals: organize::Removals,
 }
 
 /// An environment variable. An empty one counts as not set: Compose passes on empty values.
@@ -289,7 +294,7 @@ async fn serve() -> anyhow::Result<()> {
     jobs::prune(&mut conn, 30, chrono::Utc::now()).await?;
     drop(conn);
     let auth = Arc::new(auth::Auth::new(setup_token(), trust_proxy));
-    let state = AppState { db: pool, http, data_dir, auth, open_registration, jobs: Arc::default(), turns: db::Turns::default(), importing: Arc::default(), imports: db::Turns::default(), opened: db::Opened::default(), live: events::Live::default(), shared_pages: shares::turns() };
+    let state = AppState { db: pool, http, data_dir, auth, open_registration, jobs: Arc::default(), turns: db::Turns::default(), importing: Arc::default(), imports: db::Turns::default(), opened: db::Opened::default(), live: events::Live::default(), shared_pages: shares::turns(), removals: organize::Removals::default() };
 
     // Before the worker and the first request: a file that no import knows is a leftover now, not an upload in progress.
     content::clean_up(&state).await;

@@ -23,6 +23,12 @@
     ['highlights', 'The number of highlights. highlights__gt:0'],
     ['status', 'processing, ready or failed. status:failed, status__not:ready'],
     ['import', 'Documents that came from an import. import__exists:true, or import:3 for one import'],
+    ['topic', 'A topic of a document. topic:ai also has the documents of ai/agents. topic__exists:false'],
+    ['kind', 'essay, how-to, reference, paper, book, news, project, digest, story, recipe, discussion or other'],
+    ['language', 'Two letters. language:en'],
+    ['problem', 'What is wrong with the text: any, captcha, paywall, not-found, empty, wrong-format or duplicate. problem:any'],
+    ['organized', 'true for documents that an organize token has looked at'],
+    ['organize_version', 'The version of the instructions it had. organize_version__lt:2'],
     ['saved, updated, published, opened', 'A date (2026-01-31) or an age (3d, 2w, 6m, 1y). saved__gt:2w means saved in the last 2 weeks'],
   ];
   const examples = [

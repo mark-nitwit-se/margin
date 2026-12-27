@@ -2,14 +2,19 @@
 
 What we want to build, and what we know is not right yet. Keep each item to one or two lines. When an item is done, delete it; the git history is the record.
 
-The reference for features is Readwise Reader. AI and LLM features are out of scope, and so is EPUB in v1 (see `CLAUDE.md`).
+The reference for features is Readwise Reader. The server calls no language model: help from one comes from outside, through the API. EPUB is out of scope in v1 (see `CLAUDE.md`).
 
-## First: a step back with the owner
+## First: help from outside
 
-Before the next feature. The owner asked for this on 26 December 2026, after the Sharing work.
+The server has what a job needs (`docs/DECISIONS.md`, "Help from outside"). What is left, in this order:
 
-- [ ] **Talk through the feature set, the code quality and the security.** Margin is first of all the owner's own replacement for Readwise Reader: one place for everything useful or interesting, often read a day or two later. So the weight goes on security and on sorting and finding what was saved, also old things, and on drawing conclusions from collections, not only on reading and the queue.
-- [ ] **Help from an LLM with the collection over the long term,** for example Claude Code looking through the saved links and helping to manage them. This is the owner's long term goal. `CLAUDE.md` says that AI and LLM features are out of scope on purpose: decide if that rule changes, or if the help stays outside Margin and works through the API and the command line tool (`docs/API.md`, `docs/CLI.md`), which a `read` token already allows.
+- [ ] **The daily job** on the owner's laptop, with Claude Code and the command line tool, and its manual: the instructions with their version, how to start it each day, which commands it may run, and that it must have no other way to send something out.
+- [ ] **The screens:** the summary, kind and topics in the lists and the reader, an edit of them by hand, a screen for the topics (rename, describe, delete), the log of a document with its undo, and "Remove all" in Settings. Until then only the API has these. Show a summary as text only.
+- [ ] **Hacker News threads whole.** Saving a discussion on that site drops the comments. For this one site, keep them all.
+- [ ] **PDFs that are stored as articles.** Find out how they came in, and make them real PDFs.
+- [ ] Two `organize` tokens that write to one document in turn get a row in the log each time, up to the limit of a day. Old rows of the log are never deleted. They go with their document.
+- [ ] A token can change a title between the moment the user looks at the preview of a public link and makes the link. After that it cannot.
+- [ ] Talk through the feature set, the code quality and the security with the owner: sorting and finding what was saved, also old things, counts more than the queue.
 
 ## Features
 

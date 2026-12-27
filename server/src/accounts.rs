@@ -339,7 +339,7 @@ pub async fn reset_password(State(state): State<AppState>, client: Client, heade
 }
 
 /// Changes a password. The other sessions of the user end, and so do reset links that were not used. So do the
-/// API tokens that can read: who changes a password because somebody else may have it must not leave a key to the library. The
+/// API tokens that can read, also those that organize: who changes a password because somebody else may have it must not leave a key to the library. The
 /// tokens that only add links stay, because they show nothing and a phone Shortcut must go on.
 async fn set_password(tx: &mut PgConnection, user: &UserId, hash: &str, keep_session: Option<&str>) -> sqlx::Result<()> {
     sqlx::query("UPDATE users SET password_hash = $1 WHERE id = $2").bind(hash).bind(user).execute(&mut *tx).await?;
@@ -484,7 +484,7 @@ pub async fn list_tokens(State(state): State<AppState>, user: User) -> ApiResult
 #[derive(Deserialize)]
 pub struct TokenBody {
     name: String,
-    /// `add` or `read`. Without one, the token can only add links.
+    /// `add`, `read` or `organize`. Without one, the token can only add links.
     scope: Option<String>,
 }
 
@@ -497,7 +497,7 @@ pub async fn create_token(State(state): State<AppState>, user: User, Json(body):
     if name.chars().count() > 60 {
         return Err(AppError::bad_request("The name of a token can have at most 60 characters."));
     }
-    let scope = body.scope.as_deref().map_or(Some(Scope::Add), Scope::from_id).ok_or_else(|| AppError::bad_request("The scope of a token must be add or read."))?;
+    let scope = body.scope.as_deref().map_or(Some(Scope::Add), Scope::from_id).ok_or_else(|| AppError::bad_request("The scope of a token must be add, read or organize."))?;
     let mut tx = state.db.begin().await?;
     // One request at a time for each user, so that the count is right. An admin can turn the user off at the same moment,
     // which deletes the tokens: none must come after that.

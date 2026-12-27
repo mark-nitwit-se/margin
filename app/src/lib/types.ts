@@ -70,6 +70,17 @@ export interface Doc {
   text_size?: number | null;
   /** When its public link was made. Null without one, and missing in a row from before there were links. */
   shared_at?: string | null;
+  /**
+   * What a job outside the server says of the document, or the user. Missing in a row from before there was this. The summary is plain
+   * text from a program that read text from strangers: show it as text, never as HTML.
+   */
+  summary?: string | null;
+  kind?: string | null;
+  /** Two letters, such as `en`. */
+  language?: string | null;
+  /** Why the text is not what the user wanted to save. Null if nothing is wrong. */
+  problem?: string | null;
+  topics?: string[];
   content_html?: string;
   /** The images of the article that the server has a copy of. Comes together with `content_html`. */
   images?: StoredImage[];
@@ -316,8 +327,8 @@ export interface Device {
   last_used_at: string;
 }
 
-/** `add` saves links, and nothing else. `read` also reads the library. */
-export type TokenScope = 'add' | 'read';
+/** `add` saves links, and nothing else. `read` also reads the library. `organize` reads it, and writes summaries, topics and titles. */
+export type TokenScope = 'add' | 'read' | 'organize';
 
 /** A key for a Shortcut or a script. */
 export interface ApiToken {

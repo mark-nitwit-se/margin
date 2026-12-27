@@ -696,8 +696,12 @@ async fn every_column_is_decided() {
         [
             // Where the file of a PDF is. The client asks the server for the file by the id of the document.
             "documents.file_path",
-            // Only the server uses these four.
+            // Only the server uses these five.
+            "documents.found_title",
             "documents.import_id",
+            // Only the job that organizes the library uses these two, through the filter of the server. `found_title` is for the server alone.
+            "documents.organize_version",
+            "documents.organized_at",
             "documents.pdf_search_version",
             "documents.pdf_text_version",
             "documents.url_key",
@@ -734,7 +738,7 @@ async fn every_column_is_decided() {
         .fetch_all(&t.s.db.pool)
         .await
         .unwrap();
-    assert_eq!(tables, ["doc_tags", "document_images", "documents", "feeds", "highlights", "shares", "user_settings", "views"]);
+    assert_eq!(tables, ["doc_tags", "doc_topics", "document_images", "documents", "feeds", "highlights", "shares", "user_settings", "views"]);
 }
 
 /// The furthest place gives a number by itself, and is not new content.
@@ -794,6 +798,27 @@ async fn requests_that_change_documents() {
     t.after("DELETE", "/api/documents/d1/share", json!(null), d1()).await;
     t.after("DELETE", "/api/documents/d1/share", json!(null), none()).await;
     t.call("POST", "/api/documents/d1/share", json!(null)).await;
+
+    // What a job says of a document, and the user too. A topic belongs to the row of its documents.
+    t.after("POST", "/api/topics", json!({ "name": "ai" }), none()).await;
+    for body in [
+        json!({ "summary": "Short." }),
+        json!({ "kind": "news" }),
+        json!({ "language": "en" }),
+        json!({ "problem": "paywall" }),
+        json!({ "topics": ["ai"] }),
+        json!({ "title": "Newer" }),
+        json!({ "summary": null, "kind": null, "language": null, "problem": null }),
+    ] {
+        t.after("PUT", "/api/documents/d1/organize", body.clone(), d1()).await;
+        t.after("PUT", "/api/documents/d1/organize", body, none()).await;
+    }
+    t.after("GET", "/api/topics", json!(null), none()).await;
+    t.after("PATCH", "/api/topics/ai", json!({ "description": "About it" }), none()).await;
+    t.after("PATCH", "/api/topics/ai", json!({ "name": "ml/agents" }), d1()).await;
+    t.after("DELETE", "/api/topics/ml/agents", json!(null), d1()).await;
+    t.after("DELETE", "/api/organize", json!(null), none()).await;
+    t.after_sql("UPDATE documents SET organized_at = now(), organize_version = 3, found_title = 'x' WHERE id = 'd1'", none()).await;
 
     t.after("DELETE", "/api/documents/d1", json!(null), d1()).await;
     t.after("POST", "/api/documents/d1/restore", json!(null), d1()).await;
@@ -1249,11 +1274,13 @@ async fn deleting_a_user_leaves_nothing() {
     call(&t.s, &b, "PATCH", "/api/documents/bd1", json!({ "tags": ["x"] })).await;
     call(&t.s, &b, "POST", "/api/documents/bd1/share", json!(null)).await;
     call(&t.s, &b, "PUT", "/api/settings", json!({ "x": 1 })).await;
+    call(&t.s, &b, "POST", "/api/topics", json!({ "name": "ai" })).await;
+    call(&t.s, &b, "PUT", "/api/documents/bd1/organize", json!({ "topics": ["ai"] })).await;
     call(&t.s, &b, "POST", "/api/views", json!({ "name": "V", "query": "tag:x" })).await;
     call(&t.s, &b, "DELETE", "/api/documents/bd2?permanent=true", json!(null)).await;
     assert_eq!(t.s.db.count("SELECT count(*) FROM sync_deleted WHERE user_id = 'b'").await, 1);
     t.after("DELETE", "/api/admin/users/b", json!(null), changes(&[], &[], &[])).await;
-    for sql in ["SELECT count(*) FROM sync_state WHERE user_id = 'b'", "SELECT count(*) FROM sync_deleted", "SELECT count(*) FROM documents WHERE user_id = 'b'", "SELECT count(*) FROM shares WHERE user_id = 'b'"] {
+    for sql in ["SELECT count(*) FROM sync_state WHERE user_id = 'b'", "SELECT count(*) FROM sync_deleted", "SELECT count(*) FROM documents WHERE user_id = 'b'", "SELECT count(*) FROM shares WHERE user_id = 'b'", "SELECT count(*) FROM topics", "SELECT count(*) FROM doc_topics", "SELECT count(*) FROM organize_log"] {
         assert_eq!(t.s.db.count(sql).await, 0, "{sql}");
     }
     // The cascade alone, without the statements of the server before it.
@@ -1655,7 +1682,7 @@ async fn random_step(s: &TestServer, user: &str, token: &str, dice: &mut Dice, s
         ("POST", "/api/documents/bulk".to_string(), json!({ "select": select, "action": action }))
     };
     let path = format!("/api/documents/{doc}");
-    let (method, path, body) = match dice.roll(30) {
+    let (method, path, body) = match dice.roll(33) {
         0 | 1 => ("PATCH", path, json!({ "location": place })),
         2 => ("PATCH", path, json!({ "tags": [tag, "x"] })),
         3 => ("PATCH", path, json!({ "tags": [] })),
@@ -1713,6 +1740,15 @@ async fn random_step(s: &TestServer, user: &str, token: &str, dice: &mut Dice, s
         }
         27 => ("POST", format!("{path}/share"), json!(null)),
         28 => ("DELETE", format!("{path}/share"), json!(null)),
+        29 | 30 => {
+            for name in ["a", "a/b", "c"] {
+                s.json(Some(token), "POST", "/api/topics", json!({ "name": name })).await;
+            }
+            let topics = [json!([]), json!(["a"]), json!(["a/b", "c"])][dice.roll(3)].clone();
+            let kind = ["news", "essay"][dice.roll(2)];
+            ("PUT", format!("{path}/organize"), json!({ "summary": format!("S{step}"), "kind": kind, "topics": topics }))
+        }
+        31 => [("DELETE", "/api/topics/a/b".into(), json!(null)), ("PATCH", "/api/topics/c".into(), json!({ "name": format!("c{step}") })), ("DELETE", "/api/organize".into(), json!(null))][dice.roll(3)].clone(),
         _ => ("PUT", "/api/settings".into(), json!({ "step": step })),
     };
     let (status, v) = s.json(Some(token), method, &path, body).await;

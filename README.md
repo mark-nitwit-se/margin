@@ -90,7 +90,7 @@ docker compose exec app margin-server list-users                       # if you 
 docker compose exec app margin-server reset-password you@example.com
 ```
 
-It prints a new password and signs out all your devices. API tokens that only add links keep working, and those that can read are deleted. Sign in with it, then choose your own password in Settings. If the account is turned off, add `--enable`. Without Docker: `cargo run -p margin-server reset-password you@example.com`.
+It prints a new password and signs out all your devices. API tokens that only add links keep working, and the others are deleted. Sign in with it, then choose your own password in Settings. If the account is turned off, add `--enable`. Without Docker: `cargo run -p margin-server reset-password you@example.com`.
 
 ### Update from a version without accounts
 
@@ -235,7 +235,7 @@ curl -X POST https://your-server/api/v1/documents \
 
 ## Use the API
 
-A script or an app of your own can save links with an API token, and read your library if you make the token with "Read and add". [docs/API.md](docs/API.md) has all routes with examples, and says what stays the same between versions.
+A script or an app of your own can save links with an API token, and read your library if you make the token with "Read and add". With "Organize", a job of yours can write summaries, topics and better titles. The server itself uses no language model. [docs/API.md](docs/API.md) has all routes with examples, and says what stays the same between versions.
 
 The command line tool `margin` does this for you: it saves links, lists and shows documents, and writes your highlights to a folder as Markdown. See [docs/CLI.md](docs/CLI.md).
 

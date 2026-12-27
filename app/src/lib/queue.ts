@@ -152,7 +152,7 @@ export function inScope(c: Change, { kinds, ids }: Scope): boolean {
 
 const METADATA_FIELDS = ['title', 'author', 'site', 'excerpt', 'published'];
 /** The fields of a filter that no change in the queue touches. */
-const FIXED = ['url', 'domain', 'type', 'category', 'status', 'words', 'progress', 'furthest', 'saved', 'import', 'note', 'shared'];
+const FIXED = ['url', 'domain', 'type', 'category', 'status', 'words', 'progress', 'furthest', 'saved', 'import', 'note', 'shared', 'topic', 'kind', 'language', 'problem', 'organized', 'organize_version'];
 
 function kindsOfField(field: string): Kind[] | null {
   if (METADATA_FIELDS.includes(field)) return ['metadata'];

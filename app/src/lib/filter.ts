@@ -13,12 +13,16 @@ import type { Doc } from './types';
 /** The query is not valid. The message is the one that the server gives. */
 export class QueryError extends Error {}
 
-/** The query is valid, but only the server has what it asks for: `import` and the dates of `published`. */
+/** The query is valid, but only the server has what it asks for: `import`, `organized`, `organize_version` and the dates of `published`. */
 export class NeedsServer extends Error {
   constructor() {
     super('This view needs a connection.');
   }
 }
+
+/** The same lists as in `organize.rs`. `filter_cases.json` has both in its errors. */
+const KINDS = ['essay', 'how-to', 'reference', 'paper', 'book', 'news', 'project', 'digest', 'story', 'recipe', 'discussion', 'other'];
+const PROBLEMS = ['captcha', 'paywall', 'not-found', 'empty', 'wrong-format', 'duplicate'];
 
 type Answer = boolean | null;
 type Test = (doc: Doc) => Answer;
@@ -338,6 +342,42 @@ class Parser {
         const exists = bool('"tag__exists" must be true or false');
         return (d) => d.tags.length > 0 === exists;
       }
+      // These are never "unknown": a document without a kind is not of the kind `news`, so `NOT kind:news` matches it.
+      case 'topic': {
+        const of = (d: Doc) => d.topics ?? [];
+        const want = value.toLowerCase();
+        // A topic has the documents of the topics inside it too.
+        const has = (d: Doc) => of(d).some((t) => t === want || t.startsWith(`${want}/`));
+        if (op === 'eq') return has;
+        if (op === 'not') return (d) => !has(d);
+        if (op !== 'exists') throw badOp();
+        const exists = bool('"topic__exists" must be true or false');
+        return (d) => of(d).length > 0 === exists;
+      }
+      case 'kind':
+      case 'language':
+      case 'problem': {
+        const of = (d: Doc) => d[field] ?? null;
+        const want = value.toLowerCase();
+        if (op === 'exists' || (field === 'problem' && want === 'any' && (op === 'eq' || op === 'not'))) {
+          const exists = op === 'exists' ? bool(`"${field}__exists" must be true or false`) : op === 'eq';
+          return (d) => (of(d) !== null) === exists;
+        }
+        if (field === 'kind' && !KINDS.includes(want)) throw new QueryError(`"${value}" is not a kind. Use one of: ${KINDS.join(', ')}`);
+        if (field === 'problem' && !PROBLEMS.includes(want)) throw new QueryError(`"${value}" is not a problem. Use any, or one of: ${PROBLEMS.join(', ')}`);
+        if (field === 'language' && !/^[a-z]{2}$/.test(want)) throw new QueryError(`"${value}" is not a language. Use two letters, such as en`);
+        if (op !== 'eq' && op !== 'not') throw badOp();
+        return (d) => (of(d) === want) === (op === 'eq');
+      }
+      case 'organized':
+        bool('"organized" must be true or false');
+        if (op !== 'eq' && op !== 'not') throw badOp();
+        // Only the job asks for this, so a sync does not have it.
+        return this.server();
+      case 'organize_version':
+        if (parseNumber(value.replace(/%+$/, '')) === null) throw new QueryError(`"${value}" is not a number`);
+        if (!Object.hasOwn(COMPARE, op)) throw badOp();
+        return this.server();
       case 'words':
       case 'highlights':
       case 'progress':

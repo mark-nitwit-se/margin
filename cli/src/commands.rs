@@ -4,14 +4,14 @@ use crate::args::{Parsed, EXPORT_FROM, LOCATIONS, SAVE_TO, SORTS};
 use crate::client::{Client, Trouble};
 use crate::config::{self, Config, Token};
 use crate::text::{from_html, json_line, lines, one_line, reading_time};
-use crate::{export, print, say, Fail};
+use crate::{export, organize, print, say, Fail};
 use serde_json::{json, Value};
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::PathBuf;
 use std::time::Duration;
 
 /// How many documents `list` shows without `--limit`.
-const LIST: usize = 50;
+pub const LIST: usize = 50;
 /// How many highlights the server gives for the whole library when nobody says a number.
 const HIGHLIGHTS: usize = 500;
 
@@ -31,6 +31,7 @@ pub fn run(args: &Parsed) -> Result<(), Fail> {
     }
     // What is wrong in the command comes before the first request.
     let query = list_query(args)?;
+    let found = if args.command.name == "organize set" { Some(organize::body(args)?) } else { None };
     let query: Vec<(&str, &str)> = query.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let Config { server, token, source, open_file, new_server } = config::resolve(args.get("--server"), args.get("--token-file"), &env, config_file().as_deref()).map_err(Fail::Error)?;
     if let Some(warning) = config::warning(&server).filter(|_| new_server) {
@@ -47,6 +48,11 @@ pub fn run(args: &Parsed) -> Result<(), Fail> {
         "highlights" => highlights(args, &client),
         "export" => export::run(args, &client, &query),
         "tags" => rows(args, &client, "tags", |t| format!("{:>6}  {}", number(t, "count"), field(t, "name"))),
+        "topics" => rows(args, &client, "topics", |t| format!("{:>6}  {:<7}  {}  {}", number(t, "count"), field(t, "made_by"), field(t, "name"), field(t, "description")).trim_end().to_string()),
+        "topics add" => organize::add_topic(args, &client),
+        "organize next" => organize::next(args, &client),
+        "organize text" => organize::text(args, &client),
+        "organize set" => organize::set(args, &client, &found.unwrap_or_default()),
         "views" => rows(args, &client, "views", |v| format!("{}\n    {}", field(v, "name"), field(v, "query"))),
         "feeds" => rows(args, &client, "feeds", |f| {
             let error = field(f, "last_error");
@@ -72,7 +78,7 @@ fn list_query(args: &Parsed) -> Result<Vec<(&'static str, String)>, Fail> {
 // ---------------------------------------------------------------- values of the server
 
 /// A text of a row on one line. Empty if it is not there.
-fn field(row: &Value, key: &str) -> String {
+pub fn field(row: &Value, key: &str) -> String {
     one_line(row[key].as_str().unwrap_or(""))
 }
 
@@ -95,7 +101,7 @@ fn dim(text: &str) -> String {
     if colour && !text.is_empty() { format!("\x1b[2m{text}\x1b[0m") } else { text.to_string() }
 }
 
-fn title(row: &Value) -> String {
+pub fn title(row: &Value) -> String {
     let title = field(row, "title");
     if title.is_empty() { "Untitled".into() } else { title }
 }
@@ -138,6 +144,7 @@ fn login(args: &Parsed) -> Result<(), Fail> {
     let can = match scope.as_str() {
         "add" => "It can only add links.",
         "read" => "It can add links and read the library.",
+        "organize" => "It can read the library, and write summaries, kinds, topics and titles. It cannot add links.",
         _ => "This tool does not know its scope.",
     };
     print(&format!("The token \"{name}\" works (scope: {scope}). {can}\nStored in {}\n", one_line(&path.display().to_string())))
@@ -233,8 +240,13 @@ fn save(args: &Parsed, client: &Client) -> Result<(), Fail> {
 
 // ---------------------------------------------------------------- reading
 
+/// The number of a flag, from 1 on.
+pub fn count(args: &Parsed, name: &str) -> Result<Option<usize>, Fail> {
+    args.get(name).map(|n| n.parse().ok().filter(|n| *n > 0).ok_or_else(|| Fail::Usage(format!("{name} needs a number from 1 on.")))).transpose()
+}
+
 fn list(args: &Parsed, client: &Client, query: &[(&str, &str)]) -> Result<(), Fail> {
-    let limit = args.get("--limit").map(|n| n.parse().ok().filter(|n| *n > 0).ok_or_else(|| Fail::Usage("--limit needs a number from 1 on.".into()))).transpose()?;
+    let limit = count(args, "--limit")?;
     if limit.is_some() && args.has("--all") {
         return Err(Fail::Usage("Use --limit or --all, not both.".into()));
     }
@@ -265,7 +277,7 @@ const SHORTEST_ID: usize = 6;
 const SHOWN: usize = 10;
 
 /// The whole id for the start of one.
-fn whole_id(client: &Client, id: &str) -> Result<String, Fail> {
+pub fn whole_id(client: &Client, id: &str) -> Result<String, Fail> {
     let id = id.trim();
     if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')) {
         return Err(Fail::Usage("This is not the id of a document. margin list shows the ids.".into()));
