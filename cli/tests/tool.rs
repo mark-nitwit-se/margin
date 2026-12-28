@@ -2103,11 +2103,20 @@ fn a_page_cannot_name_a_file_for_the_model() {
     assert!(env.contains("CLAUDE_CODE_DISABLE_ATTACHMENTS=1\n") && env.contains("CLAUDE_CODE_DISABLE_FILE_MENTIONS=1\n"), "{env}");
 }
 
-/// True while a process of the program is there.
+/// True if a process of the program is still there after a few seconds. A process that was killed is there
+/// for a moment, until the system has taken it away.
 #[cfg(unix)]
 fn sleeps(t: &Shelf) -> bool {
     let process = fs::read_to_string(t.home.0.join("process")).unwrap();
-    Command::new("kill").args(["-0", process.trim()]).stderr(Stdio::null()).status().unwrap().success()
+    let there = || Command::new("kill").args(["-0", process.trim()]).stderr(Stdio::null()).status().unwrap().success();
+    let start = std::time::Instant::now();
+    while there() {
+        if start.elapsed().as_secs() >= 5 {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    false
 }
 
 /// It ignores the request to stop, and what it started holds the output.
