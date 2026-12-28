@@ -24,6 +24,8 @@ pub const MOST: usize = 200_000;
 /// The largest answer with documents, and the largest of any other kind, in bytes and after unpacking.
 const LARGE: u64 = 256 * 1024 * 1024;
 const SMALL: u64 = 64 * 1024;
+/// The largest answer to a write. It has the row of the document, and a row can have a long excerpt.
+const ROW: u64 = 8 * 1024 * 1024;
 
 pub const NEEDS_READ: &str = "The token was refused. It may be an add-only token: this command needs one that reads. Make one in Settings → API tokens.";
 const REFUSED: &str = "The token was refused. It is wrong, or somebody revoked it. Make a new one in Settings → API tokens.";
@@ -153,7 +155,7 @@ impl Client {
         let status = answer.status();
         let is_html = answer.headers().get(CONTENT_TYPE).and_then(|t| t.to_str().ok()).is_some_and(|t| t.starts_with("text/html"));
         if status.is_success() {
-            let text = self.read(answer, if needs == Needs::Read { LARGE } else { SMALL })?;
+            let text = self.read(answer, if needs == Needs::Read { LARGE } else { ROW })?;
             return serde_json::from_slice(&text).map_err(|_| self.not_margin());
         }
         // A long error is no message for people. The status still says enough.
