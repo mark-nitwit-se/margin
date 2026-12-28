@@ -2,7 +2,7 @@
 # Never on a plain push:
 #   - a tag v* builds and publishes: the tag, and `latest` (not for a tag with a hyphen, such as v1.0.0-rc1)
 #   - by hand it only builds, unless "publish" is ticked. Then it publishes the short commit as the tag.
-# A package that is public once can never be private again. See "Publish the image" in README.md.
+# A package that is public once can never be private again. See "Publish the image" in docs/DEVELOPMENT.md.
 name: Image
 
 on:
