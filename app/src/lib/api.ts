@@ -2,7 +2,7 @@ import { connection } from './connection.svelte';
 import { copy, NotHere } from './copy';
 import { PDF } from './files';
 import { NOT_YET, Order, type Flush } from './order';
-import { cleanTags, frequencyOf, inScope, metadataProblem, markRange, scopeOfBulk, scopeOfList, storedReview, tagChange, waiting, type Change, type MarkRange, type NewHighlight, type QueueRequest, type Scope } from './queue';
+import { frequencyOf, inScope, metadataProblem, markRange, rowOfNew, scopeOfBulk, scopeOfList, storedReview, tagChange, waiting, type Change, type MarkRange, type NewHighlight, type QueueRequest, type Scope } from './queue';
 import { ApiError, isAnswer, OfflineError, Requests } from './requests';
 import { shareLink, type SharePreview } from './shares';
 import type {
@@ -128,12 +128,6 @@ const topicPath = (name: string) => `/topics/${name.split('/').map(encodeURIComp
 
 /** The row in this answer, with the changes on top that still wait here. A server from before it gave the row has none: the next sync brings it. */
 const withRow = ({ document, ...done }: OrganizeDone): OrganizeDone => ({ ...done, document: document && copy.holds ? copy.withChanges(document) : document });
-
-/** What the server answers to a new highlight. */
-export function madeOf(docId: string, id: string, { text, note, color, tags, start_offset, end_offset, page, text_page, image, review }: NewHighlight): Highlight {
-  const at = new Date().toISOString();
-  return { id, doc_id: docId, text, note: note ?? null, color: color ?? 'yellow', tags: cleanTags(tags ?? []), start_offset, end_offset, page: page ?? null, text_page: text_page ?? null, image: image ?? null, review: storedReview(review), created_at: at, updated_at: at };
-}
 
 /** Ends when the user waits for nothing of the server, or after some seconds. What comes in the background waits for this. */
 export const whenQuiet = () => requests.whenQuiet();
@@ -348,7 +342,7 @@ export const api = {
     canWait(
       { kind: 'highlight', target: id, doc: docId, body, replaces },
       (signal) => change<Highlight>('POST', `/documents/${docId}/highlights`, { ...body, id }, signal),
-      () => madeOf(docId, id, body),
+      () => rowOfNew(id, docId, body, new Date().toISOString()),
     ),
   /** `h` is the highlight as the user saw it. */
   updateHighlight: (h: Highlight, { range, review, ...patch }: { color?: string; tags?: string[]; range?: MarkRange; review?: Frequency }) => {

@@ -23,7 +23,7 @@ import type { Changed } from './syncrules';
 import { DailyReview, type ReviewShown } from './review';
 import { MAX_TEMPLATE, unixLines } from './template';
 import { applyTheme, readTheme } from './theme';
-import { closePdfPrint, documents, parseAccountLink, today } from './util';
+import { closePdfPrint, copyText, documents, parseAccountLink, today } from './util';
 
 const CONN_KEY = 'margin.connection';
 
@@ -2033,6 +2033,12 @@ class AppState {
       if (e instanceof StuckError) return this.sayStuck(`Not undone: ${last.label}. ${e.message}`);
       this.toast(`Not undone: ${last.label}. ${(e as Error).message}`, 'error', () => this.undo());
     }
+  }
+
+  /** Copies a text, and says that. */
+  async copyText(text: string, done = 'Copied') {
+    if (await copyText(text)) this.toast(done);
+    else this.toast('Margin could not copy the text.', 'error');
   }
 
   toast(text: string, kind: 'info' | 'error' = 'info', undo?: () => void, action?: Toast['action']) {

@@ -2,6 +2,7 @@ import { api, ApiError, isAnswer, isSessionError, settled } from './api';
 import { connection } from './connection.svelte';
 import { copy } from './copy';
 import { noteKey } from './local';
+import type { Marks } from './marks';
 import { app } from './state.svelte';
 import type { Doc, Highlight } from './types';
 import { copyText } from './util';
@@ -46,3 +47,7 @@ export async function saveNote<K extends 'document' | 'highlight'>(kind: K, of: 
     if (!copy.ready || isAnswer(e)) app.error(e);
   }
 }
+
+/** The same for a highlight of the open document. */
+export const saveMarkNote = (marks: Marks, of: string, text: string, base: string) =>
+  saveNote('highlight', of, text, base, ({ note, updated_at }) => marks.patch(of, { note, updated_at }));

@@ -1,6 +1,10 @@
 import type { Highlight } from './types';
 import type { FlatText, Span } from './words.ts';
 
+/** The colours that the user can choose. The server takes any text for one, so `Highlight.color` can be another. */
+export const COLORS = ['yellow', 'green', 'blue', 'pink'] as const;
+export type Color = (typeof COLORS)[number];
+
 /**
  * Highlights are stored as character offsets into the text content of the article.
  * Saved documents are never parsed again, so the offsets stay valid.

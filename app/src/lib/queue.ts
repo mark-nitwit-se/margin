@@ -34,6 +34,24 @@ export interface NewHighlight {
   feed_text?: boolean;
 }
 
+/** The row of a new highlight, from the time when the user made it until the one of the server is here. */
+export const rowOfNew = (id: string, docId: string, { text, note, color, tags, start_offset, end_offset, page, text_page, image, review }: NewHighlight, at: string): Highlight => ({
+  id,
+  doc_id: docId,
+  text,
+  note: note ?? null,
+  color: color ?? 'yellow',
+  tags: cleanTags(tags ?? []),
+  start_offset,
+  end_offset,
+  page: page ?? null,
+  text_page: text_page ?? null,
+  image: image ?? null,
+  review: storedReview(review),
+  created_at: at,
+  updated_at: at,
+});
+
 /** Where a highlight of text is, with its words. All of it goes to the server together. */
 export interface MarkRange {
   start_offset: number;
@@ -473,15 +491,13 @@ export function apply(library: Library, queue: Queued[], drafts: Iterable<[strin
       case 'trash':
         if (d && (d.deleted_at !== null) !== e.trashed) d.deleted_at = e.trashed ? e.at : null;
         break;
-      case 'highlight': {
+      case 'highlight':
         // The row of the server can be here already.
         if (h) break;
-        const { text, note, color, tags, start_offset, end_offset, page, text_page, image, review } = e.body;
-        highlights.set(e.target, { id: e.target, doc_id: e.doc, text, note: note ?? null, color: color ?? 'yellow', tags: cleanTags(tags ?? []), start_offset, end_offset, page: page ?? null, text_page: text_page ?? null, image: image ?? null, review: storedReview(review), created_at: e.at, updated_at: e.at });
+        highlights.set(e.target, rowOfNew(e.target, e.doc, e.body, e.at));
         if (d) d.highlight_count++;
         touch(d, e.at);
         break;
-      }
       case 'mark':
         if (!h) break;
         if (e.color !== undefined) h.color = e.color;

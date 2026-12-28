@@ -1,52 +1,47 @@
 <script lang="ts">
   import { flushSync, onMount, tick, untrack } from 'svelte';
-  import { api, ApiError, isSessionError, madeOf } from '../lib/api';
+  import { api, ApiError, isSessionError } from '../lib/api';
   import { connection } from '../lib/connection.svelte';
   import { copy as localCopy, NotHere } from '../lib/copy';
   import { anchorAt, anchorsIn, boxOf, elementAt, flowBoxes, gapsIn, topOfAnchor, type Anchor, type Anchors, type Box } from '../lib/anchor';
   import { ArticleFinder, isFindSelection, NOTHING, rangeOf, type Finder, type FindState } from '../lib/find';
-  import { addressOfImage, byPosition, elementOffsets, flatText, imageText, pageOfOffset, paint, rangeOffsets, spanOf, textMarksIn, type Flat } from '../lib/highlight';
+  import { addressOfImage, elementOffsets, flatText, imageText, pageOfOffset, paint, rangeOffsets, spanOf, textMarksIn, type Flat } from '../lib/highlight';
   import { adoptCopies, prepareArticle, StoredImages } from '../lib/images';
   import { narrow, phone, shortBar, tightBar } from '../lib/layout.svelte';
+  import { Marks } from '../lib/marks';
   import type { PageAnchor } from '../lib/pdftext';
   import { player } from '../lib/player.svelte';
   import { followTop, offsetOf, sentenceAt, startsAtPicked, type Utterance } from '../lib/speech';
   import { firstSentence, markSpoken, readAloud, spokenRange, type Spoken } from '../lib/spoken';
-  import { between, clickEdge, edgeAt, fits, LAYOUTS, linesOf, nextLayout, pageAt, pageAtMiddle, pageCount, pageTops, pressEdge, reachesLast, sheetOf, swipeOf, TWO_COLUMNS, unread, wheelPixels, wheelTurn, type Clicks, type Lines, type Sheet, type Wheel } from '../lib/pages';
+  import { between, clickEdge, edgeAt, fits, linesOf, nextLayout, pageAt, pageAtMiddle, pageCount, pageTops, pressEdge, reachesLast, sheetOf, swipeOf, TWO_COLUMNS, unread, wheelPixels, wheelTurn, type Clicks, type Lines, type Sheet, type Wheel } from '../lib/pages';
   import { atTheEnd, FAR, farOf, heardPlace, isSummary, spokenPlace, placeAfterAnswer, placeOf, placeToSave, readPage, readUpTo, renew, runFrom, SAME_PLACE, screenOf, STAY, topOf, visit, type Gap, type Run, type Visits } from '../lib/place';
   import { mapOf, mostlyEmpty, screenInPages, toPages, toText, type PlaceMap } from '../lib/textplace';
-  import { applyTags, FREQUENCIES, markRange, mergedReview, newId, tagChange, type MarkRange, type NewHighlight } from '../lib/queue';
   import { endMoving, lineAt, offsetAt, showMoving } from '../lib/range';
   import { isFindKey, isPrintKey, readRangeKey } from '../lib/shortcuts';
-  import { app, LOCATION_LABEL, withTimeout, type OpenReader } from '../lib/state.svelte';
+  import { app, withTimeout, type OpenReader } from '../lib/state.svelte';
   import { noteKey } from '../lib/local';
-  import { saveNote } from '../lib/notes';
-  import { notebook } from '../lib/template';
-  import { afterSync, furthestOf, mergeDocument, mergeHighlights, type Changed } from '../lib/syncrules';
-  import type { Doc, Frequency, Highlight, Layout, Location, PdfMode } from '../lib/types';
-  import { rangeBack, roomFor, textOf, Words, type Side, type Span } from '../lib/words';
-  import { closePdfPrint, printBegins, copyText, isTyping, MAC, openExternal, PRINT_KEY, printPage, printPdf, publishedInWords, readingTime, relativeDate, saveFile } from '../lib/util';
+  import { afterSync, furthestOf, mergeDocument, type Changed } from '../lib/syncrules';
+  import type { Doc, Highlight, Layout, Location, PdfMode } from '../lib/types';
+  import { roomFor, textOf, Words, type Side, type Span } from '../lib/words';
+  import { closePdfPrint, printBegins, isTyping, MAC, openExternal, PRINT_KEY, printPage, printPdf, publishedInWords, readingTime, saveFile } from '../lib/util';
   import {
-    Archive, ArrowDown, ArrowDownToLine, FileText, LetterText, ArrowLeft, ArrowUp, ALargeSmall, ChevronLeft, ChevronRight, Clock, Copy, Download, Ellipsis, ExternalLink, Globe, Headphones, Highlighter, Inbox, Info, LoaderCircle, Minus, NotebookPen, Pencil, Plus, Printer, RotateCw, Search, Share2, Star, Tag, Trash2,
-    TriangleAlert, Heart, Undo2, X, ZoomIn, ZoomOut,
+    Archive, ArrowDown, ArrowDownToLine, FileText, LetterText, ArrowLeft, ArrowUp, ChevronLeft, ChevronRight, Clock, ExternalLink, Globe, Headphones, Highlighter, Inbox, Info, LoaderCircle, NotebookPen,
+    Printer, RotateCw, Search, Share2, Star, Trash2, TriangleAlert, Heart, Undo2, X, ZoomIn, ZoomOut,
   } from '@lucide/svelte';
+  import AppearanceMenu from './AppearanceMenu.svelte';
   import FindBar from './FindBar.svelte';
-  import HighlightImage from './HighlightImage.svelte';
-  import HighlightTags from './HighlightTags.svelte';
+  import HighlightPopover from './HighlightPopover.svelte';
   import ListenBar from './ListenBar.svelte';
-  import NoteField from './NoteField.svelte';
-  import OrganizeInfo from './OrganizeInfo.svelte';
-  import TagEditor from './TagEditor.svelte';
-  import ThemeChoice from './ThemeChoice.svelte';
   import PdfView from './PdfView.svelte';
+  import ReaderPanel from './ReaderPanel.svelte';
 
   let { id }: { id: string } = $props();
 
-  const COLORS = ['yellow', 'green', 'blue', 'pink'];
   const moveIcons: Record<Location, typeof Inbox> = { inbox: Inbox, later: Clock, shortlist: Star, archive: Archive, feed: Inbox };
 
   let doc = $state<Doc | null>(null);
-  let highlights = $state<Highlight[]>([]);
+  /** What `marks` shows. */
+  let highlights = $state.raw<Highlight[]>([]);
   let error = $state.raw<{ title: string; text: string } | null>(null);
   let pdfData = $state.raw<ArrayBuffer | null>(null);
   /** The same file for the next time that the pages show, because the viewer takes the bytes that it gets. */
@@ -116,11 +111,6 @@
   /** The last time of a key, the wheel or a finger, and whether a button of the mouse is down, as on the scroll bar. */
   let lastInput = -Infinity;
   let pressed = false;
-  /** When the user made, changed or deleted a highlight, by its id. */
-  const touched = new Map<string, number>();
-  /** The new highlights whose request has no answer yet, and those that they replace. */
-  const making = new Set<string>();
-  const touchedSince = (time: number) => new Set([...making, ...[...touched].filter(([, at]) => at >= time).map(([id]) => id)]);
   let saveTimer: ReturnType<typeof setTimeout> | undefined;
   /** True while the reader waits for the full article of a feed item. */
   let loadingFull = $state(false);
@@ -192,10 +182,10 @@
       back,
       noteSent,
       markSet: (hid, values) => {
-        if (highlights.some((h) => h.id === hid)) showChange(hid, values);
+        if (marks.find(hid)) marks.patch(hid, values);
       },
       rangeSet: (hid, range) => {
-        if (highlights.some((h) => h.id === hid)) showRange(hid, range);
+        if (marks.find(hid)) marks.showRange(hid, range);
       },
     };
     app.reader = handle;
@@ -207,6 +197,7 @@
       markSpoken(null);
       endRange(ranging?.by === 'key');
       closed = true;
+      marks.close();
       if (app.reader === handle) app.reader = null;
       if (localCopy.reading === id) localCopy.reading = null;
       storedImages.close();
@@ -237,7 +228,7 @@
       if (local) reached = local.read;
       summary = !!local?.row && isSummary(local.row);
       if (local?.kept && local.row?.status === 'ready' && (local.row.category !== 'pdf' || local.kept.content_html) && !settled) {
-        highlights = local.highlights;
+        marks.open(local.highlights);
         doc = local.kept;
         openView();
         progress = doc.reading_progress;
@@ -247,7 +238,7 @@
     try {
       const [d, hl] = await answer;
       if (closed) return;
-      showHighlights(hl, start);
+      marks.take(hl, start);
       const shown = doc;
       const sameText = !!shown && shown.status === d.status && shown.content_html === d.content_html;
       const place = placeAfterAnswer({ moved, summary, same: sameText && progress === d.reading_progress }, d);
@@ -327,7 +318,7 @@
   let askedMark = app.takeAskedHighlight();
   /** `answered`: these are the highlights of the server. Those of the copy can be without it. */
   async function showAsked(answered: boolean) {
-    const h = highlights.find((x) => x.id === askedMark);
+    const h = marks.find(askedMark);
     if (h || answered) askedMark = null;
     if (!h) return;
     // The text view of a PDF does not wait for its file.
@@ -467,12 +458,6 @@
   const screenHere = (waiting: Gap[]) =>
     screenInPages(currentMap(), placeOf(sheet ? pageTop : scrollEl!.scrollTop, way(), waiting), screenOf(scrollEl!.clientHeight, way(), waiting));
 
-  /** Takes the highlights of an answer. The article is painted again only if one is different. */
-  function showHighlights(answer: Highlight[], since: number) {
-    const merged = mergeHighlights(highlights, answer, touchedSince(since));
-    if (merged !== highlights) highlights = [...merged].sort(byPosition);
-  }
-
   /** The connection is there again. The server hears that the document is open, and has what was missing. */
   async function back() {
     if (pdfView?.waitsForViewer()) pdfTry++;
@@ -488,16 +473,14 @@
   }
 
   function noteSent(kind: 'document' | 'highlight', of: string, note: string) {
-    if (kind === 'highlight') {
-      touched.set(of, Date.now());
-      highlights = highlights.map((h) => (h.id === of ? { ...h, note: note || null } : h));
-    } else if (doc?.id === of) doc.note = note || null;
+    if (kind === 'highlight') marks.patch(of, { note: note || null });
+    else if (doc?.id === of) doc.note = note || null;
   }
 
   /** Shows what another device changed. */
   async function synced(changed: Changed) {
-    const { documents, highlights: marks, deleted } = changed;
-    const mine = changed.everything || documents.includes(id) || deleted.documents.includes(id) || marks.some((h) => h.doc_id === id) || highlights.some((h) => deleted.highlights.includes(h.id));
+    const { documents, highlights: news, deleted } = changed;
+    const mine = changed.everything || documents.includes(id) || deleted.documents.includes(id) || news.some((h) => h.doc_id === id) || highlights.some((h) => deleted.highlights.includes(h.id));
     if (!doc || !mine) return;
     const local = await localCopy.forReader(id).catch(() => null);
     if (closed || !doc || !local) return;
@@ -516,7 +499,7 @@
       Object.assign(doc, fields);
     }
     // The copy can be from just before the last change here.
-    showHighlights(fresh, Date.now() - 10_000);
+    marks.take(fresh, Date.now() - 10_000);
     settleDrafts();
   }
 
@@ -1745,87 +1728,39 @@
   let flat: Flat | null = null;
   const textNow = () => (flat ??= flatText(articleEl!));
 
-  /**
-   * `page` is set for the pages of a PDF: offsets are then into that page's text, and only highlights on the same page merge. In the text
-   * of a PDF the page is only for the order and the label.
-   */
-  async function addHighlight(o: { start: number; end: number; page?: number; text?: string }) {
-    // A new highlight that touches existing highlights merges with them. An image stays one of its own.
-    const page = o.page ?? null;
-    const touching = textMarksIn(highlights, o, { page, touching: true });
-    const start = Math.min(o.start, ...touching.map((h) => h.start_offset));
-    const end = Math.max(o.end, ...touching.map((h) => h.end_offset));
-    const note = touching.map((h) => draftOf('highlight', h.id)?.text ?? h.note).filter(Boolean).join('\n') || undefined;
-    const text = page === null ? textOf(textNow(), { start, end }) : (pdfView?.pageText(page, start, end) ?? o.text ?? '');
-    if (!text.trim()) return;
-    const tags = [...new Set(touching.flatMap((h) => h.tags))];
-    const text_page = (textView && articleEl && pageOfOffset(textNow(), start)) || undefined;
-    const body = { text, start_offset: start, end_offset: end, page: page ?? undefined, text_page, note, color: touching[0]?.color, review: mergedReview(touching), tags, feed_text: feedText };
-    return makeHighlight(body, touching);
-  }
+  /** Every change of the highlights. This component says where in the text it is. */
+  const marks = new Marks(untrack(() => id), {
+    add: api.addHighlight,
+    update: api.updateHighlight,
+    remove: api.removeHighlight,
+    load: api.highlights,
+    mayChange: () => connection.mayChange(true),
+    waits: () => connection.offline || localCopy.holds,
+    draft: (hid) => draftOf('highlight', hid)?.text,
+    forgetDraft: (hid) => localCopy.setDraft(noteKey('highlight', hid), null),
+    error: (e) => app.error(e),
+    pushUndo: (label, run) => app.pushUndo(label, run, true),
+    show: (list) => (highlights = list),
+    made: (hid) => (lastMade = hid),
+    moved: () => tick().then(replacePopover),
+    tagsChanged: () => app.loadHighlightTags(),
+    // The full article arrived in the meantime, or a new text of the PDF.
+    textIsOld: (what) => (what === 'range' || doc?.category === 'pdf' ? load() : showFullText()).catch(() => {}),
+    rangeSet: (hid, range) => app.reader?.rangeSet(hid, range),
+  });
 
-  /** `touching`: the highlights that the new one takes the place of. */
-  async function makeHighlight(body: NewHighlight, touching: Highlight[] = []) {
-    const hid = newId();
-    const old = touching.map((h) => h.id);
-    const changing = [hid, ...old];
-    // The mark is there before the answer. Without it, the user would select the text again.
-    for (const x of changing) making.add(x);
-    highlights = [...highlights.filter((h) => !old.includes(h.id)), madeOf(id, hid, body)].sort(byPosition);
-    lastMade = hid;
-    const putBack = (list: Highlight[]) => (highlights = [...highlights, ...list.filter((h) => !highlights.some((x) => x.id === h.id))].sort(byPosition));
-    try {
-      const { created_at, updated_at } = await api.addHighlight(id, hid, body, old);
-      showChange(hid, { created_at, updated_at });
-      for (const h of touching) {
-        try {
-          await api.removeHighlight(h);
-          // Its note is in the new one.
-          localCopy.setDraft(noteKey('highlight', h.id), null);
-        } catch (e) {
-          // One that is gone already is fine.
-          if (e instanceof ApiError && e.status === 404) continue;
-          putBack([h]);
-          app.error(e);
-        }
-      }
-      return highlights.find((h) => h.id === hid);
-    } catch (e) {
-      highlights = highlights.filter((h) => h.id !== hid);
-      putBack(touching);
-      app.error(e);
-      // The full article arrived in the meantime, or a new text of the PDF, so the offsets were those of the old text.
-      if (e instanceof ApiError && e.status === 409) (doc?.category === 'pdf' ? load() : showFullText()).catch(() => {});
-    } finally {
-      for (const x of changing) {
-        making.delete(x);
-        touched.set(x, Date.now());
-      }
-    }
-  }
+  /** `page` is set for the pages of a PDF, and `text` is then what the user selected. */
+  const addHighlight = (o: { start: number; end: number; page?: number; text?: string }) =>
+    marks.add(o, {
+      textOf: (span) => (o.page === undefined ? textOf(textNow(), span) : (pdfView?.pageText(o.page, span.start, span.end) ?? o.text ?? '')),
+      pageOf: (start) => (textView && articleEl ? pageOfOffset(textNow(), start) : null),
+    }, feedText);
 
-  async function removeHighlight(h: Highlight) {
-    if (!connection.mayChange(true)) return;
-    popover = null;
-    touched.set(h.id, Date.now());
-    highlights = highlights.filter((x) => x.id !== h.id);
-    try {
-      await api.removeHighlight(h);
-      localCopy.setDraft(noteKey('highlight', h.id), null);
-    } catch (e) {
-      app.error(e);
-      // It is still there. A highlight that is gone on the server too does not come back.
-      if (!(e instanceof ApiError && e.status === 404) && !highlights.some((x) => x.id === h.id)) highlights = [...highlights, h].sort(byPosition);
-    }
-  }
-
-  async function setColor(h: Highlight, color: string) {
-    try {
-      const { updated_at } = await api.updateHighlight(h, { color });
-      showChange(h.id, { updated_at, color });
-    } catch (e) {
-      app.error(e);
-    }
+  function removeHighlight(h: Highlight) {
+    const removed = marks.remove(h);
+    // Offline without a copy, it is still there.
+    if (!marks.find(h.id)) popover = null;
+    return removed;
   }
 
   // ------------------------------------------------------------ the range of a highlight
@@ -1884,7 +1819,7 @@
 
   /** Shows the range that the user has moved to, without a change of the article. */
   function drawRange() {
-    const h = ranging && highlights.find((x) => x.id === ranging!.hid);
+    const h = marks.find(ranging?.hid);
     const range = h && articleEl && rangeOf(textNow().pieces, ranging!.span);
     if (range) showMoving(articleEl!, h.id, range, h.color);
   }
@@ -1949,8 +1884,8 @@
     const { hid, span } = ranging;
     ranging = null;
     endMoving(articleEl);
-    const h = highlights.find((x) => x.id === hid);
-    if (save && h && flat && (span.start !== h.start_offset || span.end !== h.end_offset)) saveRange(h, span, flat);
+    const h = marks.find(hid);
+    if (save && h && flat && (span.start !== h.start_offset || span.end !== h.end_offset)) marks.setRange(h, span, flat, textView);
     else placeGrips();
   }
 
@@ -1961,61 +1896,6 @@
     // Another device deleted it, and the handle went with it. No release comes any more.
     else if (grab && !open) grab = null;
   });
-
-  function showRange(hid: string, range: MarkRange) {
-    showChange(hid, { text_page: null, ...range });
-    highlights = [...highlights].sort(byPosition);
-    if (!closed) tick().then(replacePopover);
-  }
-
-  async function saveRange(h: Highlight, span: Span, text: Flat) {
-    const old = $state.snapshot(h);
-    const before = markRange(old);
-    const range: MarkRange = { start_offset: span.start, end_offset: span.end, text: textOf(text, span), ...(textView && { text_page: pageOfOffset(text, span.start) ?? undefined }) };
-    // Without the nodes, because an undo can come much later.
-    const was = { text: text.text, breaks: text.breaks, pages: text.pages };
-    making.add(h.id);
-    showRange(h.id, range);
-    try {
-      const saved = await api.updateHighlight(old, { range });
-      // An older server does not know the range, and leaves it out.
-      if (saved.start_offset !== range.start_offset || saved.end_offset !== range.end_offset) throw new Error('This server cannot change a highlight yet.');
-      showChange(h.id, { updated_at: saved.updated_at });
-      const undo = () => undoRange(old.doc_id, old.id, before, was);
-      app.pushUndo('Highlight changed', undo, true);
-    } catch (e) {
-      const now = highlights.find((x) => x.id === old.id);
-      if (now?.start_offset === span.start && now.end_offset === span.end) showRange(old.id, before);
-      app.error(e);
-      // The text of the PDF was made again.
-      if (!closed && e instanceof ApiError && e.status === 409) load().catch(() => {});
-    } finally {
-      making.delete(old.id);
-      touched.set(old.id, Date.now());
-    }
-  }
-
-  /** The document can be closed by now, or open again. Answers what to say, if not all of the old range came back. */
-  async function undoRange(docId: string, hid: string, before: MarkRange, text: Pick<Flat, 'text' | 'breaks' | 'pages'>): Promise<string | void> {
-    const gone = 'This highlight is gone.';
-    const notThere = (e: unknown) => e instanceof ApiError && e.status === 404;
-    const list = !closed && id === docId ? highlights : await api.highlights(docId).catch((e) => (notThere(e) ? [] : Promise.reject(e)));
-    const now = list.find((h) => h.id === hid);
-    if (!now) return gone;
-    const others = list.filter((h) => h.id !== hid && !h.image && h.page == null).map(spanOf);
-    const span = rangeBack(text, spanOf(before), spanOf(now), others);
-    if (!span) return 'Nothing changed. Another highlight is there now.';
-    const whole = span.start === before.start_offset && span.end === before.end_offset;
-    const range: MarkRange = whole ? before : { start_offset: span.start, end_offset: span.end, text: textOf(text, span), ...(before.text_page && { text_page: pageOfOffset(text, span.start) ?? undefined }) };
-    try {
-      await api.updateHighlight($state.snapshot(now), { range });
-    } catch (e) {
-      if (notThere(e)) return gone;
-      throw e;
-    }
-    app.reader?.rangeSet(hid, range);
-    if (!whole) return 'Undone up to the next highlight.';
-  }
 
   // ------------------------------------------------------------ images
 
@@ -2063,41 +1943,7 @@
     const image = addressOfImage(img);
     const at = textNow().images.find((i) => i.img === img)?.at;
     if (!image || at === undefined) return;
-    return makeHighlight({ text: imageText(img), start_offset: at, end_offset: at, image, feed_text: feedText });
-  }
-
-  /** Only what a request changed. Its answer can be older than another change, such as new tags. */
-  function showChange(hid: string, changed: Partial<Highlight>) {
-    touched.set(hid, Date.now());
-    highlights = highlights.map((x) => (x.id === hid ? { ...x, ...changed } : x));
-  }
-
-  /** The last tags of each highlight that were sent. */
-  const sentTags = new Map<string, string[]>();
-  let tagSaves: Promise<unknown> = Promise.resolve();
-
-  /** Shows the new tags at once, so that a second tag adds to the first one, and saves them in the same order. */
-  function setHighlightTags(h: Highlight, tags: string[]) {
-    if (!connection.mayChange(true)) return;
-    touched.set(h.id, Date.now());
-    // What was on the screen, which a sync can have changed since the last time. Only the difference is sent.
-    const before = $state.snapshot(h.tags);
-    const { add, remove } = tagChange(before, tags);
-    const show = (change: (tags: string[]) => string[]) => (highlights = highlights.map((x) => (x.id === h.id ? { ...x, tags: change(x.tags) } : x)));
-    sentTags.set(h.id, tags);
-    show(() => tags);
-    tagSaves = tagSaves.then(async () => {
-      try {
-        const updated = await api.updateHighlight({ ...h, tags: before }, { tags });
-        touched.set(h.id, Date.now());
-        // The server can know tags of another device. This one alone cannot.
-        if (sentTags.get(h.id) === tags && !connection.offline && !localCopy.holds) show(() => updated.tags);
-        if (!closed) await app.loadHighlightTags();
-      } catch (e) {
-        show((now) => applyTags(now, { add: remove, remove: add }));
-        app.error(e);
-      }
-    });
+    return marks.addImage(image, at, imageText(img), feedText);
   }
 
   /** Opens the tags of a highlight in the Notebook. */
@@ -2135,7 +1981,7 @@
       return;
     }
     const known = popover?.hid ?? madeInView();
-    if (known && highlights.some((h) => h.id === known)) return tagHighlight(known);
+    if (known && marks.find(known)) return tagHighlight(known);
     const focused = focusedHighlights();
     if (!focused) return setPanel('notebook');
     const h = focused.over[0] ?? (await focused.make());
@@ -2154,7 +2000,7 @@
     const c = scrollEl.getBoundingClientRect();
     const m = pdfPages ? mark.getBoundingClientRect() : (partInView(hid) ?? mark.getBoundingClientRect());
     // The handles have their place between the text and the popover.
-    const gap = canRange(highlights.find((h) => h.id === hid)) ? 22 : 8;
+    const gap = canRange(marks.find(hid)) ? 22 : 8;
     popover = {
       hid,
       x: Math.max(8, Math.min(m.left - c.left, scrollEl.clientWidth - 308)) + scrollEl.scrollLeft,
@@ -2555,7 +2401,7 @@
 
   const toTextView = (why: string) => app.toast(why, 'info', undefined, { label: 'Show the text', run: () => !closed && showPdf('text') });
 
-  // ------------------------------------------------------------ panel actions
+  // ------------------------------------------------------------ drafts of notes
 
   const draftOf = (kind: 'document' | 'highlight', of: string) => localCopy.drafts.get(noteKey(kind, of));
 
@@ -2563,55 +2409,6 @@
   function settleDrafts() {
     if (doc && draftOf('document', id)?.text === (doc.note ?? '')) localCopy.setDraft(noteKey('document', id), null);
     for (const h of highlights) if (draftOf('highlight', h.id)?.text === (h.note ?? '')) localCopy.setDraft(noteKey('highlight', h.id), null);
-  }
-
-  const saveDocumentNote = (of: string, note: string, base: string) =>
-    saveNote('document', of, note, base, (updated) => {
-      takeFields(updated);
-      app.patchLocal(updated);
-    }, async () => doc?.id === of && doc.status !== 'ready' && leaveGone());
-  const saveHighlightNote = (of: string, note: string, base: string) => saveNote('highlight', of, note, base, ({ note, updated_at }) => showChange(of, { note, updated_at }));
-
-  /** The title and the author can be edited in the panel too. */
-  async function editField(input: HTMLInputElement, field: 'title' | 'author') {
-    const value = input.value;
-    // A document always has a title.
-    if (doc && (field === 'author' || value.trim())) {
-      try {
-        await app.saveMetadata(doc, { [field]: value });
-      } catch (e) {
-        app.error(e);
-      }
-    }
-    // Shows what is stored, also after an error. Not when the user types again already.
-    if (input.value === value) input.value = doc?.[field] ?? '';
-  }
-
-  async function setTags(tags: string[]) {
-    if (!doc) return;
-    const updated = await app.setTags(doc, tags);
-    if (updated) takeFields(updated);
-  }
-
-  /** In the format of the user. If that does not work, the user hears about it and has the built-in one. */
-  function markdown() {
-    if (!doc) return '';
-    const { text, failed } = notebook(s.notebookTemplate, doc, highlights);
-    if (failed) app.toast('Your notebook template did not work, so this is the built-in format. See "Format of a notebook" in Settings.', 'error');
-    return text;
-  }
-
-  async function copy(text: string, done: string) {
-    if (await copyText(text)) app.toast(done);
-    else app.toast('Margin could not copy the text.', 'error');
-  }
-
-  function copyNotebook() {
-    return copy(markdown(), 'Notebook copied as Markdown');
-  }
-
-  function downloadNotebook() {
-    saveFile(new Blob([markdown()], { type: 'text/markdown' }), `${doc?.title ?? 'notebook'}.md`);
   }
 
   // ------------------------------------------------------------ print
@@ -2755,10 +2552,6 @@
     for (const m of marks) m.classList.add('flash');
     setTimeout(() => marks.forEach((m) => m.classList.remove('flash')), 1200);
   }
-
-  function step(key: 'fontSize' | 'lineHeight' | 'width', delta: number, min: number, max: number) {
-    app.updateSettings({ [key]: Math.round(Math.max(min, Math.min(max, s[key] + delta)) * 100) / 100 });
-  }
 </script>
 
 <svelte:window onbeforeprint={onBeforePrint} onafterprint={() => onAfterPrint()} onkeydown={onKey} onfocus={() => onAfterPrint()} onkeyupcapture={() => (tabbing = false)} onkeydowncapture={onScrollKey} onwheelcapture={(e) => (onAfterPrint(true), onText(e))} ontouchmovecapture={onText} onpointerdowncapture={onPress} onpointerupcapture={() => (pressed = false)} onpointercancelcapture={() => (pressed = false)} onpointermovecapture={(e) => !e.buttons && (pressed = false)} />
@@ -2766,41 +2559,18 @@
 
 {#snippet highlightPopover()}
   {#if popover && active}
-    <!-- svelte-ignore a11y_no_static_element_interactions -->
-    <div class={['pop card', grab && ranging && 'away']} bind:this={popEl} style="left:{popover.x}px; top:{popover.y}px" onmouseup={(e) => e.stopPropagation()}>
-      {#key active.id}
-        <NoteField kind="highlight" of={active.id} stored={active.note} send={saveHighlightNote} rows={3} placeholder="Add a note…" bind:element={popNoteEl} ondone={() => (popover = null)} />
-      {/key}
-      <div class="pop-row">
-        {#each COLORS as c}
-          <button class={[`dot hl-${c}`, active.color === c && 'on']} aria-label={c} onclick={() => setColor(active!, c)}></button>
-        {/each}
-        <span class="pop-tools">
-          <button class="icon-btn" title={app.withKey('Tags', 'reading.highlightTags')} onclick={() => tagHighlight(active!.id)}><Tag size={14} /></button>
-          {#if imageLink}<button class="icon-btn" title="Open the link" onclick={() => openExternal(imageLink!)}><ExternalLink size={14} /></button>{/if}
-          <button class="icon-btn" title={active.image ? 'Copy the address' : 'Copy'} onclick={() => copy(active!.image ?? active!.text, 'Copied')}><Copy size={14} /></button>
-          <button class="icon-btn" title="Delete the highlight" onclick={() => removeHighlight(active!)}><Trash2 size={14} /></button>
-        </span>
-      </div>
-      {#if s.dailyReview}
-        <label class="pop-review">
-          Daily review
-          <select
-            class="input"
-            value={app.frequency(active)}
-            onchange={(e) => {
-              app.setFrequency(active!, e.currentTarget.value as Frequency);
-              // Offline without a copy, nothing changed.
-              e.currentTarget.value = app.frequency(active!);
-              // The keys of the reader work again.
-              e.currentTarget.blur();
-            }}
-          >
-            {#each Object.entries(FREQUENCIES) as [id, label] (id)}<option value={id}>{label}</option>{/each}
-          </select>
-        </label>
-      {/if}
-    </div>
+    <HighlightPopover
+      h={active}
+      at={popover}
+      away={!!grab && !!ranging}
+      {marks}
+      link={imageLink}
+      bind:element={popEl}
+      bind:noteEl={popNoteEl}
+      onclose={() => (popover = null)}
+      ontag={tagHighlight}
+      onremove={removeHighlight}
+    />
   {/if}
 {/snippet}
 
@@ -2835,48 +2605,9 @@
 {/snippet}
 
 {#snippet appearance()}
-  <div class="type-wrap">
-    <button class={['icon-btn', typeOpen && 'active']} title={shortBar.current ? 'More' : 'Appearance'} aria-expanded={typeOpen} onclick={toggleType}>
-      {#if shortBar.current}<Ellipsis size={18} />{:else}<ALargeSmall size={17} />{/if}
-    </button>
-    {#if typeOpen}
-      <div class="type card">
-        {#if shortBar.current && doc}{@render shortBarActions(doc)}{/if}
-        <ThemeChoice />
-        {#if isArticle}
-          <div class="seg" role="group" aria-label="Layout">
-            {#each Object.entries(LAYOUTS) as [layout, label] (layout)}
-              <button class={{ on: s.layout === layout }} aria-pressed={s.layout === layout} title={app.withKey('Layout', 'reading.layout')} onclick={() => setLayout(layout as Layout)}>{label}</button>
-            {/each}
-          </div>
-        {/if}
-        <div class="seg">
-          {#each ['serif', 'sans', 'mono'] as const as f}
-            <button class={{ on: s.font === f }} onclick={() => app.updateSettings({ font: f })}>{f === 'serif' ? 'Serif' : f === 'sans' ? 'Sans' : 'Mono'}</button>
-          {/each}
-        </div>
-        {#snippet stepper(label: string, value: string, key: 'fontSize' | 'lineHeight' | 'width', d: number, min: number, max: number)}
-          <div class="stepper">
-            <span>{label}</span>
-            <button class="icon-btn" title="Decrease" aria-label="Decrease {label.toLowerCase()}" onclick={() => step(key, -d, min, max)}><Minus size={13} /></button>
-            <b>{value}</b>
-            <button class="icon-btn" title="Increase" aria-label="Increase {label.toLowerCase()}" onclick={() => step(key, d, min, max)}><Plus size={13} /></button>
-          </div>
-        {/snippet}
-        {@render stepper('Font size', `${s.fontSize}`, 'fontSize', 1, 13, 30)}
-        {@render stepper('Line spacing', s.lineHeight.toFixed(1), 'lineHeight', 0.1, 1.2, 2.4)}
-        {@render stepper('Line width', `${s.width}`, 'width', 40, 480, 1000)}
-        <label class="toggle">
-          <input type="checkbox" checked={s.autoHighlight} onchange={(e) => {
-            app.updateSettings({ autoHighlight: e.currentTarget.checked });
-            // Offline, nothing changed.
-            e.currentTarget.checked = s.autoHighlight;
-          }} />
-          Highlight on selection
-        </label>
-      </div>
-    {/if}
-  </div>
+  <AppearanceMenu open={typeOpen} ontoggle={toggleType} pages={isArticle} onlayout={setLayout}>
+    {#if shortBar.current && doc}{@render shortBarActions(doc)}{/if}
+  </AppearanceMenu>
 {/snippet}
 
 <div class={['reader', panel && 'with-panel']} style:--bar="{barHeight}px">
@@ -2915,10 +2646,10 @@
             <button class={['icon-btn listen-btn', listening && 'active']} title={app.withKey(listenLabel, 'reading.listen')} aria-label={listenLabel} onclick={pressListen}><Headphones size={15} /></button>
           {/if}
           {#if canPrint}
-            <div class="type-wrap print-wrap">
+            <div class="menu-wrap print-wrap">
               <button class={['icon-btn', printOpen && 'active']} title="Print ({app.keyOf('reading.print') || PRINT_KEY})" aria-expanded={printOpen} onclick={() => (canPrint === 'article' && (textMarks.length || doc?.note) ? (printOpen = !printOpen) : print())}><Printer size={15} /></button>
               {#if printOpen}
-                <div class="type card more print-menu">
+                <div class="menu-card card more print-menu">
                   <button onclick={() => print()}>Print</button>
                   <button onclick={() => print(true)}>Print without annotations</button>
                 </div>
@@ -3119,112 +2850,24 @@
   {/if}
 
   {#if panel && doc}
-    <aside class="card">
-      <div class="tabs">
-        <button class={{ on: panel === 'info' }} onclick={() => setPanel('info')}>Info</button>
-        <button class={{ on: panel === 'notebook' }} onclick={() => setPanel('notebook')}>Notebook {highlights.length || ''}</button>
-        {#if narrow.current}<button class="icon-btn close" aria-label="Close the panel" onclick={() => setPanel(null)}><X size={17} /></button>{/if}
-      </div>
-      {#if panel === 'info'}
-        <div class="pane">
-          {#if app.canDescribe(doc)}<OrganizeInfo {doc} />{/if}
-          <label>
-            <span class="eyebrow">Title</span>
-            <input class="input" value={doc.title} disabled={!app.canEditMetadata(doc)} onchange={(e) => editField(e.currentTarget, 'title')} />
-          </label>
-          <label>
-            <span class="eyebrow">Author</span>
-            <input class="input" value={doc.author ?? ''} placeholder="Unknown" disabled={!app.canEditMetadata(doc)} onchange={(e) => editField(e.currentTarget, 'author')} />
-          </label>
-          {#if !doc.deleted_at}
-            <div class="edit">
-              <button class="btn" title={app.withKey('Edit metadata', 'reading.metadata')} disabled={!app.canEditMetadata(doc)} onclick={() => app.editMetadata(doc)}><Pencil size={13} /> Edit metadata</button>
-              <button class="btn" title={app.withKey('Share highlights', 'reading.share')} onclick={() => app.openShare(doc)}><Share2 size={13} /> Share highlights…</button>
-            </div>
-          {/if}
-          <div class="field">
-            <span class="eyebrow">Tags</span>
-            <TagEditor tags={doc.tags} onchange={setTags} bind:input={tagInput} />
-          </div>
-          <div>
-            <NoteField label="Document note" kind="document" of={id} stored={doc.note} send={saveDocumentNote} rows={4} placeholder="Your thoughts about this document…" bind:element={noteEl} />
-          </div>
-          <dl>
-            <dt>Location</dt>
-            <dd>{LOCATION_LABEL[doc.location]}</dd>
-            <dt>Type</dt>
-            <dd class="cap">{doc.category}</dd>
-            <dt>Saved</dt>
-            <dd>{new Date(doc.saved_at).toLocaleDateString(undefined, { dateStyle: 'medium' })} ({relativeDate(doc.saved_at)})</dd>
-            {#if doc.published_at}
-              <dt>Published</dt>
-              <dd>{publishedInWords(doc.published_at)}</dd>
-            {/if}
-            {#if doc.word_count}
-              <dt>Length</dt>
-              <dd>{doc.word_count.toLocaleString()} words · {readingTime(doc.word_count)}</dd>
-            {/if}
-            {#if doc.category === 'rss'}
-              <dt>Text</dt>
-              <dd>{feedText ? 'From the feed' : 'Full article'}</dd>
-            {/if}
-            {#if doc.images?.length}
-              <dt>Images</dt>
-              <dd>{doc.images.length} stored</dd>
-            {/if}
-            <dt>Progress</dt>
-            <dd>{Math.round(progress * 100)}%</dd>
-            {#if doc.url}
-              <dt>Address</dt>
-              <dd><button class="src" onclick={() => openExternal(doc!.url!)}>{doc.url}</button></dd>
-            {/if}
-            {#if doc.read_from}
-              <dt>Read from</dt>
-              <dd><button class="src" onclick={() => openExternal(doc!.read_from!)}>{doc.read_from}</button></dd>
-            {/if}
-          </dl>
-        </div>
-      {:else}
-        <div class="pane">
-          {#if highlights.length}
-            <div class="nb-actions">
-              <button class="btn" onclick={copyNotebook}><Copy size={13} /> Copy</button>
-              <button class="btn" onclick={downloadNotebook}><Download size={13} /> Markdown</button>
-            </div>
-          {/if}
-          {#each highlights as h (h.id)}
-            <div class="nb hl-{h.color}">
-              <button class="nb-text" onclick={() => jumpTo(h)}>
-                {#if h.image}<HighlightImage {h} images={doc.images} />{/if}
-                <span>{h.text}</span>
-              </button>
-              {#if doc.category === 'pdf'}<span class="nb-page">{h.page ? `Page ${h.page}` : h.text_page ? `Text, page ${h.text_page}` : 'Text'}</span>{/if}
-              <NoteField kind="highlight" of={h.id} stored={h.note} send={saveHighlightNote} rows={h.note ? Math.min(6, Math.ceil(h.note.length / 34)) : 1} placeholder="Add a note…" plain />
-              <HighlightTags
-                tags={h.tags}
-                editing={tagging === h.id}
-                onedit={() => tagHighlight(h.id)}
-                onchange={(tags) => setHighlightTags(h, tags)}
-                ondone={() => (tagging = null)}
-                bind:input={highlightTagInput}
-              />
-            </div>
-          {:else}
-            <div class="empty small">
-              <strong>No highlights</strong>
-              {#if pdfPages}
-                <span>Select text to highlight it.</span>
-              {:else}
-                <span>
-                  Select text to highlight it.
-                  {#if app.keyOf('reading.highlight')}Or use <kbd>↓</kbd> to move through paragraphs and press <kbd>{app.keyOf('reading.highlight')}</kbd>.{/if}
-                </span>
-              {/if}
-            </div>
-          {/each}
-        </div>
-      {/if}
-    </aside>
+    <ReaderPanel
+      {doc}
+      {marks}
+      {highlights}
+      {panel}
+      {feedText}
+      {progress}
+      {pdfPages}
+      bind:tagging
+      bind:noteEl
+      bind:tagInput
+      bind:highlightTagInput
+      onpanel={setPanel}
+      onjump={jumpTo}
+      ontag={tagHighlight}
+      ontake={takeFields}
+      ongone={leaveGone}
+    />
   {/if}
 </div>
 
@@ -3359,69 +3002,8 @@
   .jump button:hover {
     background: var(--accent-soft);
   }
-  .type-wrap {
-    position: relative;
-  }
-  .type {
-    position: absolute;
-    right: 0;
-    top: 36px;
-    z-index: 20;
-    width: 250px;
-    padding: 12px;
-    display: grid;
-    gap: 10px;
-    background: var(--panel-solid);
-    box-shadow: var(--shadow-menu);
-  }
-  .seg {
-    display: grid;
-    grid-auto-flow: column;
-    grid-auto-columns: 1fr;
-    padding: 2px;
-    border-radius: var(--radius-sm);
-    border: 1px solid var(--border);
-  }
-  .seg button {
-    height: 26px;
-    border-radius: 6px;
-    color: var(--muted);
-    font-weight: 600;
-  }
   .pdf-seg button {
     padding: 0 10px;
-  }
-  .seg button.on {
-    background: var(--accent);
-    color: var(--accent-ink);
-  }
-  .stepper {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-  }
-  .stepper span {
-    flex: 1;
-    color: var(--muted);
-  }
-  .stepper b {
-    width: 40px;
-    text-align: center;
-    font-variant-numeric: tabular-nums;
-  }
-  .stepper .icon-btn {
-    border: 1px solid var(--border);
-    width: 26px;
-    height: 26px;
-  }
-  .toggle {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    color: var(--muted);
-  }
-  .toggle input {
-    accent-color: var(--accent);
   }
   .zoom {
     display: flex;
@@ -3813,12 +3395,8 @@
     -webkit-touch-callout: none;
   }
   /* The text under it is what counts. The handle keeps the pointer. */
-  .grip.held,
-  .pop.away {
+  .grip.held {
     pointer-events: none;
-  }
-  .pop.away {
-    visibility: hidden;
   }
   .grip::before,
   .grip::after {
@@ -3875,146 +3453,6 @@
     border-left: 1px solid var(--border);
   }
 
-  .pop {
-    position: absolute;
-    z-index: 15;
-    width: 300px;
-    max-width: calc(100% - 16px);
-    padding: 9px;
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    gap: 7px;
-    background: var(--panel-solid);
-    box-shadow: var(--shadow-note);
-    border-color: var(--border-strong);
-  }
-  .pop-row {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 6px;
-  }
-  .pop-review {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    font-size: 12px;
-    color: var(--muted);
-  }
-  .pop-review .input {
-    flex: 1;
-    min-width: 0;
-    height: 30px;
-  }
-  /* They go to a line of their own together. */
-  .pop-tools {
-    display: flex;
-    gap: inherit;
-    margin-left: auto;
-  }
-  .dot {
-    width: 18px;
-    height: 18px;
-    border-radius: 50%;
-    background: var(--bar);
-    opacity: var(--dot-rest);
-    border: 2px solid transparent;
-  }
-  .dot.on {
-    opacity: 1;
-    border-color: var(--strong);
-  }
-
-  aside {
-    display: flex;
-    flex-direction: column;
-    min-height: 0;
-  }
-  .tabs {
-    display: flex;
-    gap: 4px;
-    padding: 9px 10px 0;
-    border-bottom: 1px solid var(--border);
-  }
-  .tabs button {
-    padding: 6px 10px 9px;
-    font-weight: 620;
-    color: var(--muted);
-    border-bottom: 2px solid transparent;
-    margin-bottom: -1px;
-  }
-  .tabs button.on {
-    color: var(--text);
-    border-color: var(--accent);
-  }
-  .pane {
-    flex: 1;
-    overflow-y: auto;
-    padding: 14px;
-    display: flex;
-    flex-direction: column;
-    gap: 14px;
-  }
-  label,
-  .field {
-    display: grid;
-    gap: 6px;
-  }
-  dl {
-    display: grid;
-    grid-template-columns: 76px minmax(0, 1fr);
-    gap: 8px 10px;
-    margin: 4px 0 0;
-    padding-top: 14px;
-    border-top: 1px solid var(--border);
-  }
-  dt {
-    color: var(--faint);
-  }
-  dd {
-    margin: 0;
-    color: var(--detail);
-    overflow-wrap: anywhere;
-  }
-  .edit {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-  }
-  .cap {
-    text-transform: capitalize;
-  }
-  .src {
-    color: var(--accent);
-    text-align: left;
-    overflow-wrap: anywhere;
-  }
-  .nb-actions {
-    display: flex;
-    gap: 6px;
-  }
-  .nb {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    gap: 6px;
-    padding-left: 11px;
-    border-left: 2.5px solid var(--bar);
-  }
-  .nb-text {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    gap: 6px;
-    text-align: left;
-    font-family: var(--serif);
-    font-size: 14.5px;
-    line-height: 1.45;
-    color: var(--excerpt);
-  }
-  .nb-page {
-    color: var(--faint);
-    font-size: 11.5px;
-    font-variant-numeric: tabular-nums;
-  }
   .icon-btn.retry {
     color: var(--accent);
   }
@@ -4044,9 +3482,6 @@
     to {
       transform: rotate(360deg);
     }
-  }
-  .empty.small {
-    padding: 40px 6px;
   }
   .empty span {
     line-height: 1.7;
@@ -4093,20 +3528,6 @@
     .reader.with-panel {
       grid-template-columns: minmax(0, 1fr);
     }
-    aside {
-      position: absolute;
-      top: calc(var(--edge) + var(--bar));
-      right: 0;
-      bottom: 0;
-      z-index: 25;
-      width: min(320px, 100%);
-      background: var(--panel-solid);
-      box-shadow: var(--shadow-menu);
-    }
-    .close {
-      margin: -4px 0 0 auto;
-      padding: 0;
-    }
   }
   /* Beside the panel the row can be too short for buttons of this size. */
   @media (min-width: 900px) and (pointer: coarse) {
@@ -4132,10 +3553,6 @@
     .crumb {
       display: none;
     }
-    aside {
-      width: 100%;
-      box-shadow: none;
-    }
     .page {
       padding: 26px 18px 30vh;
     }
@@ -4144,12 +3561,6 @@
     }
     .article :global(blockquote blockquote) {
       padding-left: 9px;
-    }
-    .type {
-      top: 44px;
-      max-height: calc(100vh - 80px);
-      max-height: calc(100dvh - 80px);
-      overflow-y: auto;
     }
     .state-actions {
       flex-wrap: wrap;
@@ -4177,39 +3588,18 @@
     flex: none;
   }
   @media (max-width: 760px), (pointer: coarse) {
-    .moves .icon-btn,
-    .stepper .icon-btn {
+    .moves .icon-btn {
       width: 40px;
       height: 40px;
     }
     .pick button {
       height: 44px;
     }
-    /* The dots keep their size. The area around them is for the finger. */
-    .dot {
-      position: relative;
-      min-width: 0;
-      min-height: 0;
-      margin: 11px;
-    }
     .jump button {
       height: 40px;
     }
     .jump .hide {
       width: 40px;
-    }
-    .dot::after {
-      content: '';
-      position: absolute;
-      width: 40px;
-      height: 40px;
-      inset: -13px;
-    }
-    .pop-row {
-      gap: 0;
-    }
-    dl {
-      align-items: center;
     }
   }
 

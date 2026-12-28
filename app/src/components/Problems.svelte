@@ -5,7 +5,6 @@
   import { app } from '../lib/state.svelte';
   import { sync } from '../lib/sync.svelte';
   import { describe, type Problem } from '../lib/queue';
-  import { copyText } from '../lib/util';
   import Dialog from './Dialog.svelte';
 
   /**
@@ -25,16 +24,11 @@
     await copy.forgetProblems(new Set(sync.problems.map((p) => p.id)));
     if (!sync.stuck.length) close();
   }
-
-  async function take(text: string) {
-    if (await copyText(text)) app.toast('Copied');
-    else app.toast('Margin could not copy the text.', 'error');
-  }
 </script>
 
 {#snippet lost(text: string)}
   <blockquote>{text}</blockquote>
-  <button class="link" onclick={() => take(text)}>Copy</button>
+  <button class="link" onclick={() => app.copyText(text)}>Copy</button>
 {/snippet}
 
 {#snippet details(p: Omit<Problem, 'id'>)}

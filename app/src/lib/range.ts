@@ -1,5 +1,5 @@
 import { rangeOf, registry } from './find';
-import type { Flat } from './highlight';
+import { COLORS, type Color, type Flat } from './highlight';
 import type { Side, Span } from './words';
 
 /**
@@ -7,13 +7,11 @@ import type { Side, Span } from './words';
  * range is saved: the CSS Custom Highlight API draws it (`::highlight(range-…)` in `app.css`), and the old marks are hidden. In a browser
  * without the API the old marks stay, and only the handle moves.
  */
-const COLORS = ['yellow', 'green', 'blue', 'pink'];
-
 export function showMoving(article: HTMLElement, hid: string, range: Range, color: string) {
   const marks = registry();
   if (!marks) return;
   for (const mark of article.querySelectorAll(`mark[data-hid="${hid}"]`)) mark.classList.add('moving');
-  marks.set(`range-${COLORS.includes(color) ? color : COLORS[0]}`, new Highlight(range));
+  marks.set(`range-${COLORS.includes(color as Color) ? color : COLORS[0]}`, new Highlight(range));
 }
 
 export function endMoving(article: HTMLElement | undefined) {

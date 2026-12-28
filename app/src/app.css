@@ -639,6 +639,60 @@ kbd {
   font-size: 15px;
 }
 
+/* The menus in the bar of the reader: a button with a card below it, and the rows in the card. */
+.menu-wrap {
+  position: relative;
+}
+.menu-card {
+  position: absolute;
+  right: 0;
+  top: 36px;
+  z-index: 20;
+  width: 250px;
+  padding: 12px;
+  display: grid;
+  gap: 10px;
+  background: var(--panel-solid);
+  box-shadow: var(--shadow-menu);
+}
+.reader .seg {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  padding: 2px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+}
+.reader .seg button {
+  height: 26px;
+  border-radius: 6px;
+  color: var(--muted);
+  font-weight: 600;
+}
+.reader .seg button.on {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+.reader .stepper {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.reader .stepper span {
+  flex: 1;
+  color: var(--muted);
+}
+.reader .stepper b {
+  width: 40px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.reader .stepper .icon-btn {
+  border: 1px solid var(--border);
+  width: 26px;
+  height: 26px;
+}
+
 /*
  * Three widths, here and in the components (see also `lib/layout.svelte.ts`):
  * - 760px: the phone layout.
@@ -696,6 +750,13 @@ kbd {
     overflow-y: auto;
   }
 
+  .menu-card {
+    top: 44px;
+    max-height: calc(100vh - 80px);
+    max-height: calc(100dvh - 80px);
+    overflow-y: auto;
+  }
+
   /* A table of names and texts: each text goes below its name. */
   #app .stack td {
     display: block;
@@ -725,6 +786,10 @@ kbd {
   input[type='checkbox'] {
     width: 20px;
     height: 20px;
+  }
+  .reader .stepper .icon-btn {
+    width: 40px;
+    height: 40px;
   }
   /* iOS zooms in on a field with smaller text. */
   #app input,

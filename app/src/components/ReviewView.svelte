@@ -7,7 +7,7 @@
   import type { ActionId } from '../lib/shortcuts';
   import { app } from '../lib/state.svelte';
   import type { Frequency, ReviewItem } from '../lib/types';
-  import { copyText, isTyping } from '../lib/util';
+  import { isTyping } from '../lib/util';
   import { ArrowRight, Copy, EyeOff, Minus, Plus } from '@lucide/svelte';
   import HighlightImage from './HighlightImage.svelte';
   import HighlightTags from './HighlightTags.svelte';
@@ -56,10 +56,8 @@
     app.openAt(h);
   }
 
-  async function copy() {
-    if (!h) return;
-    if (await copyText(h.image ?? h.text)) app.toast(h.image ? 'Address copied' : 'Copied');
-    else app.toast('Margin could not copy the text.', 'error');
+  function copy() {
+    if (h) app.copyText(h.image ?? h.text, h.image ? 'Address copied' : 'Copied');
   }
 
   async function editTags() {
