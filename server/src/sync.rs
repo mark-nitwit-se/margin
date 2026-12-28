@@ -16,10 +16,11 @@
 //! - Store `upto` as the new `since` after the last page, not before.
 //! - `reset`: forget the local copy and start without `since`.
 
-use crate::api::{self, Doc, Highlight};
 use crate::auth::{User, UserId};
+use crate::documents::{self, Doc};
 use crate::error::{ApiResult, AppError};
-use crate::{db, AppState};
+use crate::highlights::{self, Highlight};
+use crate::{db, subscriptions, views, AppState};
 use axum::extract::{Query, State};
 use axum::Json;
 use serde::{Deserialize, Serialize};
@@ -203,10 +204,10 @@ async fn read_part(conn: &mut PgConnection, user: &UserId, part: Part, place: &P
         Part::Settings => "SELECT rev, key AS id, value FROM user_settings
              WHERE user_id = $1 AND key = 'client' AND rev <= $2 AND (rev, key) > ($3, $4) LIMIT $5"
             .to_string(),
-        Part::Feeds => format!("{} {}", api::SELECT_FEED, changed("f")),
-        Part::Views => format!("{} {}", api::SELECT_VIEW, changed("v")),
-        Part::Documents => format!("{} {}", api::SELECT_DOC, changed("d")),
-        Part::Highlights => format!("{} {}", api::SELECT_HL, changed("h")),
+        Part::Feeds => format!("{} {}", subscriptions::SELECT_FEED, changed("f")),
+        Part::Views => format!("{} {}", views::SELECT_VIEW, changed("v")),
+        Part::Documents => format!("{} {}", documents::SELECT_DOC, changed("d")),
+        Part::Highlights => format!("{} {}", highlights::SELECT_HL, changed("h")),
     };
     sqlx::query(AssertSqlSafe(sql)).bind(user).bind(upto).bind(place.rev).bind(&place.id).bind(limit).fetch_all(conn).await
 }
@@ -225,18 +226,18 @@ impl Page {
                 // Without the numbers that depend on documents (`unseen` and `count`): a client counts its own copy. With
                 // what it needs to put them in the order of the lists.
                 Part::Feeds => {
-                    let mut feed = api::feed_json(r)?;
-                    feed["created_at"] = json!(api::time(r, "created_at")?);
+                    let mut feed = subscriptions::feed_json(r)?;
+                    feed["created_at"] = json!(db::time(r, "created_at")?);
                     self.feeds.push(feed);
                 }
                 Part::Views => {
-                    let mut view = api::view_json(r)?;
+                    let mut view = views::view_json(r)?;
                     view["position"] = json!(r.try_get::<i64, _>("position")?);
-                    view["created_at"] = json!(api::time(r, "created_at")?);
+                    view["created_at"] = json!(db::time(r, "created_at")?);
                     self.views.push(view);
                 }
-                Part::Documents => self.documents.push(api::row_to_doc(r)?),
-                Part::Highlights => self.highlights.push(api::row_to_highlight(r)?),
+                Part::Documents => self.documents.push(documents::row_to_doc(r)?),
+                Part::Highlights => self.highlights.push(highlights::row_to_highlight(r)?),
             }
         }
         Ok(())
@@ -267,7 +268,7 @@ struct DocContent {
     /// The number of this content. The copy is current while the document has the same one.
     content_rev: i64,
     content_html: String,
-    images: Vec<api::DocImage>,
+    images: Vec<documents::DocImage>,
     /// Which text this is, as in the document: `done` is the full article of a feed item.
     full_text: Option<String>,
     /// Of a PDF: if `content_html` has its text, as in the document.
@@ -313,7 +314,7 @@ pub async fn content(State(state): State<AppState>, user: User, Json(body): Json
     let mut ids: Vec<String> = sizes.into_iter().map(|(id, _)| id).collect();
     let rest = ids.split_off(fits);
 
-    let mut images: BTreeMap<String, Vec<api::DocImage>> = BTreeMap::new();
+    let mut images: BTreeMap<String, Vec<documents::DocImage>> = BTreeMap::new();
     let rows = sqlx::query(
         "SELECT i.doc_id, i.url, i.hash, b.size FROM document_images i JOIN blobs b ON b.hash = i.hash
          WHERE i.doc_id = ANY ($1) AND i.user_id = $2 ORDER BY i.doc_id, i.url",
@@ -323,7 +324,7 @@ pub async fn content(State(state): State<AppState>, user: User, Json(body): Json
     .fetch_all(&mut *tx)
     .await?;
     for r in rows {
-        images.entry(r.try_get("doc_id")?).or_default().push(api::DocImage {
+        images.entry(r.try_get("doc_id")?).or_default().push(documents::DocImage {
             url: r.try_get("url")?,
             hash: r.try_get("hash")?,
             size: r.try_get("size")?,

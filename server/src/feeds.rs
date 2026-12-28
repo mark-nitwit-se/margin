@@ -305,7 +305,7 @@ mod tests {
             let e = fetch_feed(&http, &format!("{address}/{path}")).await.expect_err(path);
             assert_eq!(error_text(&e), "What is at this address is too large for a feed. Margin reads feeds up to 10 MB.", "{path}");
             // A job says the same, and does not try again.
-            assert_eq!(jobs::classify_fetch_error(&e), (error_text(&e), false));
+            assert_eq!(fetch::classify_fetch_error(&e), (error_text(&e), false));
         }
     }
 }

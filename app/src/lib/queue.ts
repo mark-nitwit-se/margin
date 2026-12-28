@@ -162,7 +162,7 @@ function kindsOfField(field: string): Kind[] | null {
   return ['location', 'seen', 'feed'].includes(field) ? ['move', 'seen'] : null;
 }
 
-/** The changes that can change which documents a list has. Every parameter of `list_condition` in `api.rs` is in here. */
+/** The changes that can change which documents a list has. Every parameter of `list_condition` in `lists.rs` is in here. */
 export function scopeOfList(p: ListParams): Scope {
   // A document in the Trash is in no list but that one.
   const kinds: Kind[] = ['trash'];
@@ -383,7 +383,7 @@ const METADATA: Record<keyof Metadata, [string, number]> = {
 const FOUND_MAX = 20_000;
 
 /**
- * Why the server would refuse this metadata, in its own words. The rules are those of `metadata_edits` in `api.rs`, and
+ * Why the server would refuse this metadata, in its own words. The rules are those of `metadata_edits` in `documents.rs`, and
  * `server/src/metadata_cases.json` has the cases for the tests of both.
  */
 export function metadataProblem(set: Partial<Metadata>, found: string[] = []): string {

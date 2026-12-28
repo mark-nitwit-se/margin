@@ -11,7 +11,7 @@
 
 use crate::auth::{self, ApiToken, Caller, User, UserId};
 use crate::error::{ApiResult, AppError};
-use crate::{api, db, AppState};
+use crate::{db, documents, AppState};
 use axum::extract::{Path, Query, State};
 use axum::Json;
 use chrono::{DateTime, Utc};
@@ -121,7 +121,7 @@ impl Body {
     fn values(self) -> ApiResult<Values> {
         let mut values = Values::new();
         if let Some(title) = self.title {
-            values.insert("title".into(), api::checked_title(&title.unwrap_or_default())?.into());
+            values.insert("title".into(), documents::checked_title(&title.unwrap_or_default())?.into());
         }
         if let Some(summary) = self.summary {
             let summary = summary.and_then(db::clean_or_none);
@@ -191,7 +191,7 @@ struct Doc {
 impl Doc {
     /// Reads a document of this user, and locks it. One of another user is not found.
     async fn lock(tx: &mut PgConnection, user: &UserId, id: &str) -> sqlx::Result<Doc> {
-        api::lock_doc(tx, user, id).await?;
+        documents::lock_doc(tx, user, id).await?;
         let r = sqlx::query(
             "SELECT title, summary, kind, language, problem, edited_fields, found_title, organized_at, organize_version,
                 status = 'ready' AND deleted_at IS NULL AND location <> 'feed' AS ready,
@@ -403,7 +403,7 @@ pub struct Done {
     /// The fields that kept their value, because it is from the user. A token also leaves the title of a document with a public link.
     left: Vec<String>,
     /// The document as a list gives it, without its text. A client shows this row, also the parts that it did not ask to change.
-    document: api::Doc,
+    document: documents::Doc,
 }
 
 /// `PUT /documents/{id}/organize`
@@ -469,7 +469,7 @@ pub async fn write(State(state): State<AppState>, caller: Caller, Path(id): Path
                 .await?;
         }
     }
-    let document = api::load_doc(&mut tx, &caller.id, &id, false).await?;
+    let document = documents::load_doc(&mut tx, &caller.id, &id, false).await?;
     tx.commit().await?;
     Ok(Json(Done { changed, left, document }))
 }
@@ -553,7 +553,7 @@ pub async fn undo(State(state): State<AppState>, user: User, Json(body): Json<Un
         plan.set.insert(field, old);
     }
     let changed = plan.store(&mut tx, &user.id, &doc, None).await?;
-    let document = api::load_doc(&mut tx, &user.id, &doc.id, false).await?;
+    let document = documents::load_doc(&mut tx, &user.id, &doc.id, false).await?;
     tx.commit().await?;
     Ok(Json(Done { changed, left, document }))
 }

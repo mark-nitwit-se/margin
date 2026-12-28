@@ -11,7 +11,7 @@
 
 use crate::auth::{self, User, UserId};
 use crate::error::{ApiResult, AppError};
-use crate::{api::HL_ORDER, blobs, db, AppState};
+use crate::{blobs, db, highlights::HL_ORDER, AppState};
 use anyhow::anyhow;
 use axum::body::Body;
 use axum::extract::rejection::QueryRejection;

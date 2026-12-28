@@ -609,10 +609,10 @@ async fn remove_user(state: &AppState, id: &UserId) -> ApiResult<()> {
             Ok(done) => break done,
         }
     };
-    crate::api::remove_files(state, files).await;
+    crate::blobs::remove_files(state, files).await;
     // The ZIP files of imports, also one that arrived a moment ago, and old uploads. What is in the store can belong to
     // other users too: the sweep deletes what nobody uses.
-    for folder in [crate::api::user_folder(id), crate::content::user_folder(id)] {
+    for folder in [crate::blobs::user_folder(id), crate::content::user_folder(id)] {
         let dir = state.data_dir.join(folder);
         if let Err(e) = tokio::fs::remove_dir_all(&dir).await {
             if e.kind() != std::io::ErrorKind::NotFound {

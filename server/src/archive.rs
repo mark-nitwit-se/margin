@@ -8,7 +8,7 @@
 //! out must not be much larger than what went in: see `MOST_ADDED` and `LONGEST`.
 
 use crate::address;
-use crate::shares::escape;
+use crate::parser::escape;
 use dom_smoothie::dom_query::{Document, NodeRef};
 use url::{Position, Url};
 

@@ -1,7 +1,7 @@
 //! One document for one page, however its address is written, and lists that load in pages.
 
 use crate::testdb::{Send, TestDb, TestServer};
-use crate::{address, api, db, feeds};
+use crate::{address, db, feeds, lists};
 use serde_json::{json, Value};
 
 struct Setup {
@@ -279,9 +279,10 @@ async fn a_search_gives_the_best_matches_first() {
 
     // Of many matches only the newest get a rank, here three. The others follow by date, wherever a page starts and ends.
     let part = async |limit: i64, offset: i64| -> Vec<String> {
-        let p: api::ListParams = serde_json::from_value(json!({ "q": "rust" })).unwrap();
+        let p: lists::ListParams = serde_json::from_value(json!({ "q": "rust" })).unwrap();
         let query = db::search_query("rust").unwrap();
-        let docs = api::best_matches(&t.s.db.pool, &"a".into(), &p, query, (limit, offset), 3).await.unwrap_or_else(|_| panic!("no list"));
+        let docs =
+            lists::best_matches(&t.s.db.pool, &"a".into(), &p, query, (limit, offset), 3).await.unwrap_or_else(|_| panic!("no list"));
         json!(docs).as_array().unwrap().iter().map(|d| d["id"].as_str().unwrap().to_string()).collect()
     };
     let all = ["author", "often", "once-new", "title", "once-old"];

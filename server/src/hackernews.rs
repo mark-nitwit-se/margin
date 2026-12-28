@@ -7,11 +7,11 @@
 //! A client can send any HTML under the address of an item, so what comes out must never be much larger than what went in: see
 //! `MOST_COMMENTS`, `MOST_TEXT`, `rows` and `author`.
 
+use crate::fetch::classify_fetch_error;
 use crate::fetch::{self, Body};
-use crate::jobs::classify_fetch_error;
 use crate::net::Fetcher;
+use crate::parser::escape;
 use crate::parser::{self, Parsed};
-use crate::shares::escape;
 use dom_smoothie::dom_query::{Document, NodeRef, Selection};
 use std::collections::HashSet;
 use std::sync::Arc;

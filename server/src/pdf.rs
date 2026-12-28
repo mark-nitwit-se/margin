@@ -30,7 +30,7 @@ pub struct PdfText {
 }
 
 /// Reads the text of a PDF. This is CPU work and the parser can panic, loop or use a lot of memory on
-/// unusual files, so the server calls it only in a child process (`margin-server extract-pdf`, see jobs.rs).
+/// unusual files, so the server calls it only in a child process (`margin-server extract-pdf`, see jobs/pdf.rs).
 pub fn extract(bytes: &[u8]) -> anyhow::Result<PdfText> {
     extract_with(bytes, true)
 }

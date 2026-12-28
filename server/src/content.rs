@@ -245,7 +245,7 @@ pub async fn remove_finished(state: &AppState) {
     .fetch_all(&state.db)
     .await;
     match done {
-        Ok(files) => crate::api::remove_files(state, files).await,
+        Ok(files) => crate::blobs::remove_files(state, files).await,
         Err(e) => tracing::warn!("could not look for imports that are done: {e}"),
     }
 }

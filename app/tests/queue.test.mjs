@@ -209,7 +209,7 @@ class Refused extends Error {
 
 const changeTags = (tags, { add_tags = [], remove_tags = [] }) => cleanTags([...tags.filter((t) => !remove_tags.includes(t)), ...add_tags]);
 
-/** The routes that the queue uses, as `api.rs` does them. */
+/** The routes that the queue uses, as `documents.rs` and `highlights.rs` do them. */
 class Server {
   constructor(rows) {
     this.documents = new Map(structuredClone(rows.documents).map((d) => [d.id, d]));

@@ -160,7 +160,7 @@ export const pageOf = (h: Pick<Highlight, 'page' | 'text_page'>) => h.page ?? h.
 
 /**
  * Document order: by page (articles have none), then by position in the text. The offsets of a page and of the text of a PDF cannot be
- * compared, so on each page those of the page come first. The server has the same order: `HL_ORDER` in `api.rs`.
+ * compared, so on each page those of the page come first. The server has the same order: `HL_ORDER` in `highlights.rs`.
  */
 export function byPosition(a: Position, b: Position) {
   return (pageOf(a) ?? 0) - (pageOf(b) ?? 0) || Number(a.page == null) - Number(b.page == null) || a.start_offset - b.start_offset;

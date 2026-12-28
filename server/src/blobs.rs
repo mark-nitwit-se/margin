@@ -421,6 +421,22 @@ pub async fn clean_up(state: &AppState) {
     sweep_and_log(state).await;
 }
 
+/// The folder where older versions put the uploaded files of a user, in the data folder. The oldest files are in `files`
+/// itself. New files go to the store, and the server moves these there.
+pub fn user_folder(user: &UserId) -> String {
+    format!("files/{}", user.as_str())
+}
+
+/// Deletes files of rows that are gone from the database: old uploads that are not in the store yet, and the ZIP files of
+/// imports. A file in the store can belong to other documents too, and only the sweep deletes it.
+pub async fn remove_files(state: &AppState, files: impl IntoIterator<Item = Option<String>>) {
+    for rel in files.into_iter().flatten() {
+        if let Err(e) = tokio::fs::remove_file(state.data_dir.join(&rel)).await {
+            tracing::warn!("could not delete the file {rel}: {e}");
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

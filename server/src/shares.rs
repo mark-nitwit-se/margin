@@ -17,7 +17,8 @@
 
 use crate::auth::{self, Client, User, UserId};
 use crate::error::{ApiResult, AppError};
-use crate::{api, api::HL_ORDER, db, AppState};
+use crate::parser::escape;
+use crate::{db, documents, highlights::HL_ORDER, AppState};
 use axum::extract::{Path, Request, State};
 use axum::http::{header, HeaderName, HeaderValue, StatusCode, Uri};
 use axum::middleware::{self, Next};
@@ -40,7 +41,7 @@ pub async fn preview(State(state): State<AppState>, user: User, Path(id): Path<S
     let row = sqlx::query(sql).bind(&id).bind(&user.id).fetch_one(&state.db).await?;
     let (title, url): (String, Option<String>) = (row.try_get("title")?, row.try_get("url")?);
     let link = url.as_deref().and_then(link);
-    Ok(Json(json!({ "shared_at": api::time(&row, "shared_at")?, "title": title_of(&title, url.as_deref()), "link": link })))
+    Ok(Json(json!({ "shared_at": db::time(&row, "shared_at")?, "title": title_of(&title, url.as_deref()), "link": link })))
 }
 
 /// How many of these documents have a link.
@@ -51,7 +52,7 @@ pub async fn among(conn: &mut PgConnection, user: &UserId, ids: &[String]) -> sq
 /// Makes the link of a document. One that is there stops. This is the only answer that ever has the secret in it.
 pub async fn create(State(state): State<AppState>, user: User, Path(id): Path<String>) -> ApiResult<Response> {
     let mut tx = db::change(&state, &user.id).await?;
-    api::lock_doc(&mut tx, &user.id, &id).await?;
+    documents::lock_doc(&mut tx, &user.id, &id).await?;
     let trashed: bool = sqlx::query_scalar("SELECT deleted_at IS NOT NULL FROM documents WHERE id = $1 AND user_id = $2")
         .bind(&id)
         .bind(&user.id)
@@ -71,7 +72,7 @@ pub async fn create(State(state): State<AppState>, user: User, Path(id): Path<St
     .bind(db::now())
     .execute(&mut *tx)
     .await?;
-    let doc = api::load_doc(&mut tx, &user.id, &id, false).await?;
+    let doc = documents::load_doc(&mut tx, &user.id, &id, false).await?;
     tx.commit().await?;
     let answer = Json(json!({ "path": format!("/s/{secret}"), "document": doc }));
     Ok(([(header::CACHE_CONTROL, "no-store")], answer).into_response())
@@ -80,9 +81,9 @@ pub async fn create(State(state): State<AppState>, user: User, Path(id): Path<St
 /// Turns the link of a document off, also in the Trash. It is no mistake if there is none.
 pub async fn delete(State(state): State<AppState>, user: User, Path(id): Path<String>) -> ApiResult<Json<Value>> {
     let mut tx = db::change(&state, &user.id).await?;
-    api::lock_doc(&mut tx, &user.id, &id).await?;
+    documents::lock_doc(&mut tx, &user.id, &id).await?;
     sqlx::query("DELETE FROM shares WHERE doc_id = $1 AND user_id = $2").bind(&id).bind(&user.id).execute(&mut *tx).await?;
-    let doc = api::load_doc(&mut tx, &user.id, &id, false).await?;
+    let doc = documents::load_doc(&mut tx, &user.id, &id, false).await?;
     tx.commit().await?;
     Ok(Json(json!({ "document": doc })))
 }
@@ -310,22 +311,6 @@ fn is_secret(name: &str) -> bool {
     const ENDS: [&str; 7] = ["token", "_key", "_sig", "signature", "password", "sessid", "sessionid"];
     const STARTS: [&str; 3] = ["session", "x_amz_", "x_goog_"];
     NAMES.contains(&name) || ENDS.iter().any(|e| name.ends_with(e)) || STARTS.iter().any(|s| name.starts_with(s)) || name.contains("secret")
-}
-
-/// Makes a text safe between tags and in an attribute with double quotes. The only way for a text to get on the page.
-pub fn escape(text: &str) -> String {
-    let mut out = String::with_capacity(text.len() + text.len() / 8);
-    for c in text.chars() {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&#39;"),
-            c => out.push(c),
-        }
-    }
-    out
 }
 
 /// 2000 as `2,000`. A page never shows a million.

@@ -21,6 +21,7 @@ mod content_tests;
 mod convert;
 mod db;
 mod digest;
+mod documents;
 mod error;
 mod events;
 #[cfg(test)]
@@ -38,15 +39,18 @@ mod full_text_tests;
 mod hackernews;
 #[cfg(test)]
 mod highlight_tests;
+mod highlights;
 #[cfg(test)]
 mod html_tests;
 mod images;
 #[cfg(test)]
 mod images_tests;
 mod import;
+mod imports;
 #[cfg(test)]
 mod isolation_tests;
 mod jobs;
+mod lists;
 #[cfg(test)]
 mod metadata_tests;
 mod net;
@@ -64,12 +68,15 @@ mod pdf_files_tests;
 mod progress_tests;
 mod reflow;
 mod review;
+mod save;
 mod shares;
+mod subscriptions;
 mod sync;
 #[cfg(test)]
 mod sync_tests;
 #[cfg(test)]
 mod testdb;
+mod views;
 mod web;
 
 use sqlx::PgPool;

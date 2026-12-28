@@ -6,10 +6,10 @@
 //! whose time is still to come fill the day up, but not one that was reviewed in the last 3, 7 or 30 days. So the review of a small
 //! library can be shorter, or empty.
 
-use crate::api::{self, Highlight};
 use crate::auth::{User, UserId};
 use crate::digest::read_day;
 use crate::error::{ApiResult, AppError};
+use crate::highlights::{self, Highlight};
 use crate::{db, AppState};
 use axum::extract::{Path, Query, State};
 use axum::Json;
@@ -60,7 +60,7 @@ pub async fn get_review(State(state): State<AppState>, user: User, Query(p): Que
     };
     let sql = format!(
         "{} WHERE h.id = ANY($1) AND d.user_id = $2 AND d.deleted_at IS NULL ORDER BY array_position($1, h.id)",
-        api::SELECT_HL_WITH_DOC
+        highlights::SELECT_HL_WITH_DOC
     );
     let rows = sqlx::query(AssertSqlSafe(sql)).bind(&ids).bind(&user.id).fetch_all(&mut *tx).await?;
     tx.commit().await?;
@@ -68,7 +68,7 @@ pub async fn get_review(State(state): State<AppState>, user: User, Query(p): Que
     for r in &rows {
         let never = r.try_get::<Option<String>, _>("review")?.as_deref() == Some("never");
         let done = never || done.contains(&r.try_get("id")?);
-        items.push(Item { highlight: api::row_to_highlight_with_doc(r)?, doc_author: r.try_get("doc_author")?, done });
+        items.push(Item { highlight: highlights::row_to_highlight_with_doc(r)?, doc_author: r.try_get("doc_author")?, done });
     }
     Ok(Json(Review { day, items }))
 }

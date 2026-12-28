@@ -4,9 +4,9 @@ import type { Counts, Doc, Feed, Highlight, ListParams, SavedView, SyncPage, Tag
 
 /**
  * The lists of the server from the copy on the device, for when there is no connection. Pure functions. Each one gives the
- * same rows in the same order as its route in `api.rs`: a parameter or a sort that is new there has to come here too, and
- * `tests/compare-lists.mjs` compares the two on a real library. Only the search differs: it does not know the text of the
- * documents, and it has no rank.
+ * same rows in the same order as its route on the server (`lists.rs`, `highlights.rs`, `views.rs`, `subscriptions.rs`): a
+ * parameter or a sort that is new there has to come here too, and `tests/compare-lists.mjs` compares the two on a real
+ * library. Only the search differs: it does not know the text of the documents, and it has no rank.
  */
 
 export interface Library {

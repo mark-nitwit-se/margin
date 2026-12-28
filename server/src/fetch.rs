@@ -5,7 +5,7 @@
 //! document.
 
 use crate::blobs::{self, Incoming};
-use crate::net::Fetcher;
+use crate::net::{self, Fetcher};
 use anyhow::{Context, Result};
 use dom_smoothie::dom_query::Document;
 use std::path::Path;
@@ -250,6 +250,36 @@ fn meta_refresh(html: &str, base: &str) -> Option<String> {
     let idx = content.to_lowercase().find("url=")?;
     let target = content[idx + 4..].trim().trim_matches(['"', '\'']);
     url::Url::parse(base).ok()?.join(target).ok().map(|u| u.to_string())
+}
+
+/// Turns a fetch error into a sentence for the user, and says whether a new attempt can help.
+pub fn classify_fetch_error(e: &anyhow::Error) -> (String, bool) {
+    if let Some(refused) = net::refused(e) {
+        return (refused.to_string(), false);
+    }
+    if let Some(unusable) = e.downcast_ref::<Unusable>() {
+        return (unusable.to_string(), unusable.can_pass());
+    }
+    if let Some(re) = e.downcast_ref::<reqwest::Error>() {
+        if let Some(status) = re.status() {
+            let code = status.as_u16();
+            return match code {
+                429 => ("The site asked Margin to slow down (429). Try again later.".into(), true),
+                500..=599 => (format!("The site had a problem ({code}). Try again later."), true),
+                404 | 410 => (format!("The page was not found ({code})."), false),
+                401 | 403 => (format!("The site did not let Margin read this page ({code})."), false),
+                _ => (format!("The site returned an error ({code})."), false),
+            };
+        }
+        if re.is_timeout() {
+            return ("The site took too long to answer.".into(), true);
+        }
+        if re.is_connect() {
+            return ("Margin could not connect to the site.".into(), true);
+        }
+        return ("Margin could not download the page.".into(), true);
+    }
+    ("Margin could not download the page.".into(), false)
 }
 
 /// A title for a PDF from its address: the name of the file, as for an upload.

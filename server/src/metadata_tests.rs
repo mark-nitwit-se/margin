@@ -357,12 +357,12 @@ fn what_is_refused() {
     for c in cases["cases"].as_array().unwrap() {
         let mut body = c["set"].clone();
         body["as_found"] = c["found"].clone();
-        assert_eq!(json!(crate::api::metadata_problem(body)), c["error"], "{c}");
+        assert_eq!(json!(crate::documents::metadata_problem(body)), c["error"], "{c}");
     }
     for c in cases["lengths"].as_array().unwrap() {
         let field = c["field"].as_str().unwrap();
         let found = if c["found"] == json!(true) { json!([field]) } else { json!([]) };
         let text = "é".repeat(c["length"].as_u64().unwrap() as usize);
-        assert_eq!(json!(crate::api::metadata_problem(json!({ field: text, "as_found": found }))), c["error"], "{c}");
+        assert_eq!(json!(crate::documents::metadata_problem(json!({ field: text, "as_found": found }))), c["error"], "{c}");
     }
 }

@@ -1,6 +1,7 @@
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use sqlx::postgres::PgQueryResult;
 
 #[derive(Debug)]
 pub struct AppError(pub StatusCode, pub String);
@@ -30,6 +31,15 @@ impl AppError {
     pub fn disk(what: &str, e: std::io::Error) -> Self {
         tracing::error!("could not store {what}: {e}");
         AppError(StatusCode::INTERNAL_SERVER_ERROR, format!("The server could not store {what} ({e})."))
+    }
+}
+
+/// The answer for a change that found nothing to change: there is no such thing, or it belongs to another user.
+pub(crate) fn found(done: PgQueryResult) -> ApiResult<()> {
+    if done.rows_affected() == 0 {
+        Err(AppError::not_found())
+    } else {
+        Ok(())
     }
 }
 

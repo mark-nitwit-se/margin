@@ -5,6 +5,7 @@
 use crate::api::{self, Access, PREFIXES};
 use crate::auth::{self, Scope};
 use crate::db;
+use crate::save;
 use crate::testdb::{Send, TestDb, TestServer};
 use serde_json::{json, Value};
 
@@ -382,7 +383,7 @@ async fn pages_from_a_token_that_are_refused() {
     let url = "https://x.example.com/page";
     let large = "This page is too large. Margin accepts pages up to 5 MB.";
     let address = "This is not the address of a web page. It must start with http:// or https://.";
-    let most = api::MAX_TOKEN_HTML - url.len();
+    let most = save::MAX_TOKEN_HTML - url.len();
     for (body, error) in [
         (json!({ "url": url, "html": "x".repeat(most + 1) }), large),
         (json!({ "url": url, "html": "x".repeat(13 * 1024 * 1024) }), large),

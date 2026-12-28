@@ -1,8 +1,11 @@
 //! A database for one test. Each test gets its own schema in the database `margin_test` on the development
 //! server, so tests can run at the same time and never touch the library in `margin`.
 
-use crate::auth::UserId;
-use crate::db;
+use crate::auth::{self, UserId};
+use crate::{api, db, AppState};
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use serde_json::{json, Value};
 use sqlx::postgres::{PgConnectOptions, PgPool, PgPoolOptions};
 use sqlx::{AssertSqlSafe, ConnectOptions, Connection, PgConnection};
 use std::str::FromStr;
@@ -222,4 +225,83 @@ impl Drop for TestServer {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.state.data_dir);
     }
+}
+
+/// A server whose owner is signed in, for tests that call routes as one user.
+pub struct Api {
+    pub db: TestDb,
+    pub state: AppState,
+    pub token: String,
+}
+
+impl Api {
+    /// A server whose owner is signed in.
+    pub async fn new() -> Api {
+        let db = TestDb::new().await;
+        let state = crate::testdb::state(&db);
+        db.run("UPDATE users SET email = 'owner@example.com', password_hash = '', name = 'Owner'").await;
+        let token = auth::start_session(&mut db.pool.acquire().await.unwrap(), &db.owner, "test").await.unwrap();
+        Api { db, state, token }
+    }
+
+    pub async fn call(&self, method: &str, path: &str, body: Value) -> (StatusCode, Value) {
+        use tower::ServiceExt;
+        let req = Request::builder().method(method).uri(path).header("content-type", "application/json");
+        let req = req.header("authorization", format!("Bearer {}", self.token)).body(Body::from(body.to_string())).unwrap();
+        let res = api::routes(&self.state).0.with_state(self.state.clone()).oneshot(req).await.unwrap();
+        let status = res.status();
+        let bytes = axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    }
+
+    pub async fn ok(&self, method: &str, path: &str, body: Value) -> Value {
+        let (status, v) = self.call(method, path, body).await;
+        assert_eq!(status, StatusCode::OK, "{method} {path}: {v}");
+        v
+    }
+
+    pub async fn doc(&self, id: &str, title: &str, body: &str) {
+        sqlx::query("INSERT INTO documents (user_id, id, title, saved_at, updated_at) VALUES (owner(), $1, $2, now(), now())")
+            .bind(id)
+            .bind(title)
+            .execute(&self.db.pool)
+            .await
+            .unwrap();
+        db::index_doc(&mut self.db.pool.acquire().await.unwrap(), id, title, None, body).await.unwrap();
+    }
+
+    pub async fn search(&self, q: &str) -> String {
+        let q: String = url::form_urlencoded::byte_serialize(q.as_bytes()).collect();
+        let docs = self.ok("GET", &format!("/api/documents?q={q}"), json!(null)).await;
+        let mut ids: Vec<&str> = docs.as_array().unwrap().iter().map(|d| d["id"].as_str().unwrap()).collect();
+        ids.sort();
+        ids.join("")
+    }
+}
+
+impl Drop for Api {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.state.data_dir);
+    }
+}
+
+/// Runs futures at the same time, without a new dependency.
+pub async fn futures_all<F: std::future::Future>(futures: impl Iterator<Item = F>) -> Vec<F::Output> {
+    let mut futures: Vec<_> = futures.map(|f| (Box::pin(f), None)).collect();
+    std::future::poll_fn(|cx| {
+        let mut wait = false;
+        for (f, out) in futures.iter_mut().filter(|(_, out)| out.is_none()) {
+            match f.as_mut().poll(cx) {
+                std::task::Poll::Ready(v) => *out = Some(v),
+                std::task::Poll::Pending => wait = true,
+            }
+        }
+        if wait {
+            std::task::Poll::Pending
+        } else {
+            std::task::Poll::Ready(())
+        }
+    })
+    .await;
+    futures.into_iter().map(|(_, out)| out.unwrap()).collect()
 }

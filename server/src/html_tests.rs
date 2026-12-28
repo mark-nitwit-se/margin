@@ -2,7 +2,7 @@
 //! with an API token is in api_token_tests.rs.
 
 use crate::testdb::{Send, TestDb, TestServer};
-use crate::{api, jobs, net};
+use crate::{jobs, net, save};
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -144,7 +144,7 @@ async fn requests_that_are_not_good() {
     let large = "This page is too large. Margin accepts pages up to 10 MB.";
     let address = "This is not the address of a web page. It must start with http:// or https://.";
     for (body, error) in [
-        (json!({ "url": URL, "html": "x".repeat(api::MAX_HTML + 1) }), large),
+        (json!({ "url": URL, "html": "x".repeat(save::MAX_HTML + 1) }), large),
         // Over the limit of the request.
         (json!({ "url": URL, "html": "x".repeat(13 * 1024 * 1024) }), large),
         (json!({ "url": "example.com", "html": "<p>x</p>" }), address),
@@ -161,7 +161,7 @@ async fn requests_that_are_not_good() {
     assert_eq!(t.s.db.count("SELECT count(*) FROM documents").await, 0);
     assert_eq!(t.s.db.count(STORED).await, 0);
     // The largest page is good.
-    t.save(json!({ "url": URL, "html": "x".repeat(api::MAX_HTML) })).await;
+    t.save(json!({ "url": URL, "html": "x".repeat(save::MAX_HTML) })).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

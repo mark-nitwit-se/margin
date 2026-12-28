@@ -678,9 +678,18 @@ async fn every_other_route_needs_a_session() {
 #[test]
 fn routes_are_added_in_one_place() {
     let code = include_str!("api.rs");
-    let code = &code[..code.find("mod tests").unwrap()];
     assert_eq!(code.matches(".route(").count(), 1);
-    for (name, code) in [("main.rs", include_str!("main.rs")), ("accounts.rs", include_str!("accounts.rs"))] {
+    for (name, code) in [
+        ("main.rs", include_str!("main.rs")),
+        ("accounts.rs", include_str!("accounts.rs")),
+        ("documents.rs", include_str!("documents.rs")),
+        ("highlights.rs", include_str!("highlights.rs")),
+        ("imports.rs", include_str!("imports.rs")),
+        ("lists.rs", include_str!("lists.rs")),
+        ("save.rs", include_str!("save.rs")),
+        ("subscriptions.rs", include_str!("subscriptions.rs")),
+        ("views.rs", include_str!("views.rs")),
+    ] {
         assert!(!code.contains(".route(") && !code.contains(".nest("), "{name}");
     }
     // The page of a public link has no gate. Its routes are the only ones beside, and all under `/s`.

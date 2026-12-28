@@ -1,8 +1,8 @@
 //! The Daily Digest: a few new items of the Feed and a few documents from Later. The selection is made once for each user
 //! and day, and stored, so that it stays the same while the user works through it.
 
-use crate::api::{self, Doc};
 use crate::auth::{User, UserId};
+use crate::documents::{self, Doc};
 use crate::error::{ApiResult, AppError};
 use crate::{db, AppState};
 use axum::extract::{Query, State};
@@ -62,7 +62,7 @@ pub async fn get_digest(State(state): State<AppState>, user: User, Query(p): Que
     };
     let mut items = vec![];
     for (from, ids) in [("feed", &feed), ("later", &later)] {
-        items.extend(api::load_docs(&mut tx, &user.id, ids).await?.into_iter().map(|doc| Item { from, doc }));
+        items.extend(documents::load_docs(&mut tx, &user.id, ids).await?.into_iter().map(|doc| Item { from, doc }));
     }
     tx.commit().await?;
     Ok(Json(Digest { day, items }))

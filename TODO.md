@@ -218,7 +218,7 @@ The phone layout was only seen in a browser pane of 375 and 320 px that emulates
 - [ ] An archived PDF (Wayback Machine) keeps the address of the archive, and an archived discussion on Hacker News is read as an ordinary page.
 - [ ] The `Referer` of an image is right only until a redirect, because the HTTP client then sets it by itself. The next site gets the whole address of the image before the redirect, also on another origin. From https to http the header stays as it was, so an image on the origin of its page sends the whole address of the page on.
 - [ ] A page that an API token sent before all images were copied stays without those of other sites and without its cover. "Copy images" in Settings takes only documents without any copy. Delete the page and send it again.
-- [ ] `documents.from_token` is written with every text, and only `PDF_AS_TEXT` in `jobs.rs` reads it, which leaves such a page out of the repair of PDFs that were stored as text. Without that reader, the column and its writes can go.
+- [ ] `documents.from_token` is written with every text, and only `PDF_AS_TEXT` in `jobs/become_pdf.rs` reads it, which leaves such a page out of the repair of PDFs that were stored as text. Without that reader, the column and its writes can go.
 - [ ] A save with a token takes longer for a new address than for one that is there, and more so with a large page. So whoever measures it can still guess what is in the library, at the price of a new document for each wrong guess.
 - [ ] A token with the scope `add` can still bring in up to 120 PDFs of 100 MB in 15 minutes: the limits are those for one PDF and for saves. See "A quota per user".
 - [ ] A feed item that links to a PDF keeps the text of the feed, also in the library. A way to turn it into a PDF.
@@ -259,7 +259,7 @@ The phone layout was only seen in a browser pane of 375 and 320 px that emulates
 - [ ] Filtered views cannot use the tags of highlights. `filter.rs` needs a field for it (an `EXISTS` on `highlights`), a test and a row in the reference table.
 - [ ] Two pages of a site that differ only after the `#` count as one address, except when that part starts with `/` or `!` (the pages of a single-page app), and except for the items of a feed. A single-page app with another form, such as `#page=2`, can have only one document.
 - [ ] An import with two rows for one page (also with other tracking parameters or another fragment) keeps the first row only. The tags and the note of the second row are lost.
-- [ ] A search with more than 2,000 matches ranks only the newest 2,000 (`api::RANKED`). The older ones follow by date, so an old document with the word in its title can be far down.
+- [ ] A search with more than 2,000 matches ranks only the newest 2,000 (`lists::RANKED`). The older ones follow by date, so an old document with the word in its title can be far down.
 - [ ] In languages with combining vowel signs, such as Hindi, a word of the title does not count more than a word of the text in a search. It is still found.
 - [ ] An import of Margin's own CSV reads each page from the web again, so an edited title is lost, and the author and the publication date are not taken. Rows without an address (uploaded PDFs) are skipped, and highlights have no import.
 - [ ] Articles and their images have no export. Only PDFs are in the ZIP of uploaded files.

@@ -5,7 +5,7 @@
 //! a heading stays a paragraph. It runs in the child process that reads the PDF.
 //!
 //! The result is stored, and the highlights of the text view are offsets into it. So it is made again only by a newer `REFLOW_VERSION`,
-//! and only while the document has no such highlight (see `store_reflow` in jobs.rs).
+//! and only while the document has no such highlight (see `store_reflow` in jobs/pdf.rs).
 //!
 //! The PDF comes from outside, so nothing here may take time or memory that grows faster than the PDF. `Limits` bounds what is kept.
 //!
@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write;
 
 /// Raise this when the output for PDFs that exist changes. The next start of the server then makes the texts of the older versions
-/// again, except those with a highlight in them (`enqueue_old_pdfs` in jobs.rs).
+/// again, except those with a highlight in them (`enqueue_old_pdfs` in jobs/pdf.rs).
 pub const REFLOW_VERSION: i32 = 2;
 
 // ---------------------------------------------------------------- from characters to pieces of a line

@@ -1,16 +1,16 @@
 //! Bulk actions: one action on every document of a list, however many there are.
 //!
-//! The list is given by the parameters of `GET /api/documents`, and `api::list_condition` makes the condition for both. The
+//! The list is given by the parameters of `GET /api/documents`, and `lists::list_condition` makes the condition for both. The
 //! answer says what really changed, so that the client can undo exactly that: it sends the same route the ids.
 //!
 //! Each action is a fixed number of statements for any number of documents. It changes nothing that the search index has
 //! (title, author and text).
 
-use crate::api::{self, ListParams};
 use crate::auth::{User, UserId};
 use crate::error::{ApiResult, AppError};
 use crate::filter::{self, push, Arg};
-use crate::{db, full_text, shares, AppState};
+use crate::lists::{self, ListParams};
+use crate::{db, documents, full_text, shares, AppState};
 use axum::extract::rejection::JsonRejection;
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -84,8 +84,8 @@ pub async fn bulk(State(state): State<AppState>, user: User, body: Result<Json<B
             return Err(AppError::bad_request("This action can only be true."))
         }
         // An undo puts documents back in the Feed. Otherwise only feeds put documents there.
-        Action::Move(to) if !api::valid_location(&to) || (to == "feed" && matches!(select, Select::List(_))) => {
-            return Err(api::unknown_location())
+        Action::Move(to) if !documents::valid_location(&to) || (to == "feed" && matches!(select, Select::List(_))) => {
+            return Err(documents::unknown_location())
         }
         Action::AddTag(tag) => Action::AddTag(clean_tag(&tag)?),
         Action::RemoveTag(tag) => Action::RemoveTag(clean_tag(&tag)?),
@@ -94,7 +94,7 @@ pub async fn bulk(State(state): State<AppState>, user: User, body: Result<Json<B
 
     let mut args = vec![];
     let selected = match select {
-        Select::List(list) => api::list_condition(&user.id, &list_params(list)?, &mut args)?,
+        Select::List(list) => lists::list_condition(&user.id, &list_params(list)?, &mut args)?,
         Select::Ids(ids) => format!("{} AND d.id = ANY ({})", filter::owned_by(&user.id, &mut args), push(&mut args, Arg::Texts(ids))),
     };
     if matches!(action, Action::Count(_)) {
@@ -151,7 +151,7 @@ pub async fn bulk(State(state): State<AppState>, user: User, body: Result<Json<B
         }
         Action::Restore(_) => {
             let changed = ids(docs);
-            api::restore(&mut tx, &user.id, &changed, true).await?;
+            documents::restore(&mut tx, &user.id, &changed, true).await?;
             list_with_links(&mut tx, &user.id, changed).await?
         }
     };

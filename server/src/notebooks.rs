@@ -6,11 +6,12 @@
 //! numbers below it. So nothing is missed, also not a change that was stored while this answer was read, which could happen with
 //! `updated_at`. A new, changed or deleted highlight and a new tag give their document a new number, or have one themselves.
 
-use crate::api::{self, Highlight, ListParams, HL_ORDER};
 use crate::auth::{Caller, UserId};
 use crate::error::ApiResult;
 use crate::exports::{TAGS, WITH_NOTES};
 use crate::filter::{push, Arg};
+use crate::highlights::{self, Highlight, HL_ORDER};
+use crate::lists::{self, ListParams};
 use crate::{db, filter, sync, AppState};
 use axum::extract::{Query, State};
 use axum::Json;
@@ -88,7 +89,7 @@ fn library(user: &UserId) -> String {
 }
 
 pub async fn list(State(state): State<AppState>, user: Caller, Query(p): Query<Params>) -> ApiResult<Json<Answer>> {
-    let since = p.changed_after.as_deref().map(|t| api::time_param("changed_after", t)).transpose()?.map(|t| t.timestamp_millis());
+    let since = p.changed_after.as_deref().map(|t| lists::time_param("changed_after", t)).transpose()?.map(|t| t.timestamp_millis());
     let limit = p.limit.unwrap_or(NOTEBOOKS).clamp(1, MAX_NOTEBOOKS);
     let first = p.after.is_none();
     let mut list = ListParams::default();
@@ -99,7 +100,7 @@ pub async fn list(State(state): State<AppState>, user: Caller, Query(p): Query<P
     let (rev, forgotten) = sync::state_of(&mut *tx, &user.id).await?;
 
     let mut args: Vec<Arg> = vec![];
-    let mut condition = format!("{} AND {WITH_NOTES}", api::list_condition(&user.id, &list, &mut args)?);
+    let mut condition = format!("{} AND {WITH_NOTES}", lists::list_condition(&user.id, &list, &mut args)?);
     if let Some(since) = since {
         let (owner, since) = (push(&mut args, Arg::Text(user.id.as_str().into())), push(&mut args, Arg::Int(since)));
         condition += &format!(
@@ -155,7 +156,7 @@ async fn read(conn: &mut PgConnection, user: &UserId, ids: &[String]) -> sqlx::R
     let mut highlights: HashMap<String, (Vec<Highlight>, i64)> = HashMap::new();
     for r in sqlx::query(AssertSqlSafe(sql)).bind(ids).bind(user).fetch_all(&mut *conn).await? {
         let of = highlights.entry(r.try_get("doc_id")?).or_default();
-        of.0.push(api::row_to_highlight(&r)?);
+        of.0.push(highlights::row_to_highlight(&r)?);
         of.1 = r.try_get("total")?;
     }
     let sql = format!(

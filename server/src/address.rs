@@ -17,6 +17,17 @@ fn is_tracking(parameter: &str) -> bool {
     name.starts_with("utm_") || TRACKING.contains(&name.as_str())
 }
 
+/// The address that a user typed, which can be without its scheme.
+pub(crate) fn with_scheme(typed: &str) -> String {
+    let typed = typed.trim();
+    let scheme = typed.split("://").next().unwrap_or_default().to_ascii_lowercase();
+    if matches!(scheme.as_str(), "http" | "https") {
+        typed.to_string()
+    } else {
+        format!("https://{typed}")
+    }
+}
+
 /// An http or https address without its fragment, tracking parameters, default port and the slash at the end, and with the
 /// scheme and the host in lower case. A fragment such as `#/a` or `#!a` stays: it is the page of a single-page app. Anything else, such as the id of a feed item, is compared as it is.
 pub fn key(address: &str) -> String {

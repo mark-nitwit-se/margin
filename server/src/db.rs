@@ -4,8 +4,8 @@ use crate::auth::UserId;
 use crate::AppState;
 use anyhow::{anyhow, bail, Result};
 use chrono::{DateTime, SecondsFormat, SubsecRound, Utc};
-use sqlx::postgres::{PgConnectOptions, PgPool, PgPoolOptions};
-use sqlx::{ConnectOptions, Connection, PgConnection, Postgres, Transaction};
+use sqlx::postgres::{PgConnectOptions, PgPool, PgPoolOptions, PgRow};
+use sqlx::{ConnectOptions, Connection, PgConnection, Postgres, Row, Transaction};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::str::FromStr;
@@ -100,6 +100,10 @@ pub fn now() -> DateTime<Utc> {
 /// A time as the API gives it: `2026-01-31T10:00:00.000Z`.
 pub fn ts(t: DateTime<Utc>) -> String {
     t.to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
+pub fn time(r: &PgRow, col: &str) -> sqlx::Result<Option<String>> {
+    Ok(r.try_get::<Option<DateTime<Utc>>, _>(col)?.map(ts))
 }
 
 /// PostgreSQL text cannot hold the NUL character. Text from pages and PDFs sometimes has it.

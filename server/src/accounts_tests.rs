@@ -505,7 +505,7 @@ async fn deleting_a_user_removes_their_rows_and_files() {
     assert_eq!(s.send(Some(&member), "POST", "/api/import", import).await.0, 200);
     // A file from before there were users is not in a folder of its own.
     std::fs::write(s.state.data_dir.join("files/old.pdf"), "x").unwrap();
-    let folder = s.state.data_dir.join(crate::api::user_folder(&UserId::from(id.as_str())));
+    let folder = s.state.data_dir.join(crate::blobs::user_folder(&UserId::from(id.as_str())));
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("older.pdf"), "x").unwrap();
     sqlx::query(
