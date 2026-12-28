@@ -25,8 +25,8 @@ use std::sync::Arc;
 use std::time::Duration as StdDuration;
 
 pub const FETCH_ARTICLE: &str = "fetch_article";
-/// Reads a page that a client sent as HTML, such as the browser extension. It never fetches the page. The HTML waits in
-/// `supplied_html` until the job ends.
+/// Reads a page that a client sent as HTML, such as the browser extension. It fetches no page, except a discussion on Hacker News. The
+/// HTML waits in `supplied_html` until the job ends.
 pub const READ_HTML: &str = "read_html";
 pub const EXTRACT_PDF: &str = "extract_pdf";
 /// Only makes the text view of a PDF that is ready already, from before there was one. It changes nothing else.
@@ -169,8 +169,8 @@ pub async fn enqueue_with(
 }
 
 /// Adds a `read_html` job for a document, with the HTML that it reads. The job deletes the HTML when it ends.
-pub async fn enqueue_html(conn: &mut PgConnection, user: &UserId, doc_id: &str, html: &str, payload: Option<&Value>, now: DateTime<Utc>) -> sqlx::Result<()> {
-    let job = enqueue(&mut *conn, user, READ_HTML, doc_id, payload, now).await?;
+pub async fn enqueue_html(conn: &mut PgConnection, user: &UserId, doc_id: &str, html: &str, payload: &Value, now: DateTime<Utc>) -> sqlx::Result<()> {
+    let job = enqueue(&mut *conn, user, READ_HTML, doc_id, Some(payload), now).await?;
     sqlx::query("INSERT INTO supplied_html (job_id, html) VALUES ($1, $2)").bind(job).bind(html).execute(conn).await?;
     Ok(())
 }
@@ -596,6 +596,11 @@ impl Job {
         if self.priority < PRIORITY_FEED { PRIORITY_IMAGES } else { PRIORITY_IMAGES_LOW }
     }
 
+    /// If an API token sent the page of this `read_html` job.
+    fn from_token(&self) -> bool {
+        self.payload.as_ref().is_some_and(|p| p["from_token"] == true)
+    }
+
     /// The title in the payload: the title the document had when the job was added.
     fn first_title(&self) -> Option<String> {
         self.payload.as_ref().and_then(|p| p["title"].as_str()).map(String::from)
@@ -690,7 +695,7 @@ pub async fn lock_title(conn: &mut PgConnection, id: &str) -> sqlx::Result<Optio
 }
 
 /// Turns a fetch error into a sentence for the user, and says whether a new attempt can help.
-fn classify_fetch_error(e: &anyhow::Error) -> (String, bool) {
+pub fn classify_fetch_error(e: &anyhow::Error) -> (String, bool) {
     if let Some(refused) = net::refused(e) {
         return (refused.to_string(), false);
     }
@@ -781,17 +786,14 @@ async fn fetch_article(state: &AppState, job: &Job) -> Outcome {
     let Some(url) = url else { return Outcome::Fail("This document has no address.".into()) };
 
     let stored = match read_page(state, &url).await {
-        Ok(Read::Page(page_url, parsed)) => store_article(state, job, &url, &page_url, parsed).await,
+        Ok(Read::Page(page_url, parsed)) => store_article(state, job, &url, &page_url, parsed, false).await,
         Ok(Read::Pdf(pdf)) => match download(state, pdf).await {
             Ok(file) => store_fetched_pdf(state, job, &url, &file).await,
             Err(e) => return fetch_failed(&url, &e),
         },
         Err(outcome) => return outcome,
     };
-    match stored {
-        Ok(note) => Outcome::Done(note),
-        Err(e) => Outcome::Retry(format!("Margin could not store the page ({e}).")),
-    }
+    stored_or_retry(stored)
 }
 
 /// Downloads a PDF into the store. If no document points to the file in the end, the sweep takes it.
@@ -861,7 +863,7 @@ async fn replace_text_with_pdf(state: &AppState, job: &Job, url: &str, file: &bl
     // A statement of its own, after the lock: it has to see a highlight that was made while this waited for the lock. The place in
     // the bytes says nothing about the PDF.
     let sql = format!(
-        "UPDATE documents d SET content_html = '', word_count = 0, {}, reading_progress = 0, furthest_progress = 0, organized_at = NULL, organize_version = NULL
+        "UPDATE documents d SET content_html = '', from_token = FALSE, word_count = 0, {}, reading_progress = 0, furthest_progress = 0, organized_at = NULL, organize_version = NULL
          WHERE id = $1 AND user_id = $2 AND {PDF_AS_TEXT}",
         db::unless_edited("excerpt", "NULL")
     );
@@ -874,8 +876,9 @@ async fn replace_text_with_pdf(state: &AppState, job: &Job, url: &str, file: &bl
 }
 
 /// The condition for `documents d` that has the bytes of a PDF as its text, and can be fetched again. The bytes themselves are lost:
-/// what was not text was replaced when they were stored. An import left them bare, and the article parser put them in elements.
-const PDF_AS_TEXT: &str = "d.category = 'article' AND d.status = 'ready' AND d.deleted_at IS NULL AND d.pdf_refetched_at IS NULL AND d.url ~* '^https?://'
+/// what was not text was replaced when they were stored. An import left them bare, and the article parser put them in elements. A page
+/// from an API token never counts: its text can only look like that, and it must not make the server ask a site later.
+const PDF_AS_TEXT: &str = "d.category = 'article' AND d.status = 'ready' AND d.deleted_at IS NULL AND d.pdf_refetched_at IS NULL AND NOT d.from_token AND d.url ~* '^https?://'
     AND left(d.content_html, 200) ~ '^(\\s|<[a-z][^>]*>)*%PDF-[0-9]' AND NOT EXISTS (SELECT 1 FROM highlights h WHERE h.doc_id = d.id)";
 
 /// Adds a job for each document whose text is the bytes of a PDF, for all users. Each start tries those that have no
@@ -926,7 +929,27 @@ async fn refetch_tried(state: &AppState, job: &Job, only: Only) -> sqlx::Result<
     tx.commit().await
 }
 
-/// The same as `fetch_article`, with the HTML that the client sent in the place of a request to the site.
+/// The whole discussion of an item page of Hacker News, with the address that answered. Nothing if this is the address of another page,
+/// or if the site does not give the discussion now, for whatever reason: a page that says to slow down is no discussion either.
+async fn fetch_discussion(state: &AppState, job: &Job, url: &str) -> Option<(String, parser::Parsed)> {
+    let first = hackernews::first_page(url)?;
+    let found = match fetch::fetch(&state.http, &first).await {
+        Ok(fetch::Fetched { url, body: fetch::Body::Html(html) }) => hackernews::read(Some(&state.http), &url, Arc::new(html)).await.map(|parsed| (url, parsed)),
+        Ok(_) => None,
+        // Without the address, as below.
+        Err(e) => {
+            tracing::warn!("the discussion of {} could not be fetched: {}", job.doc(), classify_fetch_error(&e).0);
+            return None;
+        }
+    };
+    if found.is_none() {
+        tracing::warn!("the site did not give the discussion of {}", job.doc());
+    }
+    found
+}
+
+/// The same as `fetch_article`, with the HTML that the client sent in the place of a request to the site. Only a discussion on Hacker
+/// News comes from the site if it can, because the client has one page of it.
 async fn read_html(state: &AppState, job: &Job) -> Outcome {
     let work = async {
         let Some((url, _)) = live_doc(state, job.doc()).await? else { return Ok(None) };
@@ -944,11 +967,18 @@ async fn read_html(state: &AppState, job: &Job) -> Outcome {
         Ok(None) => return Outcome::Done(Some("the document was deleted".into())),
         Err(e) => return Outcome::Retry(format!("Margin could not read its database ({e}).")),
     };
+    // The one thing that this job asks a site for. The address has the host and the path of the site and the id of the item, and nothing
+    // from the HTML. If the site does not give the discussion, the page that was sent is good enough, so there is no later attempt. Each
+    // run of the job asks once: one that has the discussion and cannot store it runs again, and asks again, as `fetch_article` does.
+    if let Some((page_url, parsed)) = fetch_discussion(state, job, &url).await {
+        // This text is from the site, whoever sent the page.
+        return stored_or_retry(store_article(state, job, &url, &page_url, parsed, false).await);
+    }
     // It came as text, so the bytes of the file are lost. "Try again" fetches the address, and that can give a PDF.
     if fetch::is_binary(html.as_bytes()) {
         return Outcome::Fail("What was sent to Margin is a file and not a web page. Try again to let Margin fetch the address itself.".into());
     }
-    // This job never asks the site for anything, so a long discussion has only the page that was sent.
+    // Nothing is fetched from here on, so a discussion that the site did not give has only the page that was sent.
     let parsed = match find_article(None, html, url.clone()).await {
         Ok(parsed) => parsed,
         Err(e) => {
@@ -957,32 +987,40 @@ async fn read_html(state: &AppState, job: &Job) -> Outcome {
             return no_article();
         }
     };
-    match store_article(state, job, &url, &url, parsed).await {
+    stored_or_retry(store_article(state, job, &url, &url, parsed, job.from_token()).await)
+}
+
+/// How a job ends after its page was stored, or not.
+fn stored_or_retry(stored: sqlx::Result<Option<String>>) -> Outcome {
+    match stored {
         Ok(note) => Outcome::Done(note),
         Err(e) => Outcome::Retry(format!("Margin could not store the page ({e}).")),
     }
 }
 
-/// Stores a page. The job is done in the same transaction, so a page that is stored is never read again.
-async fn store_article(state: &AppState, job: &Job, url: &str, page_url: &str, parsed: parser::Parsed) -> sqlx::Result<Option<String>> {
+/// Stores a page. The job is done in the same transaction, so a page that is stored is never read again. `from_token`: an API token
+/// sent this text. The app loads the cover from the web in every list, so such a page has one only from its own site, and does not keep
+/// the one from before.
+async fn store_article(state: &AppState, job: &Job, url: &str, page_url: &str, parsed: parser::Parsed, from_token: bool) -> sqlx::Result<Option<String>> {
     let mut tx = change_with_result(state, job).await?;
     let Some(title) = lock_title(&mut tx, job.doc()).await? else { return Ok(Some("the document was deleted".into())) };
     // The parser gives the address as the title of a page that has none.
     let page_title = if parsed.title == page_url { String::new() } else { db::clean(parsed.title) };
     let title = article_title(&title, url, job.first_title().as_deref(), &page_title);
     let published = parsed.published_at.map(db::clean);
+    let image = parsed.image_url.map(db::clean).filter(|image| !from_token || net::same_site(url, image));
     let metadata = [
         ("title", "$1"),
         ("author", "$2"),
         ("site_name", "$3"),
         ("excerpt", "$4"),
-        ("image_url", "coalesce($5, image_url)"),
+        ("image_url", "CASE WHEN $12 THEN $5 ELSE coalesce($5, image_url) END"),
         ("published_at", "$6"),
     ];
     let metadata = metadata.map(|(column, value)| db::unless_edited(column, value)).join(", ");
     let sql = format!(
         "UPDATE documents SET {metadata}, published_time = CASE WHEN 'published_at' = ANY (edited_fields) THEN published_time ELSE $7 END,
-            content_html = $8, word_count = $9, status = 'ready', error = NULL, updated_at = $10,
+            content_html = $8, from_token = $12, word_count = $9, status = 'ready', error = NULL, updated_at = $10,
             organized_at = NULL, organize_version = NULL
          WHERE id = $11 RETURNING title, author"
     );
@@ -991,18 +1029,21 @@ async fn store_article(state: &AppState, job: &Job, url: &str, page_url: &str, p
         .bind(parsed.author.map(db::clean))
         .bind(parsed.site_name.map(db::clean))
         .bind(parsed.excerpt.map(db::clean))
-        .bind(parsed.image_url.map(db::clean))
+        .bind(image)
         .bind(&published)
         .bind(published.as_deref().and_then(import::parse_date))
         .bind(db::clean(parsed.content_html))
         .bind(parsed.word_count)
         .bind(db::now())
         .bind(job.doc())
+        .bind(from_token)
         .fetch_one(&mut *tx)
         .await?;
     db::index_doc(&mut tx, job.doc(), &title, author.as_deref(), &db::clean(parsed.content_text)).await?;
-    // The worker sees the job by itself: it looks at the queue after each job.
-    enqueue_images(&mut tx, &job.user_id, &[job.doc().to_string()], job.image_priority(), Utc::now()).await?;
+    // The worker sees the job by itself: it looks at the queue after each job. An earlier job for the images can be there only if the
+    // document had another text, and then it does not count. Copies of the images of that text stay in `document_images` and count for
+    // `images::MAX_TOTAL`. `full_text::replace` deletes them, because there it happens all the time.
+    enqueue_images_of_new_text(&mut tx, &job.user_id, job.doc(), job.image_priority(), Utc::now()).await?;
     complete(&mut tx, job.id, None, Utc::now()).await?;
     tx.commit().await?;
     Ok(None)
@@ -1024,6 +1065,15 @@ pub fn article_title(current: &str, url: &str, first: Option<&str>, parsed: &str
 /// The payload of a `fetch_article` job for a document with a provisional title, such as an imported one.
 pub fn article_payload(title: &str) -> Value {
     json!({ "title": title })
+}
+
+/// The payload of a `read_html` job: the provisional title, if there is one, and if the page came with an API token.
+pub fn supplied_payload(title: Option<&str>, from_token: bool) -> Value {
+    let mut payload = title.map_or_else(|| json!({}), article_payload);
+    if from_token {
+        payload["from_token"] = json!(true);
+    }
+    payload
 }
 
 /// Fetches one feed and stores its newest entries. A failure is kept in `last_error`, as the periodic refresh does.
@@ -1100,7 +1150,7 @@ async fn store_page(state: &AppState, job: &Job, page: content::Page) -> sqlx::R
     let mut tx = change(state, job).await?;
     let Some(title) = lock_title(&mut tx, job.doc()).await? else { return Ok(Some("the document was deleted".into())) };
     let sql = format!(
-        "UPDATE documents SET content_html = $1, word_count = $2, {}, {}, status = 'ready', error = NULL, updated_at = $5,
+        "UPDATE documents SET content_html = $1, from_token = FALSE, word_count = $2, {}, {}, status = 'ready', error = NULL, updated_at = $5,
             organized_at = NULL, organize_version = NULL WHERE id = $6 RETURNING author",
         db::unless_edited("excerpt", "$3"),
         db::unless_edited("image_url", "coalesce($4, image_url)"),
@@ -1136,7 +1186,7 @@ async fn store_pdf_file(state: &AppState, job: &Job, file: &blobs::Stored) -> sq
 async fn become_pdf(conn: &mut PgConnection, job: &Job, title: &str, fetched: Option<&str>, file: &blobs::Stored) -> sqlx::Result<()> {
     let name = fetched.filter(|url| *url == title).and_then(fetch::file_title);
     let sql = format!(
-        "UPDATE documents SET category = 'pdf', file_hash = $1, file_size = $2, {}, status = 'processing', error = NULL, updated_at = $4
+        "UPDATE documents SET category = 'pdf', from_token = FALSE, file_hash = $1, file_size = $2, {}, status = 'processing', error = NULL, updated_at = $4
          WHERE id = $5 AND user_id = $6 RETURNING url, title, author",
         db::unless_edited("title", "$3")
     );
@@ -1493,7 +1543,7 @@ async fn store_reflow(conn: &mut PgConnection, user: &UserId, id: &str, html: Op
     if stored == Stored::New {
         // What a job said about another text is old. A new version of the reader that makes the same text again is no reason.
         sqlx::query(
-            "UPDATE documents SET content_html = $1, pdf_text = $2, pdf_text_version = $3, organized_at = CASE WHEN content_html = $1 THEN organized_at END,
+            "UPDATE documents SET content_html = $1, from_token = FALSE, pdf_text = $2, pdf_text_version = $3, organized_at = CASE WHEN content_html = $1 THEN organized_at END,
                 organize_version = CASE WHEN content_html = $1 THEN organize_version END WHERE id = $4 AND user_id = $5",
         )
             .bind(html)

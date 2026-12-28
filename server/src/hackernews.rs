@@ -8,6 +8,7 @@
 //! `MOST_COMMENTS`, `MOST_TEXT`, `rows` and `author`.
 
 use crate::fetch::{self, Body};
+use crate::jobs::classify_fetch_error;
 use crate::net::Fetcher;
 use crate::parser::{self, Parsed};
 use crate::shares::escape;
@@ -47,9 +48,12 @@ fn item(address: &str) -> Option<(Url, String)> {
     (!id.is_empty() && id.len() <= 20 && id.bytes().all(|b| b.is_ascii_digit())).then_some((url, id))
 }
 
-/// The address of a page of this item. It comes from the item alone, so nothing in a page can send the server elsewhere.
+/// The address of a page of this item: the host, the path and the id, with the scheme and the port of the address that was saved. A user
+/// name and a password are left out. Nothing of it comes from a page, so no page can send the server elsewhere.
 fn page_address(url: &Url, id: &str, page: usize) -> String {
     let mut url = url.clone();
+    // These two work for every address with a host.
+    let _ = (url.set_username(""), url.set_password(None));
     url.set_fragment(None);
     url.set_query(Some(&if page > 1 { format!("id={id}&p={page}") } else { format!("id={id}") }));
     url.into()
@@ -343,17 +347,18 @@ async fn parse_page(html: Arc<String>, address: String, room: Room) -> Option<Th
     tokio::task::spawn_blocking(move || parse(&html, &address, room)).await.ok().flatten()
 }
 
-/// Fetches a further page, with a new attempt if it does not come or is another page, such as one that says to slow down.
+/// Fetches a further page, with a new attempt if it does not come or is another page, such as one that says to slow down. The log gets
+/// no address, because a client can have sent the first page.
 async fn further_page(http: &Fetcher, address: &str, room: Room) -> Option<Thread> {
     for pause in PAUSES {
         tokio::time::sleep(pause).await;
         match fetch::fetch(http, address).await {
             Ok(fetch::Fetched { url, body: Body::Html(html) }) => match parse_page(Arc::new(html), url, room).await {
                 Some(thread) => return Some(thread),
-                None => tracing::warn!("{address} did not give a page of the discussion"),
+                None => tracing::warn!("a further page of a discussion was another page"),
             },
-            Ok(_) => tracing::warn!("{address} did not give a page of the discussion"),
-            Err(e) => tracing::warn!("{address} could not be read: {e:#}"),
+            Ok(_) => tracing::warn!("a further page of a discussion was another page"),
+            Err(e) => tracing::warn!("a further page of a discussion could not be read: {}", classify_fetch_error(&e).0),
         }
     }
     None
@@ -400,6 +405,7 @@ mod tests {
         for (address, first) in [
             ("https://news.ycombinator.com/item?id=8863", Some("https://news.ycombinator.com/item?id=8863")),
             ("http://news.ycombinator.com/item?p=3&id=8863#9224", Some("http://news.ycombinator.com/item?id=8863")),
+            ("https://user:pw@news.ycombinator.com:8443/item?id=8863", Some("https://news.ycombinator.com:8443/item?id=8863")),
             ("https://news.ycombinator.com/item", None),
             ("https://news.ycombinator.com/item?id=", None),
             ("https://news.ycombinator.com/item?id=8863x", None),
@@ -586,7 +592,7 @@ mod tests {
         let page = read_all(&http, &address).await;
         assert_eq!((comments(&page), goes_on(&page)), (3, false));
         assert!(page.content_html.contains("<h2>3 comments</h2>"));
-        // Supplied by a client: nothing is fetched.
+        // The page of a client, when the site did not answer: nothing is fetched.
         let Body::Html(html) = fetch::fetch(&http, &address).await.unwrap().body else { panic!() };
         let page = read(None, &address, Arc::new(html)).await.unwrap();
         assert_eq!((comments(&page), goes_on(&page)), (1, true));

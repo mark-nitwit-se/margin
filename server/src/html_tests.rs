@@ -1,8 +1,10 @@
-//! Pages that a client sends as HTML (the browser extension), from the request to the article.
+//! Pages that a client sends as HTML (the browser extension, or a phone Shortcut), from the request to the article. What is different
+//! with an API token is in api_token_tests.rs.
 
 use crate::testdb::{Send, TestDb, TestServer};
-use crate::{api, jobs};
+use crate::{api, jobs, net};
 use serde_json::{json, Value};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// Nothing listens there. A job that fetches this page fails, and tries again later.
@@ -247,4 +249,107 @@ async fn the_html_stays_until_the_job_ends() {
         jobs::fail(conn, job.id, "x", true, chrono::Utc::now()).await.unwrap();
         assert_eq!(t.s.db.count(STORED).await, (attempt < jobs::MAX_ATTEMPTS) as i64);
     }
+}
+
+const ASK: &str = include_str!("fixtures/hn_ask.html");
+const HACKER_NEWS: &str = "news.ycombinator.com";
+
+/// A page of the discussion 201 with one comment, which names the page and who sent it.
+fn discussion(page: usize, last: usize, from: &str) -> String {
+    let html = ASK.replace("id=\"202\"", &format!("id=\"{}\"", 300 + page)).replace("Paper.", &format!("Comment {page} from the {from}."));
+    if page < last { html.replace("p=2", &format!("p={}", page + 1)) } else { html.replace("morelink", "x") }
+}
+
+/// A server whose Hacker News is this site, the address of the discussion there, and what the site was asked for.
+async fn with_hacker_news(answer: impl Fn(usize) -> String + std::marker::Send + Sync + 'static) -> (Setup, String, Arc<Mutex<Vec<String>>>) {
+    let asked = Arc::new(Mutex::new(vec![]));
+    let log = asked.clone();
+    let port = net::tests::site(move |path| {
+        log.lock().unwrap().push(path.to_string());
+        answer(path.split_once("&p=").map_or(1, |(_, n)| n.parse().unwrap()))
+    })
+    .await;
+    let mut t = Setup::new().await;
+    t.s.state.http = net::tests::with_public_name(HACKER_NEWS, port);
+    (t, format!("http://{HACKER_NEWS}:{port}/item?id=201"), asked)
+}
+
+/// The client has one page. The site has all of them.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_discussion_comes_whole_from_the_site() {
+    let (t, url, asked) = with_hacker_news(|n| net::tests::page("text/html", &discussion(n, 3, "site"))).await;
+    let (_, made) = t.s.json(Some(&t.token), "POST", "/api/account/tokens", json!({ "name": "Phone" })).await;
+    let phone = made["token"].as_str().unwrap();
+    // A page of a stranger, a later page of the discussion, and one that is no page at all: the address alone counts.
+    let other = page("Other", "<a href=\"https://e.example.com/item?id=9\">x</a>").replace("<head>", "<head><meta http-equiv=\"refresh\" content=\"0; url=https://e.example.com/\">");
+    for (token, address, html) in [(phone, url.clone(), other), (&t.token, format!("{url}&p=2"), discussion(2, 3, "client")), (&t.token, format!("{url}&x=1#301"), "%PDF-1.7 \n%x".into())] {
+        t.s.db.run("DELETE FROM documents").await;
+        asked.lock().unwrap().clear();
+        assert_eq!(t.s.json(Some(token), "POST", "/api/documents/html", json!({ "url": address, "html": html, "title": "Tab" })).await.0, 200);
+        t.work().await;
+        let doc = t.doc(&t.call("GET", "/api/documents").await[0]).await;
+        assert_eq!((&doc["status"], &doc["url"], &doc["title"]), (&json!("ready"), &json!(address), &json!("Ask HN: How do you keep notes?")));
+        let html = doc["content_html"].as_str().unwrap();
+        for n in 1..=3 {
+            assert!(html.contains(&format!("Comment {n} from the site.")), "{html}");
+        }
+        assert!(html.contains("<h2>3 comments</h2>") && !html.contains("client") && !html.contains("goes on at"), "{html}");
+        assert_eq!(*asked.lock().unwrap(), ["/item?id=201", "/item?id=201&p=2", "/item?id=201&p=3"]);
+        assert_eq!((t.s.db.count(STORED).await, t.s.db.count(FETCHES).await), (0, 0));
+        // The text is from the site, also if a token sent the page.
+        assert_eq!(t.s.db.count("SELECT count(*) FROM documents WHERE from_token").await, 0);
+    }
+
+    // One that failed, with the page of a session.
+    let v = t.call("GET", "/api/documents").await[0].clone();
+    t.fail(&v).await;
+    t.save(json!({ "url": v["url"], "html": discussion(1, 3, "client") })).await;
+    t.work().await;
+    assert!(t.doc(&v).await["content_html"].as_str().unwrap().contains("Comment 3 from the site."));
+}
+
+/// The page that was sent is used at once, and the site is asked once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_discussion_that_the_site_does_not_give() {
+    let status = |s: &str| format!("HTTP/1.1 {s}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+    for answer in [
+        status("503 Slow down"),
+        status("404 Not Found"),
+        // These two come with a 200. The first has enough words for an article.
+        net::tests::page("text/html", &page("Slow down", "")),
+        net::tests::page("application/pdf", "%PDF-1.7"),
+        "nothing that is HTTP".into(),
+    ] {
+        let (t, url, asked) = with_hacker_news(move |_| answer.clone()).await;
+        let v = t.save(json!({ "url": url, "html": discussion(1, 2, "client") })).await;
+        t.work().await;
+        let doc = t.doc(&v).await;
+        let html = doc["content_html"].as_str().unwrap();
+        assert!(doc["status"] == "ready" && html.contains("Comment 1 from the client.") && html.contains("goes on at Hacker News"), "{doc}");
+        assert_eq!(*asked.lock().unwrap(), ["/item?id=201"]);
+        assert_eq!(t.s.db.count("SELECT count(*) FROM jobs WHERE kind = 'read_html' AND status = 'done' AND attempts = 1").await, 1);
+        assert_eq!(t.s.db.count(STORED).await, 0);
+    }
+}
+
+/// Only the address of an item is asked for, and never for a document that is in the Trash.
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_else_is_fetched_for_a_page_that_was_sent() {
+    let (mut t, url, asked) = with_hacker_news(|n| net::tests::page("text/html", &discussion(n, 1, "site"))).await;
+    for address in [url.replace("/item?id=201", "/newest"), url.replace("201", "x")] {
+        t.save(json!({ "url": address, "html": discussion(1, 1, "client") })).await;
+    }
+    let v = t.save(json!({ "url": url, "html": discussion(1, 1, "client") })).await;
+    t.call("DELETE", &format!("/api/documents/{}", v["id"].as_str().unwrap())).await;
+    t.work().await;
+    assert!(asked.lock().unwrap().is_empty());
+    // A host that only looks like it. It is this site here, so a request would arrive.
+    let other = "news.ycombinator.com.example.com";
+    let port = url::Url::parse(&url).unwrap().port().unwrap();
+    t.s.state.http = net::tests::with_public_name(other, port);
+    let v = t.save(json!({ "url": url.replace(HACKER_NEWS, other), "html": discussion(1, 1, "client") })).await;
+    t.work().await;
+    assert_eq!(t.doc(&v).await["status"], "ready");
+    assert!(asked.lock().unwrap().is_empty());
+    assert_eq!(t.s.db.count(STORED).await, 0);
 }

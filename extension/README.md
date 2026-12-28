@@ -22,6 +22,7 @@ The first time, click the icon and sign in with the address of your server, your
 From then on, click the icon or press `Alt+Shift+S` (`Option+Shift+S` on a Mac). The page is saved to the Inbox at once, and you can move it to Later or Archive. Keep the popup open until it says that the page is saved: Chrome stops the request when it closes. To change the shortcut, open `chrome://extensions/shortcuts`.
 
 - A page that is in Margin already is not read again, so your highlights stay in place. If Margin could not read it before, it reads the page that you send now.
+- For a discussion on Hacker News, the server fetches all its comments from the site. It uses the page that you send only if the site does not give them. If it cannot store the discussion at that moment, it asks the site again later.
 - Pages of Chrome itself, the Chrome Web Store, PDFs and pages over 10 MB cannot be saved.
 - "Saved" means that the server has the page. It finds the article in it a moment later. If it finds none, the document in Margin says so.
 

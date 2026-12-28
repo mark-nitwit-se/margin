@@ -1,5 +1,5 @@
 //! API tokens: the keys that a user makes for a phone Shortcut or a script. With the scope `add`, a token can add links and
-//! nothing else, and it learns nothing: it lies in plain text in a phone. With `read` it can read the library too, and
+//! pages and nothing else, and it learns nothing: it lies in plain text in a phone. With `read` it can read the library too, and
 //! still changes nothing.
 
 use crate::api::{self, Access, PREFIXES};
@@ -124,6 +124,7 @@ async fn library(t: &Setup) -> Vec<String> {
         "SELECT to_jsonb(t)::text FROM doc_tags t ORDER BY doc_id, name",
         "SELECT to_jsonb(t)::text FROM document_search t ORDER BY doc_id",
         "SELECT to_jsonb(t)::text FROM jobs t ORDER BY id",
+        "SELECT to_jsonb(t)::text FROM supplied_html t ORDER BY job_id",
     ] {
         all.extend(sqlx::query_scalar::<_, String>(sql).fetch_all(&t.s.db.pool).await.unwrap());
     }
@@ -222,11 +223,230 @@ async fn saves_with_a_token_are_limited() {
     assert!(t.works(&token).await);
 }
 
+const HTML: &str = "/api/v1/documents/html";
+
+fn page(url: &str, words: &str) -> Value {
+    json!({ "url": url, "title": "From the phone", "html": format!("<article><p>{}</p></article>", words.repeat(60)) })
+}
+
+#[tokio::test]
+async fn a_token_sends_a_page() {
+    let t = Setup::new().await;
+    t.s.db.user("b").await;
+    for (n, (scope, prefix)) in [Scope::Add, Scope::Read].into_iter().zip(PREFIXES).enumerate() {
+        let token = t.make_for("Phone", scope).await.token;
+        let url = format!("https://x.example.com/{n}");
+        let mut body = page(&url, "Words of the page. ");
+        for (field, value) in [("location", json!("later")), ("tags", json!(["Phone"])), ("user_id", json!("b"))] {
+            body[field] = value;
+        }
+        let answer = t.s.send(Some(&token), "POST", &format!("{prefix}/documents/html"), Send::Json(body)).await;
+        assert_eq!(answer, (200, r#"{"saved":true}"#.to_string()));
+        let doc = &t.call("GET", "/api/documents", json!(null)).await.1[0];
+        assert_eq!((&doc["url"], &doc["title"], &doc["location"], &doc["tags"], &doc["status"]), (&json!(url), &json!("From the phone"), &json!("later"), &json!(["phone"]), &json!("processing")));
+    }
+    // The same job as for a page of the extension, and no request to the site.
+    assert_eq!(t.s.db.count("SELECT count(*) FROM jobs j JOIN supplied_html s ON s.job_id = j.id WHERE j.kind = 'read_html' AND j.user_id = 'a' AND j.priority = 0").await, 2);
+    assert_eq!((t.s.db.count("SELECT count(*) FROM jobs").await, t.s.db.count("SELECT count(*) FROM documents WHERE user_id = 'a'").await), (2, 2));
+}
+
+/// As with a link. What happens to a document that failed is in `a_page_from_a_token_fills_a_document_that_failed`.
+#[tokio::test]
+async fn a_page_from_a_token_cannot_tell_or_change_what_is_there() {
+    let t = Setup::new().await;
+    let token = t.make("Phone").await.token;
+    let url = |name: &str| format!("https://x.example.com/{name}");
+    for name in ["ready", "processing", "failed-pdf", "trash", "feed"] {
+        assert_eq!(t.call("POST", "/api/documents", json!({ "url": url(name), "tags": ["mine"] })).await.0, 200);
+    }
+    for sql in [
+        "DELETE FROM jobs",
+        "UPDATE documents SET saved_at = now() - interval '9 days', updated_at = now() - interval '8 days'",
+        "UPDATE documents SET status = 'ready', location = 'archive', content_html = '<p>mine</p>' WHERE url LIKE '%/ready'",
+        "UPDATE documents SET status = 'failed', error = 'x' WHERE url LIKE '%/failed-pdf'",
+        "UPDATE documents SET category = 'pdf' WHERE url LIKE '%/failed-pdf'",
+        "UPDATE documents SET status = 'failed', deleted_at = now() WHERE url LIKE '%/trash'",
+        "UPDATE documents SET status = 'ready', location = 'feed', category = 'rss' WHERE url LIKE '%/feed'",
+    ] {
+        t.s.db.run(sql).await;
+    }
+    let before = library(&t).await;
+    let send = |name: &'static str| {
+        let mut body = page(&url(name), "Not mine. ");
+        (body["location"], body["tags"]) = (json!("later"), json!(["other"]));
+        t.s.send(Some(&token), "POST", HTML, Send::Json(body))
+    };
+    let new = send("new").await;
+    assert_eq!(new, (200, r#"{"saved":true}"#.to_string()));
+    // With the number of the last change of the library.
+    let with_new = all_rows(&t).await;
+    for name in ["ready", "processing", "failed-pdf", "new"] {
+        assert_eq!(send(name).await, new, "{name}");
+        assert_eq!(all_rows(&t).await, with_new, "{name}");
+    }
+    // One in the Trash or the Feed does not count as saved, and stays as it is beside the new document.
+    for name in ["trash", "feed"] {
+        assert_eq!(send(name).await, new, "{name}");
+    }
+    assert_eq!(t.s.db.count("SELECT count(*) FROM documents").await, 5 + 3);
+    assert_eq!((t.s.db.count("SELECT count(*) FROM jobs").await, t.s.db.count("SELECT count(*) FROM supplied_html").await), (3, 3));
+    let after = library(&t).await;
+    assert!(before.len() > 10 && before.iter().all(|row| after.contains(row)), "every row from before is as it was");
+}
+
+/// The one change that a token with the scope `add` makes to what is there.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_from_a_token_fills_a_document_that_failed() {
+    let t = Setup::new().await;
+    let token = t.make("Phone").await.token;
+    // Nothing listens there.
+    let url = |name: &str| format!("http://127.0.0.1:1/{name}");
+    for name in ["plain", "named", "other"] {
+        assert_eq!(t.call("POST", "/api/documents", json!({ "url": url(name), "tags": ["mine"] })).await.0, 200);
+    }
+    for sql in [
+        "DELETE FROM jobs",
+        "UPDATE documents SET status = 'failed', error = 'x', location = 'archive', note = 'mine', saved_at = now() - interval '9 days', updated_at = now() - interval '8 days'",
+        "UPDATE documents SET title = 'Mine', edited_fields = '{title}' WHERE url LIKE '%/named'",
+    ] {
+        t.s.db.run(sql).await;
+    }
+    let fixed = "SELECT jsonb_agg(to_jsonb(d) - '{status,error,title,updated_at,rev,content_rev}'::text[] ORDER BY id) FROM documents d";
+    let kept = || async { sqlx::query_scalar::<_, Value>(fixed).fetch_one(&t.s.db.pool).await.unwrap() };
+    let before = kept().await;
+    // A link changes nothing, as before.
+    let rows = all_rows(&t).await;
+    assert_eq!(t.save(&token, &url("plain")).await, (200, json!({ "saved": true })));
+    assert_eq!(all_rows(&t).await, rows);
+
+    let send = |name: &str, words: &str| {
+        let mut body = page(&url(name), words);
+        (body["location"], body["tags"]) = (json!("later"), json!(["other"]));
+        t.s.send(Some(&token), "POST", HTML, Send::Json(body))
+    };
+    for name in ["plain", "named"] {
+        assert_eq!(send(name, "Words of the page. ").await, (200, r#"{"saved":true}"#.to_string()), "the answer of every save");
+    }
+    assert_eq!(kept().await, before, "only what reading it again needs");
+    assert_eq!(t.s.db.count("SELECT count(*) FROM jobs j JOIN supplied_html s ON s.job_id = j.id WHERE j.kind = 'read_html'").await, 2);
+    assert_eq!(t.s.db.count("SELECT count(*) FROM jobs").await, 2);
+    assert_eq!(t.s.db.count("SELECT count(*) FROM documents WHERE status = 'processing' AND error IS NULL AND url NOT LIKE '%/other'").await, 2);
+    assert_eq!(t.s.db.count("SELECT count(*) FROM documents WHERE status = 'failed' AND error = 'x' AND url LIKE '%/other'").await, 1);
+    // The first page counts, not one that comes while it waits or after it was read.
+    let rows = all_rows(&t).await;
+    assert_eq!(send("plain", "Too late. ").await.0, 200);
+    assert_eq!(all_rows(&t).await, rows);
+
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let worker = tokio::spawn(crate::jobs::run_worker(t.s.state.clone(), crate::jobs::Config::from_env(), stopped));
+    for _ in 0..400 {
+        if t.s.db.count("SELECT count(*) FROM jobs WHERE status IN ('queued', 'running')").await == 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    stop.send(true).unwrap();
+    worker.await.unwrap();
+    let done = "SELECT count(*) FROM documents WHERE status = 'ready' AND content_html LIKE '%Words of the page.%' AND location = 'archive' AND note = 'mine'
+        AND saved_at < now() - interval '8 days' AND ARRAY(SELECT name FROM doc_tags WHERE doc_id = id) = '{mine}'";
+    assert_eq!(t.s.db.count(done).await, 2);
+    assert_eq!(t.s.db.count("SELECT count(*) FROM documents WHERE (url LIKE '%/named' AND title = 'Mine') OR (url LIKE '%/plain' AND title = 'From the phone')").await, 2);
+    assert_eq!(t.s.db.count("SELECT count(*) FROM supplied_html").await, 0);
+    let rows = all_rows(&t).await;
+    assert_eq!(send("plain", "Too late. ").await.0, 200);
+    assert_eq!(all_rows(&t).await, rows);
+}
+
+#[tokio::test]
+async fn pages_from_a_token_that_are_refused() {
+    let t = Setup::new().await;
+    let token = t.make("Phone").await.token;
+    let url = "https://x.example.com/page";
+    let large = "This page is too large. Margin accepts pages up to 5 MB.";
+    let address = "This is not the address of a web page. It must start with http:// or https://.";
+    let most = api::MAX_TOKEN_HTML - url.len();
+    for (body, error) in [
+        (json!({ "url": url, "html": "x".repeat(most + 1) }), large),
+        (json!({ "url": url, "html": "x".repeat(13 * 1024 * 1024) }), large),
+        // Not beside the page either.
+        (json!({ "url": url, "html": "x", "title": "x".repeat(most) }), large),
+        (json!({ "url": url, "html": "x", "tags": ["x".repeat(most)] }), large),
+        (json!({ "url": format!("{url}{}", "x".repeat(most)), "html": "x" }), large),
+        (json!({ "url": "example.com", "html": "x" }), address),
+        (json!({ "url": "file:///etc/hosts", "html": "x" }), address),
+        (json!({ "url": url, "html": " \n" }), "This page is empty."),
+        (json!({ "url": url }), "The request must be JSON with a url and html."),
+        (json!({ "url": url, "html": "x", "location": "moon" }), "unknown location"),
+        (json!({ "url": url, "html": "x", "location": "feed" }), "unknown location"),
+    ] {
+        assert_eq!(t.s.json(Some(&token), "POST", HTML, body).await, (400, json!({ "error": error })));
+    }
+    assert_eq!((t.s.db.count("SELECT count(*) FROM documents").await, t.s.db.count("SELECT count(*) FROM jobs").await), (0, 0));
+    // The largest page is good. A session has a limit of its own, and the Feed.
+    assert_eq!(t.s.json(Some(&token), "POST", HTML, json!({ "url": url, "html": "x".repeat(most) })).await, (200, json!({ "saved": true })));
+    let body = json!({ "url": format!("{url}2"), "html": "x".repeat(most + 1), "location": "feed", "tags": ["mine"] });
+    let (status, v) = t.call("POST", HTML, body).await;
+    assert_eq!((status, &v["location"], &v["tags"], &v["already_saved"]), (200, &json!("feed"), &json!(["mine"]), &json!(false)));
+}
+
+#[tokio::test]
+async fn pages_from_a_token_are_limited() {
+    let t = Setup::new().await;
+    let (token, other) = (t.make("Phone").await.token, t.make("Script").await.token);
+    let url = "https://x.example.com";
+    let send = |token: &str, path: &str, body: Value| {
+        let (token, path) = (token.to_string(), path.to_string());
+        let s = &t.s;
+        async move { s.json(Some(&token), "POST", &path, body).await }
+    };
+    assert_eq!(auth::TOKEN_PAGES.max, 30);
+    // A request that is refused counts too, and both addresses count together.
+    assert_eq!(send(&token, HTML, json!({ "url": url, "html": "" })).await.0, 400);
+    assert_eq!(send(&token, HTML, json!("not a page")).await.0, 400);
+    for n in 2..30 {
+        assert_eq!(send(&token, &format!("{}/documents/html", PREFIXES[n % 2]), page(url, "x ")).await.0, 200);
+    }
+    let refused = json!({ "error": "An API token can send at most 30 pages in 15 minutes. Try again in 15 minutes." });
+    for path in PREFIXES.map(|p| format!("{p}/documents/html")) {
+        assert_eq!(send(&token, &path, page(url, "x ")).await, (429, refused.clone()));
+    }
+    // Nobody reads the body then, however large it is. Before the limit it is read.
+    for (token, status, read) in [(&token, 429, false), (&other, 400, true)] {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use tower::ServiceExt;
+        let asked = std::sync::Arc::new(AtomicBool::new(false));
+        let log = asked.clone();
+        let body = futures_util::stream::repeat_with(move || {
+            log.store(true, Ordering::Relaxed);
+            Ok::<_, std::io::Error>(vec![b'x'; 1024 * 1024])
+        });
+        let body = axum::body::Body::from_stream(futures_util::StreamExt::take(body, 20));
+        let req = axum::http::Request::post(HTML).header("authorization", format!("Bearer {token}")).header("content-type", "application/json").body(body).unwrap();
+        let res = api::routes(&t.s.state).0.with_state(t.s.state.clone()).oneshot(req).await.unwrap();
+        assert_eq!((res.status().as_u16(), asked.load(Ordering::Relaxed)), (status, read));
+    }
+    // It can still save links: what is left after the pages, with the three that were refused.
+    for _ in 33..auth::TOKEN_SAVES.max {
+        assert_eq!(t.save(&token, url).await.0, 200);
+    }
+    assert_eq!(t.save(&token, url).await.0, 429);
+    // Only this token.
+    assert_eq!(send(&other, HTML, page(url, "x ")).await.0, 200);
+    for _ in 0..31 {
+        assert_eq!(t.call("POST", HTML, page(url, "x ")).await.0, 200);
+    }
+    // Links alone use up the pages too. The other token sent two pages, one of them refused.
+    for _ in 2..auth::TOKEN_SAVES.max {
+        assert_eq!(t.save(&other, url).await.0, 200);
+    }
+    assert_eq!(send(&other, HTML, page(url, "x ")).await, (429, json!({ "error": "There were too many attempts. Try again in 15 minutes." })));
+}
+
 /// The routes that every API token opens. A change here is a decision: a token lies in a phone Shortcut or a script, and
 /// has no end. Think, then edit.
 const ANY_OPENS: [&str; 1] = ["GET /token"];
 /// The routes that a token with the scope `add` opens besides, and one with `read` too.
-const ADD_OPENS: [&str; 1] = ["POST /documents"];
+const ADD_OPENS: [&str; 2] = ["POST /documents", "POST /documents/html"];
 /// The routes that a token with the scope `read` opens besides. They show the library, and must change nothing: a new one
 /// also needs a request in `a_token_that_reads_changes_nothing`.
 const READ_OPENS: [&str; 12] = [
@@ -307,7 +527,7 @@ async fn a_token_opens_nothing_else() {
                         let unknown = t.s.send(Some(&wrong), method, &path, body.clone()).await;
                         assert_eq!(real, unknown, "{method} {path}: the answer must not show that the token is real");
                         if route.access != Access::Public {
-                            // Saving a link is open to other tokens, so its answer speaks of tokens.
+                            // Saving is open to other tokens, so its answer speaks of tokens.
                             let closed = if ADD_OPENS.contains(&format!("{} {}", route.method, route.path).as_str()) { BAD_TOKEN } else { SIGNED_OUT };
                             let text = if method == "HEAD" { "" } else { closed };
                             assert_eq!(real, (401, text.to_string()), "{scope:?}: {method} {path}");

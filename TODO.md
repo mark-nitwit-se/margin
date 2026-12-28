@@ -44,7 +44,8 @@ BookOrbit is the model for how the project is packaged and run, as well as for t
 
 - [ ] **Browser extension for Firefox and Safari.** Today it is Chrome only.
 - [ ] **Browser extension in the Chrome Web Store.** Today people load the folder by hand.
-- [ ] **HTML and PDF uploads with an API token,** for the extension (it holds a session token today) or a script. First: a limit on the size and number of files, and a save must never touch an existing document (today the HTML goes into one that failed). The extension also moves documents, which is closed to tokens.
+- [ ] **PDF uploads with an API token,** for a script or a phone. First: a limit on the size and number of files.
+- [ ] **The extension with an API token.** It holds a session token today. A token can send a page, but at most 5 MB, and the extension also moves documents, which is closed to tokens.
 - [ ] **Browser extension (save a selection).** Save the selected text as a highlight of the saved page.
 - [ ] **Browser extension (highlight on the live page).** A bar on the page with tags, a note and the location, and highlights that map back onto the saved copy.
 - [ ] **Email.** Two personal addresses, one that files into the Library and one into the Feed, for newsletters and forwarding. Newsletters keep the original layout as a second view.
@@ -177,7 +178,7 @@ The phone layout was only seen in a browser pane of 375 and 320 px that emulates
 - [ ] The notch and the home indicator: the top bar, the menu, the reader bar and the toasts stay clear of them, also when the bars of Safari come and go.
 - [ ] The bars of Safari take the colour of the theme, also after a change of the theme and in the automatic mode.
 - [ ] The menu: open it, scroll it, and close it with a tap beside it. The screen behind it must not scroll.
-- [ ] The Shortcut from "Save from an iPhone" in the README works from Safari on the owner's iPhone. Not tried: sharing from another app.
+- [ ] The Shortcut from "Save from an iPhone" in the README works from Safari on the owner's iPhone. Not tried: sharing from another app, and a Shortcut that sends the page (`POST /documents/html`), which was only tested with curl.
 - [ ] Scroll a list, the pinned views and a wide table with a finger, and zoom in with two fingers.
 - [ ] "Download" in Settings, Export: where Safari puts the file, and that it does not ask for the address twice (a link works once, so the second time gives an error).
 - [ ] Scroll fast through a list of more than 200 documents with a finger: it loads on and does not jump.
@@ -204,7 +205,12 @@ The phone layout was only seen in a browser pane of 375 and 320 px that emulates
 - [ ] A feed item that goes back to the Feed with an undo keeps its job, so its text can still become the full article.
 - [ ] Images of feed items are not copied while the items are in the Feed.
 - [ ] Images with a `data:` address are removed when a page is saved: the sanitizer does not let them through.
-- [ ] A Hacker News page that the extension sends has only the comments of that page. The text says so at its end, but the server does not fetch the others. Discussions that were saved before stay without comments: delete and save them again. A poll does not show its options.
+- [ ] A Hacker News page that a client sends has only the comments of that page if the site does not answer at that moment. The text says so at its end, and the server does not try again. Discussions that were saved before stay without comments: delete and save them again. A poll does not show its options.
+- [ ] The `Referer` of an image is right only until a redirect, because the HTTP client then sets it by itself. The next site gets the whole address of the image before the redirect, also on another origin. From https to http the header stays as it was, so an image on the origin of its page sends the whole address of the page on. Not for a page from an API token, whose redirects are followed step by step.
+- [ ] A page from an API token (the phone) has no copies of its images on other sites, also not on the image host of the same publisher if that has another domain, and no cover from there. Such images need a connection, and are lost when their site removes them. How many real pages this concerns is not measured.
+- [ ] The cover of a page from an API token is on the site of the page, but the browser follows its redirects. If that site leads on to any address (an open redirect), a list still makes a request to a server that the sender chose. Accepted for now. Giving such pages no cover would close it.
+- [ ] A plain link that is saved with a token still tells if it was there: the server reads the page only if the link is new, and then copies all its images, also one that somebody put on that page from their own server (in a comment). Closing it would mean copying no images, or only those of the page's own site, for every save with a token. Not decided.
+- [ ] A save with a token takes longer for a new address than for one that is there, and more so with a large page. So whoever measures it can still guess what is in the library, at the price of a new document for each wrong guess.
 - [ ] A token with the scope `add` can still bring in up to 120 PDFs of 100 MB in 15 minutes: the limits are those for one PDF and for saves. See "A quota per user".
 - [ ] A feed item that links to a PDF keeps the text of the feed, also in the library. A way to turn it into a PDF.
 - [ ] A PDF that was stored as an article is fetched again at each start until there is a final answer (`pdf_refetched_at`). One whose address has no PDF any more stays as it is, and so does one with a highlight. Nothing tells the user.

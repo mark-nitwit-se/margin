@@ -91,7 +91,7 @@
   }
 
   const SCOPES: { id: TokenScope; name: string; text: string }[] = [
-    { id: 'add', name: 'Add only', text: 'Can save links, and nothing else.' },
+    { id: 'add', name: 'Add only', text: 'Can save links and pages, and nothing else.' },
     { id: 'read', name: 'Read and add', text: 'Can also read the library.' },
     { id: 'organize', name: 'Organize', text: 'Can read the library, and write summaries, kinds, topics and better titles. Cannot add links.' },
   ];

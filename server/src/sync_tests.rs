@@ -699,6 +699,8 @@ async fn every_column_is_decided() {
             // In the row, but it changes together with the title or `edited_fields`, or in a request that sets `updated_at`. The one
             // exception is in `a_title_from_before_without_a_number`.
             "documents.found_title",
+            // Only the server asks it, before it fetches images.
+            "documents.from_token",
             // Only the server uses this one.
             "documents.import_id",
             // Only the job that organizes the library uses these two, through the filter of the server.

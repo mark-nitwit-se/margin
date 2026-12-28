@@ -340,7 +340,7 @@ pub async fn reset_password(State(state): State<AppState>, client: Client, heade
 
 /// Changes a password. The other sessions of the user end, and so do reset links that were not used. So do the
 /// API tokens that can read, also those that organize: who changes a password because somebody else may have it must not leave a key to the library. The
-/// tokens that only add links stay, because they show nothing and a phone Shortcut must go on.
+/// tokens that only add stay, because they show nothing and a phone Shortcut must go on.
 async fn set_password(tx: &mut PgConnection, user: &UserId, hash: &str, keep_session: Option<&str>) -> sqlx::Result<()> {
     sqlx::query("UPDATE users SET password_hash = $1 WHERE id = $2").bind(hash).bind(user).execute(&mut *tx).await?;
     end_sessions(tx, user, keep_session).await?;
@@ -484,7 +484,7 @@ pub async fn list_tokens(State(state): State<AppState>, user: User) -> ApiResult
 #[derive(Deserialize)]
 pub struct TokenBody {
     name: String,
-    /// `add`, `read` or `organize`. Without one, the token can only add links.
+    /// `add`, `read` or `organize`. Without one, the token can only add links and pages.
     scope: Option<String>,
 }
 

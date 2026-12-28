@@ -473,3 +473,186 @@ async fn the_images_of_a_whole_library() {
     t.call("POST", "/api/documents/in-trash/restore", json!(null)).await;
     assert_eq!(t.call("GET", path, json!(null)).await, json!({ "documents": 1, "running": 0 }));
 }
+
+/// Everything that is known of one document: `from_token`, the cover, and the addresses that have a copy.
+type Known = (bool, Option<String>, Vec<String>);
+
+/// The page `/post` of this host has four images. Two are of its site, one is of another site, and one is of its site and redirects to
+/// the other. Its cover is on the other site.
+const POST: &str = "http://www.page.test/post";
+const OWN: [&str; 2] = ["http://img.page.test/b.jpg", "http://www.page.test/a.png"];
+const FAR: [&str; 2] = ["http://other.test/far.png", "http://www.page.test/away.png"];
+
+fn post(cover: &str) -> String {
+    let images: String = [OWN[1], OWN[0], FAR[0], FAR[1]].iter().map(|src| format!("<img src=\"{src}\">")).collect();
+    let words = "Words of the page. ".repeat(60);
+    format!("<html><head><title>T</title><meta property=\"og:image\" content=\"{cover}\"></head><body><article><p>{words}</p>{images}<p>{words}</p></article></body></html>")
+}
+
+const OTHER_COVER: &str = "http://other.test/cover.png";
+
+/// The site of the page, and another one. The list has the head of each request that the other one got.
+async fn two_sites() -> (Setup, String, Arc<Mutex<Vec<String>>>) {
+    let mut t = setup().await;
+    let heads = t.heads.clone();
+    let own = net::tests::raw_site(move |head| {
+        heads.lock().unwrap().push(head.to_string());
+        match head.split_whitespace().nth(1).unwrap() {
+            "/post" => answer("text/html", post(OTHER_COVER).as_bytes()),
+            "/a.png" => answer("image/png", PNG),
+            "/b.jpg" => answer("image/jpeg", JPEG),
+            "/away.png" => b"HTTP/1.1 302 Found\r\nLocation: http://other.test/away.png\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
+            _ => b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
+        }
+    })
+    .await;
+    let asked = Arc::new(Mutex::new(vec![]));
+    let log = asked.clone();
+    let other = net::tests::raw_site(move |head| {
+        log.lock().unwrap().push(head.to_string());
+        answer("image/png", &[PNG, head.as_bytes()].concat())
+    })
+    .await;
+    t.s.state.http = net::tests::with_public_names(vec![("www.page.test", own), ("img.page.test", own), ("other.test", other)]);
+    let made = t.call("POST", "/api/account/tokens", json!({ "name": "Phone" })).await;
+    let phone = made["token"].as_str().unwrap().to_string();
+    (t, phone, asked)
+}
+
+impl Setup {
+    async fn send_page(&self, token: &str, url: &str, html: &str) {
+        let (status, v) = self.s.json(Some(token), "POST", "/api/documents/html", json!({ "url": url, "html": html })).await;
+        assert_eq!(status, 200, "{v}");
+    }
+
+    async fn known(&self) -> Known {
+        sqlx::query_as("SELECT from_token, image_url, ARRAY(SELECT i.url FROM document_images i WHERE i.doc_id = d.id ORDER BY i.url COLLATE \"C\") FROM documents d")
+            .fetch_one(&self.s.db.pool)
+            .await
+            .unwrap()
+    }
+
+    /// The stored page still has all its images, with or without a copy.
+    async fn has_every_image(&self) {
+        let html: String = sqlx::query_scalar("SELECT content_html FROM documents").fetch_one(&self.s.db.pool).await.unwrap();
+        assert_eq!(addresses(&html), [OWN[1], OWN[0], FAR[0], FAR[1]]);
+    }
+}
+
+fn copies(of: &[&str]) -> Vec<String> {
+    let mut all: Vec<String> = of.iter().map(|a| a.to_string()).collect();
+    all.sort();
+    all
+}
+
+/// Whoever has a token must not learn from a server of their own if an address was in the library.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_from_a_token_makes_no_request_to_another_site() {
+    let (t, phone, asked) = two_sites().await;
+    let quiet = || asked.lock().unwrap().is_empty();
+
+    // A new address.
+    t.send_page(&phone, POST, &post(OTHER_COVER)).await;
+    t.work().await;
+    let from_token: Known = (true, None, copies(&OWN));
+    assert_eq!(t.known().await, from_token);
+    assert!(quiet(), "a new address");
+    assert_eq!(t.asked("/away.png"), 1, "the redirect was seen, and not followed");
+    t.has_every_image().await;
+
+    // One that is in the library: the images are not even asked for on the site of the page.
+    t.heads.lock().unwrap().clear();
+    t.send_page(&phone, POST, &post(OTHER_COVER)).await;
+    t.work().await;
+    assert!(quiet() && t.heads.lock().unwrap().is_empty(), "an address that is there");
+
+    // Later sweeps: the images of the whole library, and a restore from the Trash whose job came by in between.
+    t.s.db.run("DELETE FROM document_images").await;
+    t.s.db.run("DELETE FROM jobs").await;
+    assert_eq!(t.call("POST", "/api/images/missing", json!(null)).await["queued"], 1);
+    t.work().await;
+    assert_eq!(t.known().await, from_token);
+    assert!(quiet(), "the images of the whole library");
+    let id: String = sqlx::query_scalar("SELECT id FROM documents").fetch_one(&t.s.db.pool).await.unwrap();
+    t.s.db.run("DELETE FROM document_images").await;
+    t.s.db.run("DELETE FROM jobs").await;
+    assert_eq!(t.call("POST", "/api/images/missing", json!(null)).await["queued"], 1);
+    t.call("DELETE", &format!("/api/documents/{id}"), json!(null)).await;
+    t.work().await;
+    t.call("POST", &format!("/api/documents/{id}/restore"), json!(null)).await;
+    t.work().await;
+    assert_eq!(t.known().await, from_token);
+    assert!(quiet(), "a restore from the Trash");
+
+    // One that failed. Its cover from before goes too, but one that the user chose stays.
+    for (edited, cover) in [("{}", None), ("{image_url}", Some("http://old.test/mine.png".to_string()))] {
+        t.s.db.run("DELETE FROM documents").await;
+        t.s.json(Some(&t.token), "POST", "/api/documents", json!({ "url": POST })).await;
+        t.s.db.run("DELETE FROM jobs").await;
+        let sql = "UPDATE documents SET status = 'failed', error = 'x', image_url = 'http://old.test/mine.png', edited_fields = $1::text[]";
+        sqlx::query(sql).bind(edited).execute(&t.s.db.pool).await.unwrap();
+        t.send_page(&phone, POST, &post(OTHER_COVER)).await;
+        t.work().await;
+        assert_eq!(t.known().await, (true, cover, copies(&OWN)));
+        assert!(quiet(), "an address that failed");
+        t.has_every_image().await;
+    }
+}
+
+/// The images that are left out do not use up the number of images that a document can have.
+#[tokio::test(flavor = "multi_thread")]
+async fn images_of_other_sites_take_no_place() {
+    let (t, phone, asked) = two_sites().await;
+    let far: String = (0..images::MAX_IMAGES).map(|i| format!("<img src=\"http://other.test/{i}.png\">")).collect();
+    let words = "Words of the page. ".repeat(60);
+    let html = format!("<html><head><title>T</title></head><body><article><p>{words}</p>{far}<img src=\"{}\"><p>{words}</p></article></body></html>", OWN[1]);
+    t.send_page(&phone, POST, &html).await;
+    t.work().await;
+    let stored: String = sqlx::query_scalar("SELECT content_html FROM documents").fetch_one(&t.s.db.pool).await.unwrap();
+    assert_eq!(addresses(&stored).iter().position(|a| a == OWN[1]), Some(images::MAX_IMAGES), "it is after all the others");
+    assert_eq!(t.known().await, (true, None, copies(&OWN[1..])));
+    assert!(asked.lock().unwrap().is_empty());
+}
+
+/// The rule is only for tokens, and only for the text that a token sent.
+#[tokio::test(flavor = "multi_thread")]
+async fn every_other_page_gets_all_its_images() {
+    let (t, phone, asked) = two_sites().await;
+    let all = [OWN, FAR].concat();
+    t.send_page(&t.token, POST, &post(OTHER_COVER)).await;
+    t.work().await;
+    assert_eq!(t.known().await, (false, Some(OTHER_COVER.into()), copies(&all)));
+    assert_eq!(asked.lock().unwrap().len(), 2);
+    t.has_every_image().await;
+
+    // A cover of the site of the page stays with a token too.
+    t.s.db.run("DELETE FROM documents").await;
+    asked.lock().unwrap().clear();
+    t.send_page(&phone, POST, &post("http://img.page.test/cover.png")).await;
+    t.work().await;
+    assert_eq!(t.known().await, (true, Some("http://img.page.test/cover.png".into()), copies(&OWN)));
+    assert!(asked.lock().unwrap().is_empty());
+
+    // The user tries again, and the server reads the page itself. The job of the images from before does not count.
+    t.s.db.run("UPDATE documents SET status = 'failed', error = 'x'").await;
+    let id: String = sqlx::query_scalar("SELECT id FROM documents").fetch_one(&t.s.db.pool).await.unwrap();
+    t.call("POST", &format!("/api/documents/{id}/retry"), json!(null)).await;
+    t.work().await;
+    assert_eq!(t.known().await, (false, Some(OTHER_COVER.into()), copies(&all)));
+    assert_eq!(asked.lock().unwrap().len(), 2);
+}
+
+/// Text that looks like the bytes of a PDF makes each start of the server ask the site, but not if a token sent it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_from_a_token_is_never_fetched_again_as_a_pdf() {
+    let (t, phone, _) = two_sites().await;
+    let words = "Words of the page. ".repeat(60);
+    let html = format!("<html><head><title>T</title></head><body><article><p>%PDF-1.7 {words}</p><p>{words}</p></article></body></html>");
+    for (token, queued) in [(&t.token, 1), (&phone, 0)] {
+        t.s.db.run("DELETE FROM documents").await;
+        t.send_page(token, POST, &html).await;
+        t.work().await;
+        assert_eq!(t.s.db.count("SELECT count(*) FROM documents WHERE status = 'ready'").await, 1);
+        assert_eq!(jobs::enqueue_pdfs_as_text(&t.s.state, chrono::Utc::now()).await.unwrap(), queued);
+    }
+}

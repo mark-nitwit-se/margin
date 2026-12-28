@@ -10,7 +10,7 @@ use crate::filter::{push, Arg};
 use crate::{accounts, address, blobs, bulk, content, db, digest, events, exports, feeds, filter, full_text, import, jobs, notebooks, organize, parser, review, shares, sync, AppState};
 use axum::body::Body;
 use axum::extract::rejection::JsonRejection;
-use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, State};
+use axum::extract::{DefaultBodyLimit, FromRequest, Multipart, Path, Query, Request, State};
 use axum::handler::Handler;
 use axum::http::{header, Method, StatusCode};
 use axum::middleware::from_fn_with_state;
@@ -101,8 +101,12 @@ const MAX_UPLOAD: usize = blobs::MAX_PDF as usize;
 
 /// The largest page that a client can send as HTML.
 pub const MAX_HTML: usize = 10 * 1024 * 1024;
-/// The same page inside JSON, where quotes and line breaks take more space.
+/// The same with an API token. The address, the title and the tags count too, so that nothing large comes in beside the page.
+pub const MAX_TOKEN_HTML: usize = 5 * 1024 * 1024;
+/// The largest page inside JSON, where quotes and line breaks take more space.
 const MAX_HTML_BODY: usize = 12 * 1024 * 1024;
+/// The same with an API token. There is more room for its size, because a phone also escapes each `/`.
+const MAX_TOKEN_HTML_BODY: usize = 8 * 1024 * 1024;
 
 /// The API, and the list of its routes. Add a route here only, with `add`: it is then at both `PREFIXES`.
 pub fn routes(state: &AppState) -> (Router<AppState>, Vec<Route>) {
@@ -152,7 +156,7 @@ pub fn routes(state: &AppState) -> (Router<AppState>, Vec<Route>) {
         .add(User, POST, "/review/{id}", review::mark)
         .add(UserOrToken(Read), GET, "/documents", list_documents)
         .add(UserOrToken(Add), POST, "/documents", save_document)
-        .add_with_limit(User, POST, "/documents/html", save_html, MAX_HTML_BODY)
+        .add_with_limit(UserOrToken(Add), POST, "/documents/html", save_html, MAX_HTML_BODY)
         .add_with_limit(User, POST, "/documents/upload", upload_document, MAX_UPLOAD)
         .add_with_limit(User, POST, "/documents/bulk", bulk::bulk, bulk::MAX_BODY)
         .add(User, POST, "/documents/bulk-move", bulk_move)
@@ -638,12 +642,15 @@ async fn save_document(State(state): State<AppState>, caller: Caller, Json(body)
     Ok(Json(if caller.api_token.is_some() { SaveAnswer::Token { saved: true } } else { SaveAnswer::Doc(saved.doc) }))
 }
 
-/// The answer to a save of a link.
+/// The answer to a save of a link or a page.
 #[derive(Serialize)]
 #[serde(untagged)]
 enum SaveAnswer {
+    /// For a link.
     Doc(Doc),
-    /// For an API token. It is the same for a new address and for one that is in the library already.
+    /// For a page that the client sent.
+    Page(Saved),
+    /// For an API token, in both cases. It is the same for a new address and for one that is in the library already.
     Token { saved: bool },
 }
 
@@ -653,12 +660,17 @@ struct SaveHtmlBody {
     html: String,
     title: Option<String>,
     location: Option<String>,
+    /// Only for a new document, as with a link.
+    #[serde(default)]
+    tags: Vec<String>,
 }
 
 /// A page as the client shows it.
 struct SuppliedPage {
     html: String,
     title: Option<String>,
+    /// An API token sent it, so the server asks no other site because of what is in it.
+    from_token: bool,
 }
 
 #[derive(Serialize)]
@@ -677,6 +689,9 @@ enum Again {
     Bump,
     /// Nothing at all.
     Leave,
+    /// If it failed, it is read from the page that the client sent, and stays in its place. Else nothing at all, and a PDF is never read
+    /// from a page.
+    Fill,
 }
 
 pub fn unknown_location() -> AppError {
@@ -684,17 +699,34 @@ pub fn unknown_location() -> AppError {
 }
 
 /// Saves a page from its HTML, for pages that the server cannot read by itself: behind a login, or made by a script.
-async fn save_html(State(state): State<AppState>, user: User, body: Result<Json<SaveHtmlBody>, JsonRejection>) -> ApiResult<Json<Saved>> {
-    let too_large = || AppError::bad_request(format!("This page is too large. Margin accepts pages up to {} MB.", MAX_HTML / (1024 * 1024)));
-    let Json(body) = body.map_err(|e| match e.status() {
+///
+/// With an API token it changes nothing that is there, except a document that failed: that one has no text, and a link that the server
+/// could not read is what a user sends again from the phone.
+async fn save_html(State(state): State<AppState>, caller: Caller, mut req: Request) -> ApiResult<Json<SaveAnswer>> {
+    let with_token = caller.api_token.is_some();
+    // Before the body is read, so that a request that is refused counts too, and one over the limit costs nothing.
+    if let Some(token) = &caller.api_token {
+        state.auth.attempt(&auth::TOKEN_SAVES, &token.id)?;
+        state.auth.attempt(&auth::TOKEN_PAGES, &token.id)?;
+        DefaultBodyLimit::max(MAX_TOKEN_HTML_BODY).apply(&mut req);
+    }
+    let most = if with_token { MAX_TOKEN_HTML } else { MAX_HTML };
+    let too_large = || AppError::bad_request(format!("This page is too large. Margin accepts pages up to {} MB.", most / (1024 * 1024)));
+    let Json(body): Json<SaveHtmlBody> = Json::from_request(req, &state).await.map_err(|e: JsonRejection| match e.status() {
         StatusCode::PAYLOAD_TOO_LARGE => too_large(),
         _ => AppError::bad_request("The request must be JSON with a url and html."),
     })?;
+    // As in `save_document`.
+    if with_token && body.location.as_deref() == Some("feed") {
+        return Err(unknown_location());
+    }
+    let beside = body.url.len() + body.title.as_ref().map_or(0, String::len) + body.tags.iter().map(String::len).sum::<usize>();
+    let size = body.html.len() + if with_token { beside } else { 0 };
     let url = db::clean(body.url).trim().to_string();
     if !url::Url::parse(&url).is_ok_and(|u| matches!(u.scheme(), "http" | "https")) {
         return Err(AppError::bad_request("This is not the address of a web page. It must start with http:// or https://."));
     }
-    if body.html.len() > MAX_HTML {
+    if size > most {
         return Err(too_large());
     }
     let html = db::clean(body.html);
@@ -702,7 +734,9 @@ async fn save_html(State(state): State<AppState>, user: User, body: Result<Json<
         return Err(AppError::bad_request("This page is empty."));
     }
     let title = body.title.map(|t| db::clean(t).trim().to_string()).filter(|t| !t.is_empty());
-    Ok(Json(save_page(&state, &user.id, &url, body.location, &[], Some(SuppliedPage { html, title }), Again::Bump).await?))
+    let again = if with_token { Again::Fill } else { Again::Bump };
+    let saved = save_page(&state, &caller.id, &url, body.location, &body.tags, Some(SuppliedPage { html, title, from_token: with_token }), again).await?;
+    Ok(Json(if with_token { SaveAnswer::Token { saved: true } } else { SaveAnswer::Page(saved) }))
 }
 
 /// Adds a page to the library of the user, and the job that reads it: from the web, or from the HTML that the client sent.
@@ -736,10 +770,16 @@ async fn save_page(
     // A PDF (from an import) is read from its file, never from the HTML around it.
     let already_saved = existing.as_ref().is_some_and(|(_, status, category, _)| status != "failed" || category == "pdf");
     let id = if let Some((id, status, _, stored_url)) = existing {
-        if again == Again::Leave {
+        if again == Again::Leave || (again == Again::Fill && already_saved) {
             return Ok(Saved { doc: load_doc(&mut tx, user, &id, false).await?, already_saved });
         }
-        sqlx::query("UPDATE documents SET saved_at = $1, updated_at = $1 WHERE id = $2 AND user_id = $3").bind(now).bind(&id).bind(user).execute(&mut *tx).await?;
+        sqlx::query("UPDATE documents SET saved_at = CASE WHEN $4 THEN $1 ELSE saved_at END, updated_at = $1 WHERE id = $2 AND user_id = $3")
+            .bind(now)
+            .bind(&id)
+            .bind(user)
+            .bind(again == Again::Bump)
+            .execute(&mut *tx)
+            .await?;
         if status == "failed" {
             sqlx::query("UPDATE documents SET status = 'processing', error = NULL WHERE id = $1 AND user_id = $2").bind(&id).bind(user).execute(&mut *tx).await?;
             match page {
@@ -770,7 +810,7 @@ async fn save_page(
         db::index_doc(&mut tx, &id, title, None, "").await?;
         match &page {
             // The title in the payload is provisional: the title that Margin finds in the page replaces it.
-            Some(page) => jobs::enqueue_html(&mut tx, user, &id, &page.html, Some(&jobs::article_payload(title)), now).await?,
+            Some(page) => jobs::enqueue_html(&mut tx, user, &id, &page.html, &jobs::supplied_payload(Some(title), page.from_token), now).await?,
             None => {
                 jobs::enqueue(&mut tx, user, jobs::FETCH_ARTICLE, &id, None, now).await?;
             }
@@ -1309,8 +1349,8 @@ async fn enqueue_supplied(tx: &mut PgConnection, user: &UserId, id: &str, url: &
         sqlx::query("UPDATE documents SET title = $1 WHERE id = $2 AND user_id = $3").bind(title).bind(id).bind(user).execute(&mut *tx).await?;
         db::reindex_doc(tx, id).await?;
     }
-    let provisional = title.or_else(|| imported.then_some(current)).map(|t| jobs::article_payload(&t));
-    jobs::enqueue_html(tx, user, id, &page.html, provisional.as_ref(), Utc::now()).await
+    let provisional = title.or_else(|| imported.then_some(current));
+    jobs::enqueue_html(tx, user, id, &page.html, &jobs::supplied_payload(provisional.as_deref(), page.from_token), Utc::now()).await
 }
 
 /// Runs the processing of a failed document again.

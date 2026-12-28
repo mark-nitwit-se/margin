@@ -366,7 +366,7 @@ export interface Device {
   last_used_at: string;
 }
 
-/** `add` saves links, and nothing else. `read` also reads the library. `organize` reads it, and writes summaries, topics and titles. */
+/** `add` saves links and pages, and nothing else. `read` also reads the library. `organize` reads it, and writes summaries, topics and titles. */
 export type TokenScope = 'add' | 'read' | 'organize';
 
 /** A key for a Shortcut or a script. */

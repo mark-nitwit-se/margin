@@ -145,8 +145,8 @@ fn login(args: &Parsed) -> Result<(), Fail> {
     let (name, scope) = client.token()?;
     config::write_file(&path, &server, &token).map_err(|e| Fail::Error(format!("Cannot write {}: {e}", one_line(&path.display().to_string()))))?;
     let can = match scope.as_str() {
-        "add" => "It can only add links.",
-        "read" => "It can add links and read the library.",
+        "add" => "It can only add links and pages.",
+        "read" => "It can add links and pages, and read the library.",
         "organize" => "It can read the library, and write summaries, kinds, topics and titles. It cannot add links.",
         _ => "This tool does not know its scope.",
     };

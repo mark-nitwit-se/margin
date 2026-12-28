@@ -83,7 +83,7 @@ pub struct ApiToken {
 /// What an API token opens. The user chooses it when the token is made, and it never changes.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Scope {
-    /// Saves links, and nothing else.
+    /// Saves links, and pages that the client sends, and nothing else.
     Add,
     /// The same, and reads the library.
     Read,
@@ -568,6 +568,9 @@ pub const REGISTER: Limit = Limit::new("register", 10, 60);
 pub const OWN_PASSWORD: Limit = Limit::new("own password", 10, 15);
 /// Saves with one API token, also those that were refused. It keeps a token that was stolen from filling the library.
 pub const TOKEN_SAVES: Limit = Limit::new("token saves", 120, 15);
+/// Pages that one API token sends as HTML, also those that were refused. Each one counts for `TOKEN_SAVES` too. It has fewer, because
+/// whoever holds the token chooses all of the content.
+pub const TOKEN_PAGES: Limit = Limit::new("token pages", 30, 15).saying("An API token can send at most 30 pages in 15 minutes.");
 /// Writes with one `organize` token, also those that were refused. Each one can make a search entry again, so a job that goes wrong must
 /// not go on without an end.
 pub const TOKEN_ORGANIZE: Limit = Limit::new("token organize", 600, 15);
