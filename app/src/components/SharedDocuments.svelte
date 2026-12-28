@@ -2,6 +2,7 @@
   import { untrack } from 'svelte';
   import { api } from '../lib/api';
   import { connection } from '../lib/connection.svelte';
+  import { settingsSection } from '../lib/section';
   import { app } from '../lib/state.svelte';
   import type { Doc } from '../lib/types';
   import { longDay } from '../lib/util';
@@ -19,7 +20,6 @@
   let most = PAGE;
   let failed = $state(false);
   let ending = $state<Doc | null>(null);
-  let section: HTMLElement;
   /** The links that were turned off here, by document. A copy can still have the row from before. */
   const ended = new Map<string, string>();
   let asked = 0;
@@ -28,11 +28,6 @@
   $effect(() => {
     app.revision;
     untrack(() => load());
-  });
-
-  // The command palette opens Settings at this section.
-  $effect(() => {
-    if (app.view.kind === 'settings' && app.view.section === 'shares') section.scrollIntoView({ block: 'center' });
   });
 
   /** Loads the list with up to `rows` rows, from the start: a link can have come or gone. */
@@ -75,7 +70,7 @@
   }
 </script>
 
-<section bind:this={section}>
+<section {@attach settingsSection('shares', 'center')}>
   <div class="eyebrow">Shared documents</div>
   <p>Anyone with the link of one of these documents can read your highlights, notes and tags of it. To share a document, open it and choose “Share highlights” in its Info panel.</p>
   {#if failed}

@@ -1,10 +1,10 @@
 <script lang="ts">
   import { connection } from '../lib/connection.svelte';
   import { StuckError } from '../lib/order';
+  import { settingsSection } from '../lib/section';
   import { app } from '../lib/state.svelte';
   import ConfirmDialog from './ConfirmDialog.svelte';
 
-  let section: HTMLElement;
   let removing = $state(false);
 
   async function remove() {
@@ -16,14 +16,9 @@
       app.error(e);
     }
   }
-
-  // The command palette opens Settings at this section.
-  $effect(() => {
-    if (app.view.kind === 'settings' && app.view.section === 'organize') section.scrollIntoView({ block: 'start' });
-  });
 </script>
 
-<section bind:this={section}>
+<section {@attach settingsSection('organize')}>
   <div class="eyebrow">Organize</div>
   <p>A job on your own computer can read your documents with Claude Code, and write summaries and topics for them. This server calls no model. The text of your documents goes to Anthropic, under your account there.</p>
   <p>How to set it up is in the manual, <code>docs/ORGANIZE.md</code>, which comes with the code of Margin.</p>

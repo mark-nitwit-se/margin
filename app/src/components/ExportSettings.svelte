@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import { Download } from '@lucide/svelte';
   import { api, isSessionError, isTauri } from '../lib/api';
+  import { settingsSection } from '../lib/section';
   import { app } from '../lib/state.svelte';
   import type { ExportCounts, ExportKind } from '../lib/types';
   import { documents, download, fileSize, focusAfterKey } from '../lib/util';
@@ -12,7 +13,6 @@
   let loading = $state(false);
   let asking = $state<ExportKind | null>(null);
   let failed = $state<{ what: ExportKind; message: string } | null>(null);
-  let section: HTMLElement;
 
   const plural = (n: number, one: string) => `${n.toLocaleString('en')} ${n === 1 ? one : `${one}s`}`;
 
@@ -64,11 +64,6 @@
     }
   }
 
-  // The command palette and the Import screen open Settings at this section.
-  $effect(() => {
-    if (app.view.kind === 'settings' && app.view.section === 'export') section.scrollIntoView({ block: 'start' });
-  });
-
   async function start(e: MouseEvent, what: ExportKind) {
     const button = e.currentTarget as HTMLElement;
     asking = what;
@@ -86,7 +81,7 @@
   }
 </script>
 
-<section bind:this={section}>
+<section {@attach settingsSection('export')}>
   <div class="eyebrow">Export</div>
   <p>Take your library with you, in formats that other apps read.</p>
   {#if countsError}

@@ -68,6 +68,8 @@ mod pdf_files_tests;
 mod progress_tests;
 mod reflow;
 mod review;
+#[cfg(test)]
+mod row_fields_tests;
 mod save;
 mod shares;
 mod subscriptions;

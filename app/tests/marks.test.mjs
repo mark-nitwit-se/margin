@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Marks } from '../src/lib/marks.ts';
 import { Order } from '../src/lib/order.ts';
-import { apply, enqueue, markRange, requestsOf, rowOfNew, tagChange, waiting } from '../src/lib/queue.ts';
+import { apply, enqueue, markRange, requestsOf, rowOfChanged, rowOfNew, tagChange, waiting } from '../src/lib/queue.ts';
 import { ApiError } from '../src/lib/requests.ts';
 
 const TEXT = 'one two three four five six seven eight nine ten';
@@ -16,7 +16,7 @@ const mark = (id, from, to, more) => {
 };
 const image = (id, at) => ({ ...mark(id, 'one', 'one'), text: 'A picture', start_offset: at, end_offset: at, image: 'https://example.com/a.png' });
 /** What the server answers to a change of a range, a colour or tags. */
-const answer = (h, change = {}) => ({ ...h, ...change.range, ...(change.tags && { tags: change.tags }), ...(change.color && { color: change.color }), updated_at: '2' });
+const answer = (h, change = {}) => rowOfChanged(h, change, '2');
 
 const REFUSED = new ApiError(500, 'It broke.');
 const GONE = new ApiError(404, 'Not found');
@@ -178,6 +178,95 @@ test('the pages of a PDF and its text do not merge with each other', async () =>
   assert.deepEqual(t.open(1).replaces, []);
   t.marks.add(words('three', 'four'), { ...plain, pageOf: () => 2 }, false);
   assert.deepEqual([t.open(2).replaces, t.open(2).body.page, t.open(2).body.text_page], [['text'], undefined, 2]);
+});
+
+test('the user deletes a new highlight before its request has an answer', async () => {
+  // In the app the delete goes out after the answer to the first request (`order.ts`).
+  const t = setup(mark('b', 'nine'));
+  const made = t.marks.add(words('two'), plain, false);
+  const [id] = t.seen.made;
+  t.marks.remove(t.of(id));
+  assert.equal(t.ids(), 'b');
+  // A list of the server that has it already does not bring it back.
+  t.marks.take([mark(id, 'two'), mark('b', 'nine')], Date.now() + 1000);
+  assert.equal(t.ids(), 'b');
+  await t.ok();
+  assert.equal(await made, undefined, 'there is no highlight to go on with');
+  await t.end(null);
+  assert.deepEqual([t.ids(), t.seen.errors, t.seen.forgot], ['b', [], [id]]);
+
+  // Refused: there is nothing to delete. Only what the new one replaced comes back.
+  const u = setup(mark('a', 'two'));
+  const refused = u.marks.add(words('two', 'three'), plain, false);
+  const [gone] = u.seen.made;
+  u.marks.remove(u.of(gone));
+  assert.equal(u.ids(), '');
+  await u.end(REFUSED);
+  await refused;
+  assert.equal(u.ids(), 'a');
+  await u.end(GONE);
+  assert.deepEqual([u.ids(), u.seen.errors], ['a', ['It broke.', 'Not found']]);
+});
+
+test('a second merge takes in a new highlight before its request has an answer', async () => {
+  const a = mark('a', 'two', 'two', { note: 'one' });
+  const before = Date.now();
+  const t = setup(a);
+  const first = t.marks.add(words('two', 'three'), plain, false);
+  const second = t.marks.add(words('three', 'five'), plain, false);
+  const [x, y] = t.seen.made;
+  assert.deepEqual([t.ids(), t.open(1).replaces, t.open(1).body.text, t.open(1).body.note], [y, [x], 'two three four five', 'one']);
+  await t.ok();
+  assert.deepEqual(t.requests(), ['add', 'remove a']);
+  await t.end(null, 1);
+  assert.equal(await first, undefined);
+  // Neither one of the first merge comes back: the old one with a list from before, the new one with any list until it is replaced.
+  t.marks.take([a], before);
+  t.marks.take([mark(x, 'two', 'three')], Date.now() + 1000);
+  assert.equal(t.ids(), y);
+  await t.ok();
+  assert.deepEqual(t.requests(), [`remove ${x}`]);
+  await t.end(null);
+  assert.equal((await second).id, y);
+  assert.deepEqual([t.ids(), t.seen.errors, t.seen.forgot], [y, [], ['a', x]]);
+});
+
+test('a second merge goes on if the first one is refused', async () => {
+  const t = setup(mark('a', 'two', 'two', { note: 'one' }));
+  const first = t.marks.add(words('two', 'three'), plain, false);
+  const second = t.marks.add(words('three', 'five'), plain, false);
+  const [x, y] = t.seen.made;
+  await t.end(REFUSED);
+  assert.equal(await first, undefined);
+  // The first highlight is still on the server, so it shows, below the new one.
+  assert.deepEqual([t.ids().split(' ').sort(), t.of('a').note], [['a', y].sort(), 'one']);
+  await t.ok();
+  await t.end(GONE);
+  assert.equal((await second).id, y);
+  assert.deepEqual([t.ids().split(' ').sort(), t.seen.errors, t.seen.forgot], [['a', y].sort(), ['It broke.'], [x]]);
+
+  // Both are refused: the first one was never on the server, so it does not come back.
+  const u = setup(mark('a', 'two'));
+  u.marks.add(words('two', 'three'), plain, false);
+  u.marks.add(words('three', 'five'), plain, false);
+  await u.end(REFUSED);
+  await u.end(REFUSED);
+  assert.equal(u.ids(), 'a');
+});
+
+test('a new highlight whose answer was lost is one like the others as soon as a list has it', async () => {
+  const t = setup();
+  t.marks.add(words('two'), plain, false);
+  const [id] = t.seen.made;
+  await t.end(new ApiError(0, 'The server did not answer. The change may have arrived.'));
+  assert.equal(t.ids(), '');
+  t.marks.take([mark(id, 'two')], Date.now() + 1000);
+  assert.equal(t.ids(), id);
+  // The server refuses to delete it, so it is still there.
+  t.marks.remove(t.of(id));
+  assert.equal(t.ids(), '');
+  await t.end(REFUSED);
+  assert.equal(t.ids(), id);
 });
 
 // ---------------------------------------------------------------- answers and syncs
@@ -367,6 +456,30 @@ test('the range in the text of a PDF has its page, also after an undo', async ()
   assert.equal(t.open().change.range.text_page, 2);
 });
 
+// The reader saves a resize by the keys as it closes: `endRange(true)`, and then `marks.close()`.
+test('a range that is saved as the reader closes goes to its end', async () => {
+  const t = setup(mark('a', 'two'));
+  const saving = t.marks.setRange(t.of('a'), words('two', 'four'), flat, false);
+  t.marks.close();
+  assert.deepEqual([t.requests(), t.seen.moved], [['update a'], 1]);
+  await t.ok();
+  await saving;
+  assert.deepEqual([t.seen.undo.length, t.seen.errors], [1, []]);
+  t.seen.undo[0].run();
+  assert.deepEqual(t.requests(), ['load d']);
+});
+
+test('a refusal after the reader closed says so, and touches nothing on the screen', async () => {
+  for (const [error, message] of [[REFUSED, 'It broke.'], [OLD_TEXT, 'Select the text again.']]) {
+    const t = setup(mark('a', 'two'));
+    const saving = t.marks.setRange(t.of('a'), words('two', 'four'), flat, true);
+    t.marks.close();
+    await t.end(error);
+    await saving;
+    assert.deepEqual([t.of('a').text, t.seen.moved, t.seen.old, t.seen.undo, t.seen.errors], ['two', 1, [], [], [message]]);
+  }
+});
+
 /** A document whose highlight went from "two" … "five" to "three", and is closed now. */
 async function closedAfter() {
   const t = setup(mark('a', 'two', 'five'));
@@ -445,14 +558,14 @@ test('offline, what shows is what the queue gives with the rows of the last sync
   };
   const order = new Order({ away: true, offline: true, mayChange() {}, whenLost: () => () => {} }, copy, () => 'me');
   const never = () => assert.fail('nothing goes out');
-  const rows = [mark('a', 'two', 'two', { tags: ['x'], note: 'n' }), mark('b', 'six'), mark('c', 'nine'), image('i', 5)];
+  const rows = [mark('a', 'two', 'two', { tags: ['x'], note: 'n' }), mark('b', 'six'), mark('c', 'nine'), image('i', 5), mark('p', 'ten', 'ten', { text_page: 3 })];
   let shown = [];
   const undo = [];
   const marks = new Marks('d', {
     add: (doc, id, body, replaces) => order.run({ kind: 'highlight', target: id, doc, body, replaces }, never, () => rowOfNew(id, doc, body, order.time())),
     update: (h, { range, color, tags }) => {
       const { add, remove } = tags ? tagChange(h.tags, tags) : { add: [], remove: [] };
-      return order.run({ kind: 'mark', target: h.id, doc: 'd', quote: h.text, color, from: h.color, add, remove, ...(range && { range, fromRange: markRange(h) }) }, never, () => answer(h, { range, color, tags }));
+      return order.run({ kind: 'mark', target: h.id, doc: 'd', quote: h.text, color, from: h.color, add, remove, ...(range && { range, fromRange: markRange(h) }) }, never, () => rowOfChanged(h, { ...(range && { range }), ...(color && { color }), ...(tags && { tags }) }, order.time()));
     },
     remove: (h) => order.run({ kind: 'unmark', target: h.id, doc: 'd' }, never, () => null),
     load: never,
@@ -482,7 +595,11 @@ test('offline, what shows is what the queue gives with the rows of the last sync
   same();
   assert.equal(await undo[0](), undefined);
   same();
+  // In a text without pages the old page goes, here and in the queue.
+  await marks.setRange(marks.find('p'), words('nine', 'ten'), flat, false);
+  assert.equal(marks.find('p').text_page, null);
+  same();
   await marks.remove(marks.find('c'));
   same();
-  assert.deepEqual(copy.queue.flatMap(requestsOf).map((r) => `${r.method} ${r.path.replace(merged.id, 'new')}`).sort(), ['DELETE /highlights/a', 'DELETE /highlights/c', 'PATCH /highlights/b', 'POST /documents/d/highlights']);
+  assert.deepEqual(copy.queue.flatMap(requestsOf).map((r) => `${r.method} ${r.path.replace(merged.id, 'new')}`).sort(), ['DELETE /highlights/a', 'DELETE /highlights/c', 'PATCH /highlights/b', 'PATCH /highlights/p', 'POST /documents/d/highlights']);
 });

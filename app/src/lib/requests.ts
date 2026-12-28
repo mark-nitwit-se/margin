@@ -33,6 +33,14 @@ export class ApiError extends Error {
   }
 }
 
+/** Gives up on a request that does not end. The answer is ignored if it still comes. */
+export function withTimeout<T>(request: Promise<T>, ms: number): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new ApiError(0, 'The server did not answer.')), ms);
+    request.then(resolve, reject).finally(() => clearTimeout(timer));
+  });
+}
+
 /** The app is offline, so nothing was asked and nothing changed. */
 export class OfflineError extends ApiError {
   constructor() {

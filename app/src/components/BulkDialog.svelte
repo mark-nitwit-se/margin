@@ -1,11 +1,12 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { api, type BulkAction, type ListParams } from '../lib/api';
+  import { LOCATION_ICON } from '../lib/icons';
   import { StuckError } from '../lib/order';
   import { app, LOCATION_LABEL } from '../lib/state.svelte';
   import { documents } from '../lib/util';
   import Dialog, { dialogLife } from './Dialog.svelte';
-  import { Archive, Clock, Eye, EyeOff, Inbox, Star, Tag, Tags, Trash2, Undo2 } from '@lucide/svelte';
+  import { Eye, EyeOff, Tag, Tags, Trash2, Undo2 } from '@lucide/svelte';
 
   let { list }: { list: ListParams } = $props();
 
@@ -29,9 +30,8 @@
     stuck = e instanceof StuckError;
   });
 
-  const icons = { inbox: Inbox, later: Clock, shortlist: Star, archive: Archive, feed: Inbox };
   /** Without the place where all documents of the list are already. */
-  const places = $derived(app.locations.filter((l) => l !== list.location).map((to) => ({ to, Icon: icons[to] })));
+  const places = $derived(app.locations.filter((l) => l !== list.location).map((to) => ({ to, Icon: LOCATION_ICON[to] })));
   /** People type `#news` for the tag "news". But an import can bring a tag that really starts with the sign. */
   const cleanTag = $derived.by(() => {
     const typed = tag.trim().toLowerCase();

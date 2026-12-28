@@ -95,6 +95,9 @@ BookOrbit is the model for how the project is packaged and run, as well as for t
 
 Small things: bugs, gaps and polish. Most are a few lines to a few hours.
 
+- [ ] Two quick resizes of one highlight that the server both refuses leave the first range, which was not saved, on the screen until the next list of highlights.
+- [ ] A deleted highlight has no undo.
+- [ ] Deleting a highlight that is already gone shows "Not found", though the result is right.
 - [ ] An excerpt can be very long (one document of an import has 179,000 characters), and every list row carries it. Cut the excerpt of a row to the 2,000 characters that an edit allows, in a migration and at the import.
 - [ ] A large import holds the counter of its user until it is stored, and the other changes of that user wait for it. Store it in parts if somebody notices.
 - [ ] The time of the last fetch of a feed is old in a local copy: it does not count as a change, or every poll would wake every client.

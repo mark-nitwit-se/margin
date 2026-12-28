@@ -59,8 +59,13 @@ export class Marks {
   private all: Highlight[] = [];
   /** When the user made, changed or deleted a highlight, by its id. */
   private readonly touched = new Map<string, number>();
-  /** The new highlights whose request has no answer yet, those that they replace, and those whose range changes. */
-  private readonly making = new Set<string>();
+  /**
+   * The new highlights whose request has no answer yet, those that they replace, and those whose range changes. By id, how many
+   * requests that are: a second merge can take in a highlight that the first one still makes.
+   */
+  private readonly making = new Map<string, number>();
+  /** The new highlights whose request failed. The server does not have them, unless a list of it says so (`take`): the answer can be lost. */
+  private readonly refused = new Set<string>();
   /** The last tags of each highlight that were sent. */
   private readonly sentTags = new Map<string, string[]>();
   private tagSaves: Promise<unknown> = Promise.resolve();
@@ -93,6 +98,18 @@ export class Marks {
     this.touched.set(id, Date.now());
   }
 
+  /** No list says anything about this highlight until `release`. */
+  private hold(id: string) {
+    this.making.set(id, (this.making.get(id) ?? 0) + 1);
+  }
+
+  private release(id: string) {
+    const others = (this.making.get(id) ?? 0) - 1;
+    if (others > 0) this.making.set(id, others);
+    else this.making.delete(id);
+    this.touch(id);
+  }
+
   /** The highlights of the local copy, before anything else is known. */
   open(list: Highlight[]) {
     this.show(list);
@@ -100,7 +117,8 @@ export class Marks {
 
   /** Takes the highlights of an answer to a request from this time. The list stays the same object if nothing is different. */
   take(answer: Highlight[], since: number) {
-    const touched = new Set([...this.making, ...[...this.touched].filter(([, at]) => at >= since).map(([id]) => id)]);
+    for (const h of answer) this.refused.delete(h.id);
+    const touched = new Set([...this.making.keys(), ...[...this.touched].filter(([, at]) => at >= since).map(([id]) => id)]);
     const merged = mergeHighlights(this.all, answer, touched);
     if (merged !== this.all) this.show([...merged].sort(byPosition));
   }
@@ -119,7 +137,7 @@ export class Marks {
 
   /** Those that are there already stay as they are. */
   private putBack(list: Highlight[]) {
-    this.show([...this.all, ...list.filter((h) => !this.find(h.id))].sort(byPosition));
+    this.show([...this.all, ...list.filter((h) => !this.find(h.id) && !this.refused.has(h.id))].sort(byPosition));
   }
 
   // ------------------------------------------------------------ new ones
@@ -161,7 +179,7 @@ export class Marks {
     const replaces = old.map((h) => h.id);
     const changing = [id, ...replaces];
     // It is there before the answer. Without it, the user would select the text again.
-    for (const x of changing) this.making.add(x);
+    for (const x of changing) this.hold(x);
     this.show([...this.all.filter((h) => !replaces.includes(h.id)), rowOfNew(id, this.docId, body, new Date().toISOString())].sort(byPosition));
     this.host.made(id);
     try {
@@ -170,16 +188,14 @@ export class Marks {
       for (const h of old) await this.replaced(h);
       return this.find(id);
     } catch (e) {
+      this.refused.add(id);
       this.show(this.all.filter((h) => h.id !== id));
       this.putBack(old);
       this.host.error(e);
       // The full article arrived in the meantime, or a new text of the PDF.
       if (isStatus(e, 409) && !this.closed) this.host.textIsOld('new');
     } finally {
-      for (const x of changing) {
-        this.making.delete(x);
-        this.touch(x);
-      }
+      for (const x of changing) this.release(x);
     }
   }
 
@@ -255,7 +271,7 @@ export class Marks {
     const range: MarkRange = { start_offset: span.start, end_offset: span.end, text: textOf(text, span), ...(pdf && { text_page: pageOfOffset(text, span.start) ?? undefined }) };
     // Without the nodes, because an undo can come much later.
     const was = { text: text.text, breaks: text.breaks, pages: text.pages };
-    this.making.add(h.id);
+    this.hold(h.id);
     this.showRange(h.id, range);
     try {
       const saved = await this.host.update(h, { range });
@@ -270,8 +286,7 @@ export class Marks {
       // The text of the PDF was made again.
       if (isStatus(e, 409) && !this.closed) this.host.textIsOld('range');
     } finally {
-      this.making.delete(h.id);
-      this.touch(h.id);
+      this.release(h.id);
     }
   }
 

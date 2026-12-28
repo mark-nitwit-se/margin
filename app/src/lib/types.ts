@@ -41,7 +41,7 @@ export interface Doc {
   excerpt: string | null;
   image_url: string | null;
   word_count: number;
-  category: 'article' | 'pdf' | 'rss' | string;
+  category: 'article' | 'pdf' | 'rss';
   location: Location;
   seen: boolean;
   /** Where the reader is now. */

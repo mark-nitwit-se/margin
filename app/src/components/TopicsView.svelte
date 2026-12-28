@@ -4,7 +4,8 @@
   import { api } from '../lib/api';
   import { connection } from '../lib/connection.svelte';
   import { groupTopics, PROBLEM_NAMES, type TopicGroup } from '../lib/organize';
-  import { app, NO_TOPIC, problemQuery } from '../lib/state.svelte';
+  import { NO_TOPIC, problemQuery } from '../lib/listing';
+  import { app } from '../lib/state.svelte';
   import { sync } from '../lib/sync.svelte';
   import type { Topic } from '../lib/types';
   import { documents, focusAfterKey } from '../lib/util';
@@ -179,7 +180,7 @@
       <h1>Topics</h1>
     </div>
     <input class="input" bind:value={q} placeholder="Filter topics…" aria-label="Filter topics" autocapitalize="off" spellcheck="false" />
-    <div class="seg" role="group" aria-label="Sort">
+    <div class="seg compact" role="group" aria-label="Sort">
       <button class={[sort === 'name' && 'on']} aria-pressed={sort === 'name'} onclick={() => (sort = 'name')}>Name</button>
       <button class={[sort === 'count' && 'on']} aria-pressed={sort === 'count'} onclick={() => (sort = 'count')}>Count</button>
     </div>
@@ -253,23 +254,6 @@
   }
   .seg {
     flex: none;
-    display: flex;
-    padding: 2px;
-    border-radius: var(--radius-sm);
-    border: 1px solid var(--border);
-    background: var(--well-strong);
-  }
-  .seg button {
-    height: 24px;
-    padding: 0 10px;
-    border-radius: 6px;
-    color: var(--muted);
-    font-weight: 600;
-    font-size: 12px;
-  }
-  .seg button.on {
-    background: var(--accent);
-    color: var(--accent-ink);
   }
   .body {
     flex: 1;

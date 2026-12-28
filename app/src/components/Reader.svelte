@@ -8,6 +8,7 @@
   import { addressOfImage, elementOffsets, flatText, imageText, pageOfOffset, paint, rangeOffsets, spanOf, textMarksIn, type Flat } from '../lib/highlight';
   import { adoptCopies, prepareArticle, StoredImages } from '../lib/images';
   import { narrow, phone, shortBar, tightBar } from '../lib/layout.svelte';
+  import { LOCATION_ICON } from '../lib/icons';
   import { Marks } from '../lib/marks';
   import type { PageAnchor } from '../lib/pdftext';
   import { player } from '../lib/player.svelte';
@@ -18,15 +19,16 @@
   import { mapOf, mostlyEmpty, screenInPages, toPages, toText, type PlaceMap } from '../lib/textplace';
   import { endMoving, lineAt, offsetAt, showMoving } from '../lib/range';
   import { isFindKey, isPrintKey, readRangeKey } from '../lib/shortcuts';
-  import { app, withTimeout, type OpenReader } from '../lib/state.svelte';
+  import { withTimeout } from '../lib/requests';
+  import { app, type OpenReader } from '../lib/state.svelte';
   import { noteKey } from '../lib/local';
   import { afterSync, furthestOf, mergeDocument, type Changed } from '../lib/syncrules';
   import type { Doc, Highlight, Layout, Location, PdfMode } from '../lib/types';
   import { roomFor, textOf, Words, type Side, type Span } from '../lib/words';
   import { closePdfPrint, printBegins, isTyping, MAC, openExternal, PRINT_KEY, printPage, printPdf, publishedInWords, readingTime, saveFile } from '../lib/util';
   import {
-    Archive, ArrowDown, ArrowDownToLine, FileText, LetterText, ArrowLeft, ArrowUp, ChevronLeft, ChevronRight, Clock, ExternalLink, Globe, Headphones, Highlighter, Inbox, Info, LoaderCircle, NotebookPen,
-    Printer, RotateCw, Search, Share2, Star, Trash2, TriangleAlert, Heart, Undo2, X, ZoomIn, ZoomOut,
+    ArrowDown, ArrowDownToLine, FileText, LetterText, ArrowLeft, ArrowUp, ChevronLeft, ChevronRight, ExternalLink, Globe, Headphones, Highlighter, Info, LoaderCircle, NotebookPen,
+    Printer, RotateCw, Search, Share2, Trash2, TriangleAlert, Heart, Undo2, X, ZoomIn, ZoomOut,
   } from '@lucide/svelte';
   import AppearanceMenu from './AppearanceMenu.svelte';
   import FindBar from './FindBar.svelte';
@@ -36,8 +38,6 @@
   import ReaderPanel from './ReaderPanel.svelte';
 
   let { id }: { id: string } = $props();
-
-  const moveIcons: Record<Location, typeof Inbox> = { inbox: Inbox, later: Clock, shortlist: Star, archive: Archive, feed: Inbox };
 
   let doc = $state<Doc | null>(null);
   /** What `marks` shows. */
@@ -2624,7 +2624,7 @@
         {#if !doc.deleted_at}
           <div class="moves">
             {#each app.locations as loc}
-              {const Icon = $derived(moveIcons[loc])}
+              {const Icon = $derived(LOCATION_ICON[loc])}
               <button class={['icon-btn', doc.location === loc && 'active']} title={app.moveTitle(loc, 'reading')} onclick={() => move(loc)}>
                 <Icon size={15} />
               </button>

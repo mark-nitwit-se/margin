@@ -2,6 +2,7 @@
   import { onMount, tick } from 'svelte';
   import { Copy } from '@lucide/svelte';
   import { api } from '../lib/api';
+  import { settingsSection } from '../lib/section';
   import { app } from '../lib/state.svelte';
   import type { ApiToken, TokenScope } from '../lib/types';
   import { copyText, focusAfterKey, relativeDate } from '../lib/util';
@@ -18,17 +19,11 @@
   /** An older server does not know the scopes and makes a token that only adds links. */
   let onlyAdds = $state(false);
   let revoking = $state<ApiToken | null>(null);
-  let section: HTMLElement;
   let nameField = $state<HTMLInputElement>();
   let tokenField = $state<HTMLInputElement>();
   let newButton = $state<HTMLButtonElement>();
 
   onMount(load);
-
-  // The command palette opens Settings at this section.
-  $effect(() => {
-    if (app.view.kind === 'settings' && app.view.section === 'tokens') section.scrollIntoView({ block: 'start' });
-  });
 
   async function load() {
     try {
@@ -104,7 +99,7 @@
   };
 </script>
 
-<section bind:this={section}>
+<section {@attach settingsSection('tokens')}>
   <div class="eyebrow">API tokens</div>
   <p>A key for a phone Shortcut or a script. No token can delete anything, or change your tags, notes and highlights.</p>
   {#if made}

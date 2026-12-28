@@ -1,0 +1,26 @@
+{
+  "documents": {
+    "always": [
+      "id", "url", "read_from", "title", "author", "site_name", "excerpt", "image_url", "word_count", "category", "location", "seen",
+      "reading_progress", "furthest_progress", "note", "feed_id", "published_at", "edited_fields", "saved_at", "updated_at", "last_opened_at",
+      "deleted_at", "tags", "highlight_count", "status", "error", "full_text", "pdf_text", "text_size", "shared_at", "summary", "kind",
+      "language", "problem", "topics", "found_title", "rev", "content_rev"
+    ],
+    "sometimes": ["content_html", "images"]
+  },
+  "highlights": {
+    "always": [
+      "id", "doc_id", "text", "note", "color", "tags", "start_offset", "end_offset", "page", "text_page", "image", "review", "created_at",
+      "updated_at"
+    ],
+    "sometimes": ["doc_title", "image_hash"]
+  },
+  "feeds": {
+    "always": ["id", "url", "title", "site_url", "folder", "last_fetched_at", "last_error", "unseen"],
+    "sometimes": []
+  },
+  "views": {
+    "always": ["id", "name", "query", "icon", "pinned", "on_home", "show_count", "split", "sort", "count"],
+    "sometimes": []
+  }
+}

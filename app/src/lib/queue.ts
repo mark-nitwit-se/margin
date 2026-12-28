@@ -60,6 +60,15 @@ export interface MarkRange {
   text_page?: number;
 }
 
+/** A highlight with a change of the user in it. A range without a page of the PDF text takes the page away. */
+export const rowOfChanged = (h: Highlight, { range, review, ...values }: { color?: string; tags?: string[]; range?: MarkRange; review?: Frequency }, at: string): Highlight => ({
+  ...h,
+  ...values,
+  ...(review && { review: storedReview(review) }),
+  ...(range && { text_page: null, ...range }),
+  updated_at: at,
+});
+
 /** The range that a highlight has now. */
 export const markRange = ({ start_offset, end_offset, text, text_page }: Pick<Highlight, 'start_offset' | 'end_offset' | 'text' | 'text_page'>): MarkRange => ({
   start_offset,

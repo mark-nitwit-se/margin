@@ -1,10 +1,12 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import { connection } from '../lib/connection.svelte';
-  import { app, isFilterQuery, LOCATION_LABEL, NO_TOPIC } from '../lib/state.svelte';
+  import { LOCATION_ICON } from '../lib/icons';
+  import { isFilterQuery, NO_TOPIC } from '../lib/listing';
+  import { app, LOCATION_LABEL } from '../lib/state.svelte';
   import type { Location } from '../lib/types';
   import { isTyping } from '../lib/util';
-  import { Archive, ArrowUpToLine, BookmarkPlus, CheckCheck, CircleDot, Clock, EllipsisVertical, Hash, Heart, House, Inbox, ListChecks, LoaderCircle, Pencil, Pin, RefreshCw, RotateCw, Star, Trash2, Undo2 } from '@lucide/svelte';
+  import { ArrowUpToLine, BookmarkPlus, CheckCheck, CircleDot, EllipsisVertical, Hash, Heart, House, ListChecks, LoaderCircle, Pencil, Pin, RefreshCw, RotateCw, Trash2, Undo2 } from '@lucide/svelte';
   import { api } from '../lib/api';
   import DocRow from './DocRow.svelte';
 
@@ -107,7 +109,6 @@
     { id: 'pdf', label: 'PDFs' },
     { id: 'rss', label: 'RSS' },
   ];
-  const moveIcons = { inbox: Inbox, later: Clock, shortlist: Star, archive: Archive, feed: Inbox };
 
   $effect(() => {
     if (v.kind === 'search') searchInput?.focus();
@@ -257,7 +258,7 @@
       <button class="icon-btn" title="Delete this view" onclick={deleteView}><Trash2 size={15} /></button>
     {/if}
     {#if v.kind === 'library' || v.kind === 'tag' || v.kind === 'search' || v.kind === 'topic' || v.kind === 'problem'}
-      <div class="seg scroll-x">
+      <div class="seg compact scroll-x">
         {#each categories as c}
           <button
             class={{ on: app.category === c.id }}
@@ -344,7 +345,7 @@
               <button class="icon-btn" title="Restore" onclick={() => app.restore(doc)}><Undo2 size={15} /><span>Restore</span></button>
             {:else}
               {#each app.locations.filter((l) => l !== doc.location) as loc}
-                {const Icon = $derived(moveIcons[loc])}
+                {const Icon = $derived(LOCATION_ICON[loc])}
                 <button class="icon-btn" title={app.moveTitle(loc, 'lists')} onclick={() => app.move(doc, loc)}><Icon size={15} /><span>{LOCATION_LABEL[loc]}</span></button>
               {/each}
               {#if actionsOf === doc.id}
@@ -545,25 +546,6 @@
     font-weight: 650;
     font-variant-numeric: tabular-nums;
   }
-  .seg {
-    display: flex;
-    padding: 2px;
-    border-radius: var(--radius-sm);
-    border: 1px solid var(--border);
-    background: var(--well-strong);
-  }
-  .seg button {
-    height: 24px;
-    padding: 0 10px;
-    border-radius: 6px;
-    color: var(--muted);
-    font-weight: 600;
-    font-size: 12px;
-  }
-  .seg button.on {
-    background: var(--accent);
-    color: var(--accent-ink);
-  }
   .hint {
     margin: 0;
     padding: 8px 18px;
@@ -707,7 +689,7 @@
   }
   /* Room for a count like 1000+ beside the categories. */
   @media (max-width: 359px) {
-    .seg button {
+    .seg.compact button {
       padding: 0 7px;
     }
   }

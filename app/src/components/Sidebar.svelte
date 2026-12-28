@@ -1,11 +1,12 @@
 <script lang="ts">
   import { RowDrag } from '../lib/drag.svelte';
+  import { LOCATION_ICON } from '../lib/icons';
   import { phone } from '../lib/layout.svelte';
   import { app, LOCATION_LABEL } from '../lib/state.svelte';
-  import type { Feed, FeedFolder, Location, View } from '../lib/types';
+  import type { Feed, FeedFolder, View } from '../lib/types';
   import StatusLine from './StatusLine.svelte';
   import {
-    Archive, BookOpenText, ChevronRight, Clock, GalleryHorizontalEnd, Highlighter, House, Inbox, Plus, Rss, Search, Settings, Shapes, Star, Tag, Trash2, Upload, Radio, X,
+    BookOpenText, ChevronRight, GalleryHorizontalEnd, Highlighter, House, Inbox, Plus, Rss, Search, Settings, Shapes, Star, Tag, Trash2, Upload, Radio, X,
   } from '@lucide/svelte';
 
   let { onupload, onclose }: { onupload: () => void; /** Closes the menu of the phone layout. */ onclose: () => void } = $props();
@@ -22,7 +23,8 @@
     action();
   }
 
-  const icons: Record<Location, typeof Inbox> = { inbox: Inbox, later: Clock, shortlist: Star, archive: Archive, feed: Rss };
+  /** The Feed is a place to follow here, and in the other lists one to move to. */
+  const icons = { ...LOCATION_ICON, feed: Rss };
 
   function is(v: View): boolean {
     if (app.openDocId) return false;

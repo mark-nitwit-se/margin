@@ -2,7 +2,6 @@ import { addressOf, insteadOfGone, type Place } from './address';
 import { api, ApiError, configure, defaultServer, dropChanges, isSessionError, isTauri, OfflineError, servedByServer, whenSessionEnds, type BulkAction, type BulkAnswer, type ListParams } from './api';
 import { connection, NEEDS_CONNECTION } from './connection.svelte';
 import { copy } from './copy';
-import { NeedsServer } from './filter';
 import { AddressBar } from './history';
 import { hideSection, homeSections, moveSection, putViewLast, readLayout, type HomeSection } from './home';
 import { readLayoutSetting } from './pages';
@@ -18,6 +17,9 @@ import { StuckError } from './order';
 import { readRate } from './speech';
 import { linkAfter, linksAfter } from './shares';
 import { Reloads } from './reload';
+import { emptyList, Listing, listParams, NO_TOPIC } from './listing';
+import { withTimeout } from './requests';
+import { NO_VIEWS, Views } from './views';
 import { sync } from './sync.svelte';
 import type { Changed } from './syncrules';
 import { DailyReview, type ReviewShown } from './review';
@@ -34,15 +36,8 @@ const LEAST_WAIT = 1500;
 /** How long a sign-out waits for the server. */
 const SIGN_OUT_TIMEOUT = 4000;
 
-/** How many documents a list loads at a time. */
-const PAGE = 200;
 /** After a key in a field, the user still types for this long. */
 const TYPES = 3000;
-/** The most documents that the server gives in one answer. */
-const MAX_ROWS = 1000;
-/** The next page starts this many rows before the end of the list, to see that the list on the server still continues there. */
-const OVERLAP = 10;
-
 export const MODES: Record<LibraryMode, { label: string; locations: Location[]; blurb: string }> = {
   triage: { label: 'Triage', locations: ['inbox', 'later', 'archive'], blurb: 'Inbox, then Later, then Archive' },
   shortlist: { label: 'Shortlist', locations: ['later', 'shortlist', 'archive'], blurb: 'Later, then Shortlist, then Archive' },
@@ -96,62 +91,6 @@ export interface TopicEditing {
   inside: number;
   /** After the dialog closed. `changed`: the server has something new. `name`: of the topic that was saved. */
   onclose: (changed: boolean, name?: string) => void;
-}
-
-/** In a `problem` view: a job looked at the document and found no topic for it. */
-export const NO_TOPIC = 'no-topic';
-/** The query of a list of what needs a look. */
-export const problemQuery = (problem: string) => (problem === NO_TOPIC ? 'organized:true AND topic__exists:false' : `problem:${problem}`);
-
-/** A search that has a field, such as `tag:favorite`, is a query in the language of filtered views. */
-export function isFilterQuery(q: string): boolean {
-  return /(^|[\s(])[a-z_]+:/i.test(q);
-}
-
-/**
- * What says that a row is another one. Each change on the server moves `rev`, also those that leave `updated_at` as it is: a job, a
- * public link. A change that waits on this device does not, so the fields that such a change can have are here too.
- */
-const rowKey = (d: Doc) =>
-  JSON.stringify([
-    d.rev, d.updated_at, d.shared_at, d.status, d.error, d.title, d.found_title, d.author, d.site_name, d.excerpt, d.image_url, d.published_at, d.edited_fields,
-    d.location, d.seen, d.reading_progress, d.furthest_progress, d.highlight_count, d.note, d.tags, d.deleted_at, d.saved_at, d.word_count, d.summary, d.kind, d.problem, d.topics,
-  ]);
-
-/**
- * Keeps the objects of documents that did not change, so that a reload while documents are processing
- * renders only the rows that changed, not the whole list.
- */
-function reuseUnchanged(old: Doc[], fresh: Doc[]): Doc[] {
-  const byId = new Map(old.map((d) => [d.id, d]));
-  return fresh.map((d) => {
-    const o = byId.get(d.id);
-    return o && rowKey(o) === rowKey(d) ? o : d;
-  });
-}
-
-/** The same list, whatever part of it. */
-function sameList(a: ListParams | null, b: ListParams | null): boolean {
-  return JSON.stringify(a) === JSON.stringify(b);
-}
-
-/** The documents without repeats. A list can move between two requests, and then the second answer has a row of the first again. */
-function unique(docs: Doc[]): Doc[] {
-  return [...new Map(docs.map((d) => [d.id, d])).values()];
-}
-
-/** The views with those in `ids` first, in that order. The server puts views in order in the same way. */
-function inOrder(views: SavedView[], ids: string[]): SavedView[] {
-  const place = (v: SavedView) => (ids.includes(v.id) ? ids.indexOf(v.id) : ids.length);
-  return [...views].sort((a, b) => place(a) - place(b));
-}
-
-/** Gives up on a request that does not end. The answer is ignored if it still comes. */
-export function withTimeout<T>(request: Promise<T>, ms: number): Promise<T> {
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new ApiError(0, 'The server did not answer.')), ms);
-    request.then(resolve, reject).finally(() => clearTimeout(timer));
-  });
 }
 
 interface Toast {
@@ -258,35 +197,15 @@ class AppState {
 
   view = $state<View>({ kind: 'home' });
   category = $state<string>('');
-  docs = $state<Doc[]>([]);
-  loading = $state(false);
-  /** The list has more documents than `docs`. */
-  more = $state(false);
-  loadingMore = $state(false);
-  /** Why the next page did not load. The list waits for the user then. */
-  moreError = $state('');
-  /** The load of the next page that runs now. */
-  private nextPage: Promise<void> | null = null;
-  /** Increases when `docs` becomes another list, which starts at its top. */
-  listNumber = $state(0);
-  /** The list that `docs` is a part of. The view can be another one already, while its first documents load. */
-  private loaded: ListParams | null = null;
-  /** The list that the last load asked for. */
-  private asked: ListParams | null = null;
-  /** Why the documents of this list did not load. `docs` is empty then. */
-  loadError = $state('');
-  /** Only the server can answer the query of this view. */
-  needsServer = $state(false);
-  /** The next refresh of the list keeps the focus on its document, not on its place: the reader closed, or another device changed something. */
-  private justClosed = false;
-  focusIndex = $state(0);
+  /** The list on the screen. The members below give its parts to the components. */
+  private readonly list = $state(emptyList());
+  private readonly listing = new Listing(this.list, {
+    get: api.docs,
+    params: () => this.listParams(),
+    openId: () => this.openDocId,
+    error: (e) => this.error(e),
+  });
   openDocId = $state<string | null>(null);
-  /** The open document was opened from `docs`, so it has a next and a previous one. */
-  private fromList = $state(false);
-  /** The open document came from the address. The next load of its list says if it is in there. */
-  private findInList = false;
-  /** Where the open document was in `docs`, for when it is not in there any more: the row that took its place. */
-  private place = $state(0);
 
   counts = $state<Counts>({});
   tags = $state<Tag[]>([]);
@@ -313,25 +232,22 @@ class AppState {
     return [...byName.values()].sort((a, b) => a.name.localeCompare(b.name));
   });
   readonly feedsWithoutFolder = $derived(this.feeds.filter((f) => !f.folder));
-  /** The views as the server gave them last. Null until the first answer. */
-  private savedViews = $state<SavedView[] | null>(null);
-  /** They come from the copy on this device, which can be without a new one. */
-  viewsLocal = $state(false);
-  /** Why the last load of the views failed. */
-  viewsError = $state('');
-  /** An order that the user made and the server has not confirmed yet. */
-  private newOrder = $state.raw<string[] | null>(null);
-  /** By the id of a view: that it comes to Home or leaves it, when the server has not confirmed it yet. */
-  private newOnHome = $state.raw<Record<string, { on: boolean }>>({});
-  /** All views of the user, in their order. */
-  readonly views = $derived.by(() => {
-    const views = (this.savedViews ?? []).map((v) => (this.newOnHome[v.id] ? { ...v, on_home: this.newOnHome[v.id].on } : v));
-    return this.newOrder ? inOrder(views, this.newOrder) : views;
+  /** The views, as `views.ts` shows them. */
+  private viewsShown = $state.raw(NO_VIEWS);
+  private readonly savedViews = new Views({
+    get: api.views,
+    order: api.orderViews,
+    update: api.updateView,
+    openId: () => (this.view.kind === 'view' ? this.view.id : null),
+    show: (shown) => (this.viewsShown = shown),
+    // Another device can have changed the query or the sort of the open view.
+    arrived: () => this.view.kind === 'view' && !this.listing.isCurrent && this.loadDocs(true),
+    error: (e) => this.error(e),
   });
+  /** All views of the user, in their order. */
+  readonly views = $derived(this.viewsShown.views);
   /** The selected tab of a view that is split by location or by seen state. Empty means all. */
   splitTab = $state('');
-  /** A problem with the query of the current list, shown in the list itself. */
-  listError = $state('');
   settings = $state<Settings>({ ...DEFAULT_SETTINGS });
   /** The keys of the user for each action. */
   readonly keys = $derived(resolveKeys(this.settings.shortcuts));
@@ -417,11 +333,7 @@ class AppState {
   private settingsSaves: Promise<unknown> = Promise.resolve();
   /** The layout of Home that the server has, to go back to when a save fails. */
   private savedHome = this.settings.home;
-  private loadSeq = 0;
-  /** Ends when the last change of a view has its answer. */
-  private viewChanges: Promise<unknown> = Promise.resolve();
-  private viewsSeq = 0;
-  /** Increases when the app forgets the user, so that a change of a view that still waits is not sent for the next one. */
+  /** Increases when the app forgets the user, so that the end of an old request touches nothing. */
   private epoch = 0;
   /** Polls the counts while the server processes documents. */
   private pollTimer: ReturnType<typeof setTimeout> | undefined;
@@ -454,7 +366,7 @@ class AppState {
     sync.onNote = (kind, id, note) => {
       this.reader?.noteSent(kind, id, note);
       if (kind === 'highlight') this.patchReview(id, { note: note || null });
-      if (kind === 'document') this.docs = this.docs.map((d) => (d.id === id ? { ...d, note } : d));
+      if (kind === 'document') this.list.docs = this.docs.map((d) => (d.id === id ? { ...d, note } : d));
     };
     copy.inUse = (name) => {
       const { server, token, user } = this.stored();
@@ -478,6 +390,51 @@ class AppState {
 
   get saveLocation(): Location {
     return this.locations[0];
+  }
+
+  // The list on the screen: see `ListState`.
+  get docs(): Doc[] {
+    return this.list.docs;
+  }
+
+  get loading(): boolean {
+    return this.list.loading;
+  }
+
+  get more(): boolean {
+    return this.list.more;
+  }
+
+  get loadingMore(): boolean {
+    return this.list.loadingMore;
+  }
+
+  get moreError(): string {
+    return this.list.moreError;
+  }
+
+  get listNumber(): number {
+    return this.list.number;
+  }
+
+  get loadError(): string {
+    return this.list.loadError;
+  }
+
+  get listError(): string {
+    return this.list.listError;
+  }
+
+  get needsServer(): boolean {
+    return this.list.needsServer;
+  }
+
+  get focusIndex(): number {
+    return this.list.focusIndex;
+  }
+
+  set focusIndex(i: number) {
+    this.list.focusIndex = i;
   }
 
   get focused(): Doc | undefined {
@@ -726,8 +683,8 @@ class AppState {
   private async refreshAll() {
     this.reloads.done();
     this.revision++;
-    this.justClosed = true;
-    if (this.openDocId && this.fromList) return this.refreshMeta();
+    this.listing.keepDocument();
+    if (this.openDocId && this.list.fromList) return this.refreshMeta();
     await Promise.all([this.loadDocs(true), this.refreshMeta(true)]);
     // The list can be from before the job ended, and the counts from after it.
     if (!this.processing && !this.openDocId && this.docs.some((d) => d.status === 'processing')) this.reloads.ask();
@@ -870,21 +827,12 @@ class AppState {
     this.pollTimer = undefined;
     this.reloads.stop();
     this.processing = this.feedsPending = 0;
-    this.loadSeq++;
-    this.viewsSeq++;
     this.epoch++;
     this.undoStack = [];
     this.user = null;
     this.view = { kind: 'home' };
-    this.category = this.splitTab = this.listError = '';
-    this.docs = [];
-    this.loading = this.more = this.loadingMore = this.fromList = this.findInList = false;
-    this.moreError = this.loadError = '';
-    this.needsServer = false;
-    this.nextPage = null;
-    this.loaded = this.asked = null;
-    this.justClosed = false;
-    this.focusIndex = this.place = 0;
+    this.category = this.splitTab = '';
+    this.listing.reset();
     this.openDocId = null;
     this.counts = {};
     this.tags = [];
@@ -894,12 +842,7 @@ class AppState {
     this.topicsSeq++;
     this.findText = '';
     this.feeds = [];
-    this.savedViews = null;
-    this.viewsLocal = false;
-    this.viewsError = '';
-    this.newOrder = null;
-    this.newOnHome = {};
-    this.viewChanges = Promise.resolve();
+    this.savedViews.reset();
     this.imports = [];
     this.importFiles = [];
     this.settings = { ...DEFAULT_SETTINGS };
@@ -971,8 +914,7 @@ class AppState {
     if (!doc || doc === this.openDocId) return;
     const row = sameList && this.docs.find((d) => d.id === doc);
     if (row) return this.open(row);
-    this.fromList = false;
-    this.findInList = true;
+    this.listing.openedElsewhere(true);
     this.openDocId = doc;
   }
 
@@ -988,7 +930,7 @@ class AppState {
   async refreshMeta(withLists = false) {
     const { epoch, view } = this;
     try {
-      const [counts, tags, { rows: feeds, local }, viewsLocal] = await Promise.all([api.counts(), api.tags(), api.feeds(), this.loadViews()]);
+      const [counts, tags, { rows: feeds, local }, viewsLocal] = await Promise.all([api.counts(), api.tags(), api.feeds(), this.savedViews.load()]);
       if (epoch !== this.epoch) return;
       [this.counts, this.tags, this.feeds] = [counts, tags, feeds];
       this.noteProcessing(this.counts, withLists);
@@ -1089,176 +1031,17 @@ class AppState {
   }
 
   private listParams(): ListParams | null {
-    const v = this.view;
-    const category = this.category || undefined;
-    switch (v.kind) {
-      case 'library':
-        return { location: v.location, category };
-      case 'feed':
-        return { location: 'feed', feed_id: v.feedId, folder: v.folder, seen: v.unseenOnly ? false : undefined };
-      case 'tag':
-        return { tag: v.tag, category };
-      case 'search': {
-        const q = v.q.trim();
-        if (!q) return null;
-        return isFilterQuery(q) ? { filter: q, category } : { q, category };
-      }
-      case 'view': {
-        const view = this.views.find((x) => x.id === v.id);
-        if (!view) return null;
-        const p: ListParams = { filter: view.query, sort: view.sort };
-        if (view.split === 'location' && this.splitTab) p.location = this.splitTab;
-        if (view.split === 'seen' && this.splitTab) p.seen = this.splitTab === 'seen';
-        return p;
-      }
-      case 'topic':
-        return { filter: `topic:${v.topic}`, category };
-      case 'problem':
-        return { filter: problemQuery(v.problem), category };
-      case 'trash':
-        return { location: 'trash' };
-      default:
-        return null;
-    }
+    return listParams(this.view, this.views, this.category, this.splitTab);
   }
 
-  /** `count` rows of a list, and whether there are more after them. */
-  private async fetchRows(params: ListParams, offset: number, count: number): Promise<{ docs: Doc[]; more: boolean }> {
-    const docs: Doc[] = [];
-    // One row more than is asked for says if the list goes on.
-    while (docs.length <= count) {
-      const limit = Math.min(MAX_ROWS, count + 1 - docs.length);
-      const page = await api.docs({ ...params, limit, offset: offset + docs.length });
-      docs.push(...page);
-      if (page.length < limit) break;
-    }
-    return { docs: unique(docs.slice(0, count)), more: docs.length > count };
-  }
-
-  /**
-   * Loads the list. With `keepFocus` it is the same list again: it keeps as many rows as it had, so that the user stays at
-   * the same place in it.
-   */
-  async loadDocs(keepFocus = false) {
-    const params = this.listParams();
-    const seq = ++this.loadSeq;
-    this.asked = params;
-    this.listError = this.moreError = this.loadError = '';
-    this.needsServer = false;
-    this.loadingMore = false;
-    this.nextPage = null;
-    if (!params) {
-      this.clearList();
-      this.loading = false;
-      return;
-    }
-    // A refresh can overtake the first load of a new list. Then it is that first load.
-    const same = keepFocus && sameList(params, this.loaded);
-    this.loading = true;
-    try {
-      const { docs, more } = await this.fetchRows(params, 0, same ? Math.max(PAGE, this.docs.length) : PAGE);
-      if (seq !== this.loadSeq) return;
-      // What is open and what has the focus can have changed since the request.
-      const open = this.fromList || this.findInList ? this.openDocId : null;
-      let focus = same ? this.focusIndex : 0;
-      if (open) {
-        const at = same && !this.findInList ? this.placeIn(docs, open) : docs.findIndex((d) => d.id === open);
-        this.fromList = at >= 0;
-        if (at >= 0) this.place = focus = at;
-      } else if (same && this.justClosed && this.focused) {
-        // The rows before it can be gone, for example items of "Unseen" that were read. The focus stays on its document.
-        focus = this.placeIn(docs, this.focused.id);
-      }
-      this.justClosed = this.findInList = false;
-      this.docs = same ? reuseUnchanged(this.docs, docs) : docs;
-      this.more = more;
-      this.loaded = params;
-      if (!same) this.listNumber++;
-      this.focusIndex = Math.min(focus, Math.max(0, docs.length - 1));
-    } catch (e) {
-      if (seq !== this.loadSeq) return;
-      if (e instanceof ApiError && e.status === 400) {
-        this.listError = e.message;
-        this.clearList();
-      } else if (e instanceof NeedsServer) {
-        this.needsServer = true;
-        this.clearList();
-      } else if (sameList(params, this.loaded) || isSessionError(e)) {
-        this.error(e);
-      } else {
-        // The rows of another list must not stay under the name of this one.
-        this.loadError = (e as Error).message || 'Something went wrong.';
-        this.clearList();
-      }
-    } finally {
-      if (seq === this.loadSeq) this.loading = false;
-    }
-  }
-
-  private clearList() {
-    this.docs = [];
-    this.more = this.fromList = false;
-    this.loaded = null;
-    this.focusIndex = 0;
-  }
-
-  /** Where a document of the list is in a newer list. If it left the list: the first row after it that is still there. */
-  private placeIn(fresh: Doc[], open: string): number {
-    const places = new Map(fresh.map((d, i) => [d.id, i]));
-    const at = this.docs.findIndex((d) => d.id === open);
-    for (const d of this.docs.slice(at < 0 ? this.place : at)) {
-      const i = places.get(d.id);
-      if (i !== undefined) return i;
-    }
-    return fresh.length;
+  /** Loads the list. With `keepFocus` it is the same list again, and the user stays at the same place in it. */
+  loadDocs(keepFocus = false): Promise<void> {
+    return this.listing.load(keepFocus);
   }
 
   /** Loads the next page of the list. After a failure only the user starts it again, with `again`. */
   loadMore(again = false): Promise<void> {
-    if (this.nextPage) return this.nextPage;
-    const params = this.loaded;
-    // The view can change before the load of its list starts, for example while the user types a search.
-    if (!params || !sameList(params, this.listParams()) || !this.more || this.loading || (this.moreError && !again)) return Promise.resolve();
-    this.moreError = '';
-    this.loadingMore = true;
-    const seq = this.loadSeq;
-    const load = this.addRows(params, seq)
-      .catch((e) => {
-        if (seq === this.loadSeq && !isSessionError(e)) this.moreError = (e as Error).message;
-      })
-      .finally(() => {
-        // A newer load of the list has put its own state here.
-        if (seq !== this.loadSeq) return;
-        this.nextPage = null;
-        this.loadingMore = false;
-      });
-    this.nextPage = load;
-    return load;
-  }
-
-  private async addRows(params: ListParams, seq: number) {
-    let offset = Math.max(0, this.docs.length - OVERLAP);
-    let count = PAGE + OVERLAP;
-    let checked = offset === 0;
-    for (;;) {
-      const { docs, more } = await this.fetchRows(params, offset, count);
-      if (seq !== this.loadSeq) return;
-      const known = new Set(this.docs.map((d) => d.id));
-      const fresh = docs.filter((d) => !known.has(d.id));
-      if (!checked && fresh.length === docs.length) {
-        // The list on the server is shorter than here, for example because items of "Unseen" were opened. There can be
-        // rows before this page that are not here, so look at all of it.
-        [offset, count, checked] = [0, this.docs.length + PAGE, true];
-        continue;
-      }
-      checked = true;
-      this.docs.push(...fresh);
-      this.more = more;
-      // Many new documents at the top can push a whole page of known ones down.
-      if (fresh.length || !more) return;
-      offset += count;
-      count = PAGE;
-    }
+    return this.listing.loadMore(again);
   }
 
   navigate(view: View) {
@@ -1269,7 +1052,7 @@ class AppState {
   private goTo(view: View) {
     this.view = view;
     this.openDocId = null;
-    this.fromList = this.findInList = this.justClosed = false;
+    this.listing.left();
     this.menuOpen = false;
     this.category = '';
     this.splitTab = '';
@@ -1277,20 +1060,14 @@ class AppState {
   }
 
   open(doc: Doc) {
-    const i = this.docs.findIndex((d) => d.id === doc.id);
-    this.fromList = i >= 0;
-    this.findInList = false;
-    if (i >= 0) {
-      this.focusIndex = this.place = i;
-      this.docs[i].seen = true;
-    }
+    this.listing.opened(doc.id);
     this.openDocId = doc.id;
   }
 
   /** Opens a document at one of its highlights. */
   openAt(h: Pick<Highlight, 'id' | 'doc_id'>) {
     this.askedHighlight = h.id;
-    this.fromList = this.findInList = false;
+    this.listing.openedElsewhere();
     this.openDocId = h.doc_id;
   }
 
@@ -1303,27 +1080,19 @@ class AppState {
 
   closeDoc() {
     this.openDocId = null;
-    this.findInList = false;
-    this.justClosed = true;
+    this.listing.closed();
     this.revision++;
     this.loadDocs(true);
     this.refreshMeta();
   }
 
-  /** The index in the list of the document after (1) or before (-1) the open one. It can be outside the list. */
-  private neighbourIndex(by: 1 | -1): number {
-    const i = this.docs.findIndex((d) => d.id === this.openDocId);
-    if (i >= 0) return i + by;
-    return by === 1 ? this.place : this.place - 1;
-  }
-
   /** The open document has a list, so there can be a next and a previous one. */
   get hasNeighbours(): boolean {
-    return !!this.openDocId && this.fromList;
+    return !!this.openDocId && this.list.fromList;
   }
 
   hasNeighbour(by: 1 | -1): boolean {
-    const i = this.neighbourIndex(by);
+    const i = this.listing.neighbourIndex(by);
     return this.hasNeighbours && i >= 0 && (i < this.docs.length || this.more);
   }
 
@@ -1331,11 +1100,11 @@ class AppState {
   async neighbour(by: 1 | -1): Promise<Doc | undefined> {
     const open = this.openDocId;
     if (!this.hasNeighbours) return;
-    if (this.neighbourIndex(by) >= this.docs.length && this.more) {
+    if (this.listing.neighbourIndex(by) >= this.docs.length && this.more) {
       await this.loadMore(true);
       if (this.openDocId !== open) return;
     }
-    return this.docs[this.neighbourIndex(by)];
+    return this.docs[this.listing.neighbourIndex(by)];
   }
 
   /** Opens the document after or before the open one, in the order of the list. */
@@ -1353,18 +1122,7 @@ class AppState {
 
   /** Replaces a document in the current list after the server changed it. */
   patchLocal(doc: Doc) {
-    const i = this.docs.findIndex((d) => d.id === doc.id);
-    if (i >= 0) this.docs[i] = { ...this.docs[i], ...doc };
-  }
-
-  private dropLocal(id: string) {
-    const i = this.docs.findIndex((d) => d.id === id);
-    if (i < 0) return;
-    if (id === this.openDocId) this.place = i;
-    else if (i < this.place) this.place--;
-    this.docs.splice(i, 1);
-    if (i < this.focusIndex) this.focusIndex--;
-    this.focusIndex = Math.min(this.focusIndex, Math.max(0, this.docs.length - 1));
+    this.listing.patch(doc);
   }
 
   // ------------------------------------------------------------ actions
@@ -1399,7 +1157,7 @@ class AppState {
       const updated = await api.move(doc, to);
       const v = this.view;
       const leavesList = (v.kind === 'library' && v.location !== to) || (v.kind === 'feed' && to !== 'feed');
-      if (leavesList) this.dropLocal(doc.id);
+      if (leavesList) this.listing.drop(doc.id);
       else this.patchLocal(updated);
       this.revision++;
       this.refreshMeta();
@@ -1420,12 +1178,12 @@ class AppState {
     try {
       if (doc.deleted_at) {
         await api.remove(doc.id);
-        this.dropLocal(doc.id);
+        this.listing.drop(doc.id);
         this.toast('Deleted');
       } else {
         const { shared_at } = this.latest(doc);
         const done = await api.trash(doc.id);
-        this.dropLocal(doc.id);
+        this.listing.drop(doc.id);
         const label = 'Moved to Trash';
         const undo = async () => {
           const back = await api.restore(doc.id);
@@ -1450,7 +1208,7 @@ class AppState {
     } catch (e) {
       return this.error(e);
     }
-    this.dropLocal(doc.id);
+    this.listing.drop(doc.id);
     // The link was dead in the Trash, and nobody should find out later that it is not any more.
     this.toast(say('Restored', linkAfter('restore', !!(back ?? doc).shared_at, !!back)));
     this.refreshMeta();
@@ -1609,7 +1367,7 @@ class AppState {
   async openBulk() {
     if (!connection.mayChange()) return;
     const view = this.view;
-    await this.viewChanges;
+    await this.savedViews.settled();
     if (this.view === view && this.canBulk && !this.dialogOpen) this.bulkList = this.listParams();
   }
 
@@ -1696,77 +1454,28 @@ class AppState {
 
   /** False until the views have arrived. Until then, nothing can say which sections Home has. */
   get viewsLoaded(): boolean {
-    return this.savedViews !== null;
+    return this.viewsShown.loaded;
   }
 
-  /** True if the copy on this device answered. */
-  private async loadViews(): Promise<boolean> {
-    const seq = this.viewsSeq;
-    const { rows, local } = await api.views().catch((e) => {
-      if (seq === this.viewsSeq && !isSessionError(e)) this.viewsError = (e as Error).message;
-      throw e;
-    });
-    // The answer to a change that ended in the meantime is newer, and from the server.
-    if (seq !== this.viewsSeq) return false;
-    // The view on the screen can be so new that the copy does not have it. It stays until the server says something else.
-    const { view } = this;
-    const open = local && view.kind === 'view' && !rows.some((v) => v.id === view.id) && this.savedViews?.find((v) => v.id === view.id);
-    [this.savedViews, this.viewsLocal, this.viewsError] = [open ? [...rows, open] : rows, local, ''];
-    // Another device can have changed the query or the sort of the open view.
-    if (this.view.kind === 'view' && !sameList(this.asked, this.listParams())) this.loadDocs(true);
-    return local;
+  /** They come from the copy on this device, which can be without a new one. */
+  get viewsLocal(): boolean {
+    return this.viewsShown.local;
   }
 
-  /** Sends one change at a time, so that the last one wins on the server and here. Null means that there is nothing to send. */
-  private changeViews(send: () => Promise<SavedView[]> | null): Promise<void> {
-    const epoch = this.epoch;
-    // The callers stop at this error, and nobody sees it.
-    const checkUser = () => {
-      if (epoch !== this.epoch) throw new ApiError(401, 'You signed out.');
-    };
-    const change = this.viewChanges.then(async () => {
-      checkUser();
-      const request = send();
-      if (!request) return;
-      const views = await withTimeout(request, 30_000).catch((e) => {
-        checkUser();
-        throw e;
-      });
-      checkUser();
-      this.viewsSeq++;
-      [this.savedViews, this.viewsLocal, this.viewsError] = [views, false, ''];
-    });
-    this.viewChanges = change.catch(() => {});
-    return change;
+  /** Why the last load of the views failed. */
+  get viewsError(): string {
+    return this.viewsShown.error;
   }
 
   /** Moves a view to the place before or after another one. */
   async moveView(id: string, other: string, after: boolean) {
-    if (!connection.mayChange()) return;
-    const old = this.views.map((v) => v.id);
-    const ids = old.filter((x) => x !== id);
-    const at = ids.indexOf(other);
-    // One of the two can be gone, for example deleted on another device.
-    if (at < 0 || ids.length === old.length) return;
-    ids.splice(after ? at + 1 : at, 0, id);
-    if (ids.every((x, i) => x === old[i])) return;
-    this.newOrder = ids;
-    try {
-      // A newer order has all of this one in it.
-      await this.changeViews(() => (this.newOrder === ids ? api.orderViews(ids) : null));
-      if (this.newOrder === ids) this.newOrder = null;
-    } catch (e) {
-      if (this.newOrder !== ids) return;
-      this.newOrder = null;
-      this.error(e);
-      this.loadViews().catch(() => {});
-    }
+    if (connection.mayChange()) await this.savedViews.move(id, other, after);
   }
 
   async createView(name: string, query: string) {
     try {
       let id = '';
-      await this.changeViews(async () => {
+      await this.savedViews.change(async () => {
         const made = await api.createView({ name, query });
         id = made.id;
         return made.views;
@@ -1781,7 +1490,7 @@ class AppState {
 
   async updateView(id: string, patch: Partial<SavedView>) {
     try {
-      await this.changeViews(() => api.updateView(id, patch));
+      await this.savedViews.change(() => api.updateView(id, patch));
       if (patch.split) this.splitTab = '';
       if (patch.query !== undefined || patch.sort || patch.split) this.loadDocs();
       return true;
@@ -1793,7 +1502,7 @@ class AppState {
 
   async removeView(id: string) {
     try {
-      await this.changeViews(() => api.removeView(id));
+      await this.savedViews.change(() => api.removeView(id));
       if (this.view.kind === 'view' && this.view.id === id) this.leaveFor({ kind: 'views' });
     } catch (e) {
       this.error(e);
@@ -1877,23 +1586,9 @@ class AppState {
   /** Puts a view at the end of Home, or takes it away. */
   async showOnHome({ id }: SavedView, on: boolean) {
     if (!connection.mayChange()) return;
-    const change = { on };
-    this.newOnHome = { ...this.newOnHome, [id]: change };
+    const done = this.savedViews.putOnHome(id, on);
     if (on) this.setHome(putViewLast(this.settings.home, this.views, id));
-    // False after a newer change of the same view, and after the user signed out.
-    const isLast = () => this.newOnHome[id] === change;
-    try {
-      await this.changeViews(() => (isLast() ? api.updateView(id, { on_home: on }) : null));
-    } catch (e) {
-      if (!isLast()) return;
-      this.error(e);
-      this.loadViews().catch(() => {});
-    } finally {
-      if (isLast()) {
-        const { [id]: _, ...others } = this.newOnHome;
-        this.newOnHome = others;
-      }
-    }
+    await done;
   }
 
   /** Shows all built-in sections, in the default order. The views on Home stay there. */

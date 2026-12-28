@@ -1,12 +1,12 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { api, OfflineError } from '../lib/api';
+  import { settingsSection } from '../lib/section';
   import { app } from '../lib/state.svelte';
 
   /** `documents` have images without copies. `running` wait for their copies already. Empty until the server answers. */
   let images = $state<{ documents: number; running: number } | null>(null);
   let starting = $state(false);
-  let section: HTMLElement;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let gone = false;
 
@@ -19,11 +19,6 @@
       gone = true;
       clearTimeout(timer);
     };
-  });
-
-  // The command palette opens Settings at this section.
-  $effect(() => {
-    if (app.view.kind === 'settings' && app.view.section === 'images') section.scrollIntoView({ block: 'center' });
   });
 
   async function load() {
@@ -51,7 +46,7 @@
   }
 </script>
 
-<section bind:this={section}>
+<section {@attach settingsSection('images', 'center')}>
   <div class="eyebrow">Images</div>
   <p>When you save an article, Margin copies its images to your server. They stay when the original site removes them. Articles that you saved before Margin did this can get their copies here.</p>
   {#if images}

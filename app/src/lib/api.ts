@@ -2,11 +2,11 @@ import { connection } from './connection.svelte';
 import { copy, NotHere } from './copy';
 import { PDF } from './files';
 import { NOT_YET, Order, type Flush } from './order';
-import { frequencyOf, inScope, metadataProblem, markRange, rowOfNew, scopeOfBulk, scopeOfList, storedReview, tagChange, waiting, type Change, type MarkRange, type NewHighlight, type QueueRequest, type Scope } from './queue';
+import { frequencyOf, inScope, metadataProblem, markRange, rowOfChanged, rowOfNew, scopeOfBulk, scopeOfList, tagChange, waiting, type Change, type NewHighlight, type QueueRequest, type Scope } from './queue';
 import { ApiError, isAnswer, OfflineError, Requests } from './requests';
 import { shareLink, type SharePreview } from './shares';
 import type {
-  AccountLink, ApiToken, Counts, Device, Digest, Doc, ExportCounts, ExportKind, Feed, Frequency, FullText, Highlight, ImportRecord, ImportSummary, Invite, ListParams, Location, LogEntry, Metadata, NewLink, Organized, OrganizeDone, PdfText, Person, Review, ReviewItem, Role, SavedView, ServerStatus, Settings, SignedIn, SyncAnswer, SyncContent, Tag, TokenScope, Topic, User,
+  AccountLink, ApiToken, Counts, Device, Digest, Doc, ExportCounts, ExportKind, Feed, FullText, Highlight, ImportRecord, ImportSummary, Invite, ListParams, Location, LogEntry, Metadata, NewLink, Organized, OrganizeDone, PdfText, Person, Review, ReviewItem, Role, SavedView, ServerStatus, Settings, SignedIn, SyncAnswer, SyncContent, Tag, TokenScope, Topic, User,
 } from './types';
 
 export type { ListParams };
@@ -345,12 +345,13 @@ export const api = {
       () => rowOfNew(id, docId, body, new Date().toISOString()),
     ),
   /** `h` is the highlight as the user saw it. */
-  updateHighlight: (h: Highlight, { range, review, ...patch }: { color?: string; tags?: string[]; range?: MarkRange; review?: Frequency }) => {
-    const { add, remove } = patch.tags ? tagChange(h.tags, patch.tags) : { add: [], remove: [] };
+  updateHighlight: (h: Highlight, set: Parameters<typeof rowOfChanged>[1]) => {
+    const { color, tags, range, review } = set;
+    const { add, remove } = tags ? tagChange(h.tags, tags) : { add: [], remove: [] };
     return canWait<Highlight>(
-      { kind: 'mark', target: h.id, doc: h.doc_id, quote: h.text, color: patch.color, from: h.color, add, remove, ...(range && { range, fromRange: markRange(h) }), ...(review && { review, fromReview: frequencyOf(h) }) },
-      (signal) => change('PATCH', `/highlights/${h.id}`, { color: patch.color, add_tags: add, remove_tags: remove, review, ...range }, signal),
-      () => ({ ...h, ...patch, ...(review && { review: storedReview(review) }), ...(range && { text_page: null, ...range }), updated_at: new Date().toISOString() }),
+      { kind: 'mark', target: h.id, doc: h.doc_id, quote: h.text, color, from: h.color, add, remove, ...(range && { range, fromRange: markRange(h) }), ...(review && { review, fromReview: frequencyOf(h) }) },
+      (signal) => change('PATCH', `/highlights/${h.id}`, { color, add_tags: add, remove_tags: remove, review, ...range }, signal),
+      () => rowOfChanged(h, set, new Date().toISOString()),
     );
   },
   removeHighlight: (h: Highlight) => canWait<unknown>({ kind: 'unmark', target: h.id, doc: h.doc_id }, (signal) => change('DELETE', `/highlights/${h.id}`, undefined, signal), () => null),
