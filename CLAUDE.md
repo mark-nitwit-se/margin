@@ -11,7 +11,7 @@ A self-hosted read-later app in the style of Readwise Reader: save links, PDFs a
 
 ## Direction
 
-`docs/DECISIONS.md` has each decision with its reason and what was rejected. Read it before you propose a change to the architecture. `docs/readwise-reader-analysis.md` is the product reference. `docs/API.md` is the public API for tokens: what is in it must not change in a way that breaks a client. `TODO.md` has the work that is left, and `docs/KNOWN-LIMITS.md` what stays as it is.
+`docs/DECISIONS.md` has each decision with its reason and what was rejected. Read it before you propose a change to the architecture. `docs/readwise-reader-analysis.md` is the product reference. `README.md` is for people who run a server, and `CONTRIBUTING.md` for those who send a change. `docs/API.md` is the public API for tokens: what is in it must not change in a way that breaks a client. `TODO.md` has the work that is left, and `docs/KNOWN-LIMITS.md` what stays as it is.
 
 - **BookOrbit is the model**, for the look and also for packaging, setup, accounts and settings. When such a question comes up, check how BookOrbit does it first (`github.com/bookorbit/bookorbit`).
 - **PostgreSQL is the only database.** SQLite stays in `convert.rs` only, to bring in an old library.

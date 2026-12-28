@@ -88,7 +88,7 @@ What can lose something of the user, leak something, or stop the server for ever
 - [ ] A document that was opened from Home or Highlights has no next and previous one.
 - [ ] The default letters do not work on a keyboard layout without Latin letters, such as Russian or Greek. A user can give each action a key of that layout in Settings. A fallback to the place of the key (`e.code`) would fix it.
 - [ ] In the dark theme, the weakest text (`--faint`) has a contrast below 3:1 on the page background and on the focused row (2.7:1), and an article text on a yellow highlight under the mouse has 4.1:1. The other themes pass.
-- [ ] A proxy in front of the server that refuses a large upload gives "Request failed (413)". Say that the limit is in the proxy, and write the guide for a reverse proxy.
+- [ ] A proxy in front of the server that refuses a large upload gives "Request failed (413)". Say that the limit is in the proxy (`docs/REVERSE-PROXY.md`).
 - [ ] The cover image of some documents is a low quality site logo. Prefer an image from the article.
 - [ ] A handle of a highlight does not turn the page at the edge of a page, and does not scroll the text at the edge of the view. The keys (`Shift+←/→`, `Alt+Shift+←/→`) go on to the next page.
 - [ ] In a figure with several images, the keyboard reaches only the first one. A click works on each.
@@ -113,6 +113,7 @@ What can lose something of the user, leak something, or stop the server for ever
 
 - [ ] Choose the final name. "Margin" is a working name.
 - [ ] Confirm the licence. The Cargo files say `AGPL-3.0-or-later`; there is no LICENSE file yet.
+- [ ] Turn on private vulnerability reporting for the repository on GitHub (Settings, Advanced Security). `SECURITY.md` sends people there.
 - [ ] More tests of the screens. `app/e2e` has the main ways through the app in Chromium at one size: the first account, saving, a highlight with its note, moving, offline, a PDF, a dialog and the palette. Nothing tests the phone layout, the pages of the paged layouts, reading aloud, feeds, settings, Organize or another browser.
 - [ ] The random sequences of the queue (`queue-model.mjs`, also against the real server) have no notes, no progress, no text of a feed item that was replaced (`feed_text`) and no change of another device in between.
 - [ ] Publish the image for real, so that nobody has to build it. `.github/workflows/image.yml` builds it for amd64 and arm64, by hand or for a tag `v*`, and has not run yet. Left: a first run, the visibility of the package (public cannot be undone), `docker-compose.yml` with the published image as its default, a signature, and a release process (version numbers, notes, and tests that passed before a tag publishes).
@@ -127,7 +128,7 @@ Decide and do these before more features. Each one gets more expensive as the co
 
 BookOrbit is the model for how the project is packaged and run, as well as for the look. When a question comes up about deployment, setup, accounts or settings, check how BookOrbit does it first (`github.com/bookorbit/bookorbit`).
 
-- [ ] **The rest of the Docker setup.** Secrets from files (`*_FILE`) and `APP_URL`, as BookOrbit has them, when something needs them. A guide for a reverse proxy.
+- [ ] **The rest of the Docker setup.** Secrets from files (`*_FILE`) and `APP_URL`, as BookOrbit has them, when something needs them.
 - [ ] **Where the public server runs.** Open. A container host with managed Postgres (Fly.io, Railway, a VM). Vercel can host the static web UI and a sign-up site, not the server.
 - [ ] **More for accounts.** Email (invitations, password reset, confirming an address), magic links, OIDC, two-factor sign-in, a change of email address, limits and quotas per user, and an export of all data of a user. Needed before a public server: email and quotas.
 - [ ] **Offline sync.** The server part and reading offline are done (see `docs/DECISIONS.md`). Left:

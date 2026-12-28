@@ -103,7 +103,7 @@ What Margin does not do, or does in a way that can surprise, and why. For the pe
 - A device that loses its connection without a word can hold its place among the six streams of a user (`events.rs`) until the system of the server gives up the connection, at most an hour. More than six then means polling for ten minutes.
 - Over plain http, a tab whose machine slept can lose its turn for the stream and still have it open, so for a while there are two in one browser.
 - The stream of changes uses one of the six connections that a browser opens to a server over HTTP/1.1. Behind a proxy with HTTP/2 this does not matter.
-- With 50,000 documents on the device (measured on the Mac of the owner in Chromium), an offline list takes 80 to 140 ms and the first search after a start 220 ms, all on the main thread. The next searches take 60 ms. A phone is slower, and was not measured.
+- With 50,000 documents on the device (measured on a Mac in Chromium), an offline list takes 80 to 140 ms and the first search after a start 220 ms, all on the main thread. The next searches take 60 ms. A phone is slower, and was not measured.
 - While the server is there, the order of changes counts inside one tab only. Two tabs that change the same document in the same second can go out in either order.
 - While the copy is made again and changes wait, the lists of the server have the waiting changes on their rows, but the counts and the list of tags do not.
 - A highlight that does not get through also holds up the deletion of those that it replaces, and the number in the sidebar counts only the first.
