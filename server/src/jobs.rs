@@ -19,7 +19,7 @@ use crate::auth::UserId;
 use crate::{address, archive, blobs, content, db, feeds, fetch, full_text, hackernews, images, import, net, parser, pdf, reflow, AppState};
 use chrono::{DateTime, Duration, Utc};
 use serde_json::{json, Value};
-use sqlx::{AssertSqlSafe, Connection, PgConnection};
+use sqlx::{AssertSqlSafe, Connection, PgConnection, Row};
 use std::sync::atomic::{AtomicI64, Ordering::Relaxed};
 use std::sync::Arc;
 use std::time::Duration as StdDuration;
@@ -601,6 +601,11 @@ impl Job {
         self.payload.as_ref().is_some_and(|p| p["from_token"] == true)
     }
 
+    /// The location that the save gave the document when it was made, together with this job.
+    fn first_location(&self) -> Option<&str> {
+        self.payload.as_ref().and_then(|p| p["location"].as_str())
+    }
+
     /// The title in the payload: the title the document had when the job was added.
     fn first_title(&self) -> Option<String> {
         self.payload.as_ref().and_then(|p| p["title"].as_str()).map(String::from)
@@ -1041,11 +1046,11 @@ fn stored_or_retry(stored: sqlx::Result<Option<String>>) -> Outcome {
 }
 
 /// Stores a page. The job is done in the same transaction, so a page that is stored is never read again. `from_token`: an API token
-/// sent this text. The app loads the cover from the web in every list, so such a page has one only from its own site, and does not keep
-/// the one from before.
+/// sent this text.
 ///
 /// `url` is the address of the document. If that is one of a web archive, the document gets the address of the original here
-/// (`take_original`), and `url` becomes the address that the text was read from.
+/// (`take_original`), and `url` becomes the address that the text was read from. If the original is in the library and failed, that
+/// document gets the text (`failed_original`), and the one of the job is deleted.
 async fn store_article(state: &AppState, job: &Job, url: &str, article: Article, from_token: bool) -> sqlx::Result<Option<String>> {
     let Article { page_url, parsed, original } = article;
     let mut tx = change_with_result(state, job).await?;
@@ -1056,24 +1061,39 @@ async fn store_article(state: &AppState, job: &Job, url: &str, article: Article,
     let Some(title) = lock_title(&mut tx, job.doc()).await? else { return Ok(Some("the document was deleted".into())) };
     // The parser gives the address as the title of a page that has none.
     let page_title = if parsed.title == page_url { String::new() } else { db::clean(parsed.title) };
-    let mut title = article_title(&title, url, job.first_title().as_deref(), &page_title);
     let original = original.map(|found| db::clean(archive::original_of(url, &found)));
-    let swapped = match &original {
-        Some(original) => take_original(&mut tx, job, url, original).await?,
-        None => false,
+    let filled = match &original {
+        Some(original) => failed_original(&mut tx, job, url, original).await?,
+        None => None,
     };
-    // A page without a title still has its address there.
-    if let Some(original) = original.filter(|_| swapped && title == url) {
-        title = original;
-    }
+    let swapped = match &original {
+        Some(original) if filled.is_none() => take_original(&mut tx, job, url, original).await?,
+        _ => false,
+    };
+    // The document that gets the text.
+    let doc = filled.as_ref().map_or(job.doc(), |to| &to.id);
+    let title = if let Some(to) = &filled {
+        fill_original(&mut tx, job, url, to).await?;
+        // As if the client had sent the page of the original (`enqueue_supplied` in api.rs). `title` is the one from the client, if any.
+        let first = if to.imported { Some(to.title.clone()) } else { job.first_title() };
+        let found = article_title(&to.title, &to.url, first.as_deref(), &page_title);
+        if found == to.url && title != url { title } else { found }
+    } else {
+        let found = article_title(&title, url, job.first_title().as_deref(), &page_title);
+        // A page without a title still has its address there.
+        match original {
+            Some(original) if swapped && found == url => original,
+            _ => found,
+        }
+    };
     let published = parsed.published_at.map(db::clean);
-    let image = parsed.image_url.map(db::clean).filter(|image| !from_token || net::same_site(url, image));
+    let image = parsed.image_url.map(db::clean);
     let metadata = [
         ("title", "$1"),
         ("author", "$2"),
         ("site_name", "$3"),
         ("excerpt", "$4"),
-        ("image_url", "CASE WHEN $12 THEN $5 ELSE coalesce($5, image_url) END"),
+        ("image_url", "coalesce($5, image_url)"),
         ("published_at", "$6"),
     ];
     let metadata = metadata.map(|(column, value)| db::unless_edited(column, value)).join(", ");
@@ -1095,19 +1115,92 @@ async fn store_article(state: &AppState, job: &Job, url: &str, article: Article,
         .bind(db::clean(parsed.content_html))
         .bind(parsed.word_count)
         .bind(db::now())
-        .bind(job.doc())
+        .bind(doc)
         .bind(from_token)
-        .bind(swapped)
+        .bind(swapped || filled.is_some())
         .fetch_one(&mut *tx)
         .await?;
-    db::index_doc(&mut tx, job.doc(), &title, author.as_deref(), &db::clean(parsed.content_text)).await?;
+    db::index_doc(&mut tx, doc, &title, author.as_deref(), &db::clean(parsed.content_text)).await?;
     // The worker sees the job by itself: it looks at the queue after each job. An earlier job for the images can be there only if the
     // document had another text, and then it does not count. Copies of the images of that text stay in `document_images` and count for
     // `images::MAX_TOTAL`. `full_text::replace` deletes them, because there it happens all the time.
-    enqueue_images_of_new_text(&mut tx, &job.user_id, job.doc(), job.image_priority(), Utc::now()).await?;
-    complete(&mut tx, job.id, None, Utc::now()).await?;
+    enqueue_images_of_new_text(&mut tx, &job.user_id, doc, job.image_priority(), Utc::now()).await?;
+    if filled.is_some() {
+        // This job and its HTML go with the document. The worker then finds no row to end, which is no error (`complete`).
+        sqlx::query("DELETE FROM documents WHERE id = $1 AND user_id = $2").bind(job.doc()).bind(&job.user_id).execute(&mut *tx).await?;
+    } else {
+        complete(&mut tx, job.id, None, Utc::now()).await?;
+    }
     tx.commit().await?;
     Ok(None)
+}
+
+/// A document that failed, and gets the text of its copy in a web archive.
+#[derive(sqlx::FromRow)]
+struct FailedOriginal {
+    id: String,
+    title: String,
+    /// As it was saved.
+    url: String,
+    /// Its title is from an import, so it is provisional.
+    imported: bool,
+}
+
+/// The document of the original, if the text of the archived copy that this job read under `url` belongs in there: the one that a save
+/// of the original would take, if such a save would read it again (`save_page` in api.rs has the same rule). The document of the job is
+/// deleted after that, so it must have nothing of the user. The transaction must have the lock `AddLinks`, and the document of the job
+/// must be locked. This one is locked here.
+async fn failed_original(conn: &mut PgConnection, job: &Job, url: &str, original: &str) -> sqlx::Result<Option<FailedOriginal>> {
+    if !archive::is_archive(url) {
+        return Ok(None);
+    }
+    // Its tags and its location go with the text (`fill_original`).
+    let empty: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM documents d WHERE d.id = $1 AND d.user_id = $2 AND d.url = $3 AND d.deleted_at IS NULL
+            AND d.category = 'article' AND d.feed_id IS NULL AND d.location != 'feed' AND d.file_hash IS NULL AND d.file_path IS NULL
+            AND coalesce(d.note, '') = '' AND d.edited_fields = '{}' AND d.reading_progress = 0 AND d.furthest_progress = 0
+            AND NOT EXISTS (SELECT 1 FROM highlights h WHERE h.doc_id = d.id) AND NOT EXISTS (SELECT 1 FROM shares s WHERE s.doc_id = d.id))",
+    )
+    .bind(job.doc())
+    .bind(&job.user_id)
+    .bind(url)
+    .fetch_one(&mut *conn)
+    .await?;
+    if !empty {
+        return Ok(None);
+    }
+    let sql = format!(
+        "SELECT id, title, url, import_id IS NOT NULL AS imported, status = 'failed' AND category != 'pdf' AS reads_again FROM documents d
+         WHERE {} AND user_id = $3 AND id != $4 AND deleted_at IS NULL AND location != 'feed'
+         ORDER BY url = $1 DESC, saved_at DESC, id LIMIT 1 FOR NO KEY UPDATE",
+        address::same("$2", "$1")
+    );
+    let row = sqlx::query(AssertSqlSafe(sql)).bind(original).bind(address::key(original)).bind(&job.user_id).bind(job.doc()).fetch_optional(conn).await?;
+    let Some(row) = row.filter(|row| row.get("reads_again")) else { return Ok(None) };
+    sqlx::FromRow::from_row(&row).map(Some)
+}
+
+/// What the document of the original gets beside the text: where that is from, the tags of the copy, and the place at the top, as when the
+/// user saves the original again. A copy from an import has its own date, which says nothing about this one. It stays in
+/// its location, except if the user moved the copy after the save.
+async fn fill_original(conn: &mut PgConnection, job: &Job, url: &str, to: &FailedOriginal) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE documents SET read_from = $3, read_from_key = $4,
+            location = coalesce((SELECT location FROM documents WHERE id = $5 AND user_id = $2 AND location != $7), location),
+            saved_at = CASE WHEN (SELECT import_id IS NOT NULL FROM documents WHERE id = $5 AND user_id = $2) THEN saved_at ELSE $6 END
+         WHERE id = $1 AND user_id = $2",
+    )
+    .bind(&to.id)
+    .bind(&job.user_id)
+    .bind(url)
+    .bind(address::key(url))
+    .bind(job.doc())
+    .bind(db::now())
+    .bind(job.first_location())
+    .execute(&mut *conn)
+    .await?;
+    sqlx::query("INSERT INTO doc_tags (doc_id, name) SELECT $1, name FROM doc_tags WHERE doc_id = $2 ON CONFLICT DO NOTHING").bind(&to.id).bind(job.doc()).execute(conn).await?;
+    Ok(())
 }
 
 /// Gives a document that was saved under the address of an archive (`url`) the address of the original, and keeps the other one in
@@ -1161,6 +1254,12 @@ pub fn supplied_payload(title: Option<&str>, from_token: bool) -> Value {
     if from_token {
         payload["from_token"] = json!(true);
     }
+    payload
+}
+
+/// Marks the payload of a job whose document is made together with it, in this location.
+pub fn of_new_document(mut payload: Value, location: &str) -> Value {
+    payload["location"] = json!(location);
     payload
 }
 

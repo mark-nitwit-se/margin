@@ -198,21 +198,11 @@ The token is in the Shortcut as plain text, so it can do very little. With it, s
 
 - add a link to your library, with a location and tags, at most 120 in 15 minutes
 - in that way, make your server read a page at a public address
-- add a page with content of their choice, under any address, at most 30 in 15 minutes and 5 MB each. Your server then also loads pictures, but only from the site of that address. For an address on Hacker News it also reads the discussion there
-- in that way, replace the page of a link that failed to load. It keeps its place, its tags and your note, but the page also sets its title, author, site name, excerpt, image and date, except what you edited. If the link has a public link, that page shows the new title, author, site and date
+- add a page with content of their choice, under any address, at most 30 in 15 minutes and 5 MB each. Your server then also loads its pictures. For an address on Hacker News it also reads the discussion there
+- in that way, replace the page of a link that failed to load. It keeps its place, its tags and your note (a copy from a web archive also moves it to the top and adds tags), but the page also sets its title, author, site name, excerpt, image and date, except what you edited. If the link has a public link, that page shows the new title, author, site and date
 - see the name that you gave the token
 
 Nothing else. Such a token cannot read or delete what is in your library, it cannot change a document that Margin has read, and no answer says if a link was there already.
-
-Someone with the token can still find that out in these ways:
-
-- They can see the requests that reach the site of the page: it is their own site, or one that they share with others. If they send a page with a picture on that site, your server loads the picture only if it stored the page.
-- They add a link to a page that has a picture from their server, for example in a comment. Your server reads the page only if the link is new, and then loads all its pictures.
-- They measure the time until the answer. It takes longer for a new link.
-- They send a page with pictures from their server, and you open it. Your browser then loads these pictures.
-- They send a page whose picture for lists is on the site of the page, at an address that leads on to their server. Your browser follows it when you look at a list.
-
-To leave no easier way, Margin keeps copies only of the pictures from the site of the page when a page is sent with a token. Pictures from other sites need a connection when you read, and such a page can be without a picture in lists.
 
 Then build the Shortcut on the phone. The names can differ a little between versions of iOS.
 
@@ -261,7 +251,6 @@ What to know:
 - A page from archive.today or the Wayback Machine becomes the article with the address of the original. The address of the archive is in the Info panel as "Read from", and saving either address again finds the same document. If the archive shows you its captcha and you share that, the document fails. Pass the captcha and share the page again: it is filled in.
 - A page can have 5 MB after the script took out its scripts and styles. For a larger one the answer is "This page is too large".
 - For a discussion on Hacker News the server still asks the site, so that it has all comments and not only those that the phone loaded.
-- Margin copies only the pictures from the site of the page (see above). The others load from the web when you read.
 
 Checked in the iOS simulator: that "Get Type" says "Safari Web Page" for a page shared from Safari, and that a dictionary sent as "File" arrives as JSON. The simulator does not run the script action, so the whole Shortcut was not run there.
 

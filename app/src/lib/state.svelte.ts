@@ -1923,7 +1923,8 @@ class AppState {
     if (!this.toasts.some((t) => t.text === NEEDS_CONNECTION)) this.toast(NEEDS_CONNECTION);
   }
 
-  private sayStuck(text: string) {
+  /** With a button for the list of problems. */
+  sayStuck(text: string) {
     this.toast(text, 'error', undefined, { label: 'Show', run: () => this.showProblems() });
   }
 

@@ -3,14 +3,11 @@
 //! The stored HTML does not change: highlights are offsets into it. `document_images` says which copy belongs to which
 //! address in the HTML, and the reader shows the copy. An image that cannot be copied loads from its site, as before.
 //!
-//! For a page that an API token sent (`documents.from_token`), only images of the site of the page are asked for. Else whoever has the
-//! token can send a page with an image on a server of their own, and the request there says that the address was not in the library.
-//!
 //! The page is always the one that the text was read from: for a copy in a web archive that of the archive (`read_from`), where its
 //! images are, and not that of the original.
 
 use crate::jobs::{self, Job};
-use crate::net::{same_site, Fetcher};
+use crate::net::Fetcher;
 use crate::{blobs, AppState};
 use anyhow::{anyhow, ensure};
 use chrono::Utc;
@@ -118,23 +115,14 @@ fn referer(page: &Url, image: &Url) -> Option<String> {
     Some(url.into())
 }
 
-/// With `from_token` the request never leaves the site of the page, also not by a redirect.
-async fn fetch(http: &Fetcher, address: &str, page: Option<&Url>, from_token: bool) -> anyhow::Result<(Vec<u8>, &'static str)> {
-    let prepare = |req: reqwest::RequestBuilder, image: &Url| {
-        let req = req.header("Accept", "image/avif,image/webp,image/svg+xml,image/*;q=0.9,*/*;q=0.5");
-        // Some sites give an image only to their own pages.
-        match page.and_then(|page| referer(page, image)) {
-            Some(referer) => req.header("Referer", referer),
-            None => req,
-        }
-    };
-    let res = if from_token {
-        let page = page.ok_or_else(|| anyhow!("the page has no address"))?;
-        http.get_on_site(page.as_str(), address, TIMEOUT, prepare).await?
-    } else {
-        prepare(http.get(address)?.timeout(TIMEOUT), &Url::parse(address)?).send().await?
-    };
-    let mut res = res.error_for_status()?;
+async fn fetch(http: &Fetcher, address: &str, page: Option<&Url>) -> anyhow::Result<(Vec<u8>, &'static str)> {
+    let mut req = http.get(address)?.timeout(TIMEOUT).header("Accept", "image/avif,image/webp,image/svg+xml,image/*;q=0.9,*/*;q=0.5");
+    // Some sites give an image only to their own pages.
+    let image = Url::parse(address)?;
+    if let Some(referer) = page.and_then(|page| referer(page, &image)) {
+        req = req.header("Referer", referer);
+    }
+    let mut res = req.send().await?.error_for_status()?;
     let mut bytes = Vec::new();
     // The size in the header can be wrong, and a compressed answer grows. So this counts what arrives.
     while let Some(chunk) = res.chunk().await? {
@@ -149,14 +137,13 @@ async fn fetch(http: &Fetcher, address: &str, page: Option<&Url>, from_token: bo
 /// error means that the database or the disk did not work.
 pub async fn store_images(state: &AppState, job: &Job) -> anyhow::Result<String> {
     let started = Instant::now();
-    // One statement, so that the mark is that of this text.
-    let row: Option<(Option<String>, String, bool)> =
-        sqlx::query_as("SELECT coalesce(read_from, url), content_html, from_token FROM documents WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL")
+    let row: Option<(Option<String>, String)> =
+        sqlx::query_as("SELECT coalesce(read_from, url), content_html FROM documents WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL")
             .bind(job.doc())
             .bind(&job.user_id)
             .fetch_optional(&state.db)
             .await?;
-    let Some((page, html, from_token)) = row else { return Ok(DELETED.into()) };
+    let Some((page, html)) = row else { return Ok(DELETED.into()) };
     let page = page.and_then(|page| Url::parse(&page).ok());
     // A page can be large. Parsing is CPU work, and it runs off the async threads.
     let all = tokio::task::spawn_blocking(move || addresses(&html)).await?;
@@ -171,13 +158,12 @@ pub async fn store_images(state: &AppState, job: &Job) -> anyhow::Result<String>
     let mut total = known.values().sum::<i64>() as usize;
     let mut stored = all.iter().filter(|a| known.contains_key(*a)).count();
 
-    let allowed = |address: &&String| !from_token || page.as_ref().is_some_and(|page| same_site(page.as_str(), address));
-    let missing: Vec<String> = all.iter().filter(allowed).take(MAX_IMAGES).filter(|a| !known.contains_key(*a)).cloned().collect();
+    let missing: Vec<String> = all.iter().take(MAX_IMAGES).filter(|a| !known.contains_key(*a)).cloned().collect();
     let mut fetches = stream::iter(missing)
         .map(|address| {
             let (http, page) = (state.http.clone(), page.clone());
             async move {
-                let result = if started.elapsed() < MAX_TIME { fetch(&http, &address, page.as_ref(), from_token).await } else { Err(anyhow!("there was no time left")) };
+                let result = if started.elapsed() < MAX_TIME { fetch(&http, &address, page.as_ref()).await } else { Err(anyhow!("there was no time left")) };
                 (address, result)
             }
         })

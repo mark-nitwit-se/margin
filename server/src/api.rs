@@ -802,7 +802,7 @@ async fn save_page(
         .bind(&id)
         .bind(url)
         .bind(parser::host_of(url))
-        .bind(location)
+        .bind(&location)
         .bind(now)
         .bind(user)
         .bind(title)
@@ -813,9 +813,9 @@ async fn save_page(
         db::index_doc(&mut tx, &id, title, None, "").await?;
         match &page {
             // The title in the payload is provisional: the title that Margin finds in the page replaces it.
-            Some(page) => jobs::enqueue_html(&mut tx, user, &id, &page.html, &jobs::supplied_payload(Some(title), page.from_token), now).await?,
+            Some(page) => jobs::enqueue_html(&mut tx, user, &id, &page.html, &jobs::of_new_document(jobs::supplied_payload(Some(title), page.from_token), &location), now).await?,
             None => {
-                jobs::enqueue(&mut tx, user, jobs::FETCH_ARTICLE, &id, None, now).await?;
+                jobs::enqueue(&mut tx, user, jobs::FETCH_ARTICLE, &id, Some(&jobs::of_new_document(json!({}), &location)), now).await?;
             }
         }
         id

@@ -8,7 +8,7 @@ In Margin, go to Settings, Account, API tokens and choose "New token". Give it a
 
 | Scope | In Settings | What it opens |
 | --- | --- | --- |
-| `add` | Add only | Saves links, and pages that it sends itself, and nothing else. It cannot read the library, and no answer says if a link was there already (see "What a token can still find out"). |
+| `add` | Add only | Saves links, and pages that it sends itself, and nothing else. It cannot read the library, and no answer says if a link was there already. |
 | `read` | Read and add | The same, and reads the whole library: documents with their text and files, notes, highlights, tags, views and feeds. |
 | `organize` | Organize | Reads the whole library as `read` does, and writes what a document is about: a summary, a kind, a language, a problem, topics and a better title. It cannot save links or pages. |
 
@@ -17,16 +17,6 @@ Choose `add` if you can, for example for a phone Shortcut: a token often lies so
 No token can delete a document, move it, or change its tags, notes and highlights. Only a token with the scope `organize` changes a document that you can read, and you can take back what it wrote. The other scopes can give a page to a document that Margin could not read, and nothing more. Reading with a token does not mark a document as opened or seen.
 
 A token has no end. A new password deletes your tokens with the scope `read` or `organize`, whether you change it in Settings or somebody resets it. Tokens with the scope `add` stay. Signing out your other devices changes no token. If an administrator turns your account off, your tokens are deleted.
-
-## What a token can still find out
-
-No answer says if a link was in the library already. Someone who holds a token with the scope `add` can still find out in these ways:
-
-- They can see the requests that reach the site of the page: it is their own site, or one that they share with others and that the public suffix list does not divide. If they send a page with a picture on that site, the server fetches the picture only if it stored the page.
-- They save a link to a page that has a picture from their server, for example in a comment. The server reads the page only if the link is new, and then fetches all its pictures.
-- They measure the time until the answer. It takes longer for a new link.
-- They send a page with pictures from their server, and you open it. Your browser then loads these pictures.
-- They send a page whose cover is on the site of the page, at an address that leads on to their server. Your browser follows it when you look at a list.
 
 ## Send a request
 
@@ -106,10 +96,10 @@ curl -X POST https://margin.example.com/api/v1/documents/html \
 ```
 
 - The server reads the article out of the HTML after that, and deletes the rest. It does not fetch the page itself. It fetches images, so an image that needs a login can be missing.
-- The server copies only the images that are on the site of the page: the same registered domain, so `img.example.com` for a page of `www.example.com`. An address there that redirects to another site is not followed. The cover (`image_url`) is kept only if it is on that site too, else the document has none. All other images stay in the text, and the browser of the user loads them from the web when the document is opened.
+- The server copies the images of the page, as for a link. An image that it cannot get stays in the text, and the browser of the user loads it from the web when the document is opened.
 - The answer is always the same, also if the page was in the library before. Then nothing changes, with one exception: if Margin could not read the page before, it reads the one that you send now. The document keeps its place, its date and its tags, so `location` and `tags` are ignored. The page also sets its title, author, site name, excerpt, image and date, except what the user edited. If the document has a public link, the page of that link shows the new title, author, site and date. A PDF is never read from a page. The Trash and the Feed count as they do for a link.
 - For a discussion on Hacker News (`https://news.ycombinator.com/item?id=…`), the server asks the site for the whole discussion, as for a link. It uses the HTML only if the site does not give it, and does not try the site again then. If the server has the discussion and cannot store it at that moment, it asks the site again later.
-- For a page of a web archive, send the address of the archive. The document gets the address of the original article after that, see `read_from` below. A later save of either address finds it. The images come from the site of the archive. A page of archive.today that has no archived article in it, such as a captcha, gives a document that failed. Send the page again when the browser shows the article, and it is filled in.
+- For a page of a web archive, send the address of the archive. The document gets the address of the original article after that, see `read_from` below. A later save of either address finds it. If the original is in the library and failed, that document gets the text, with `read_from`, and the one that was made for this save is gone a moment later: a sync has its id in `deleted`. The `tags` of the save go to that document too, and it moves to the top, but `location` is ignored. This is also so for a link. The images come from the site of the archive. A page of archive.today that has no archived article in it, such as a captcha, gives a document that failed. Send the page again when the browser shows the article, and it is filled in.
 - One token can send 30 pages in 15 minutes, also counting those that are refused. Each one counts as one of the 120 links too. After that the server answers without reading the page, so with a large page a client can see a closed connection in place of the 429.
 - A page can have at most 5 MB, together with its address, its title and its tags. For a larger one the answer is 400. Here every error of the body is a 400 with a text in JSON.
 
@@ -191,7 +181,7 @@ curl 'https://margin.example.com/api/v1/documents?location=later&sort=oldest&lim
 ```
 
 - `status` is `processing` while the server reads the page, then `ready`, or `failed` with the reason in `error`.
-- `read_from` is the address that the text was read from, if that is not `url`. A page that was saved from a web archive (archive.today and its other names, or the Wayback Machine) has the address of the original article in `url` and that of the archive here. It is null for every other document, and also if the original was in the library already: then the copy keeps the address of the archive in `url`.
+- `read_from` is the address that the text was read from, if that is not `url`. A page that was saved from a web archive (archive.today and its other names, or the Wayback Machine) has the address of the original article in `url` and that of the archive here. It is null for every other document, and also if the original was in the library already and is not one that failed: then the copy keeps the address of the archive in `url`.
 - `reading_progress` is where you are and `furthest_progress` how far you read, both from 0 to 1.
 - `full_text` of a feed item says if the full page replaced the text of the feed: `pending`, `done`, `kept` or `failed`. It is null if nobody asked for it.
 - `pdf_text` of a PDF says if its text is there: `done`, `truncated`, `none` (a scan) or `failed`. It is null while it is not made.

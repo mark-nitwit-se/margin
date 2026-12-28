@@ -545,101 +545,20 @@ fn copies(of: &[&str]) -> Vec<String> {
     all
 }
 
-/// Whoever has a token must not learn from a server of their own if an address was in the library.
+/// A page that a token sent is like one that the user sent: all its images are copied, also those of other sites, and it has its cover.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_page_from_a_token_makes_no_request_to_another_site() {
+async fn a_page_from_a_token_gets_all_its_images() {
     let (t, phone, asked) = two_sites().await;
-    let quiet = || asked.lock().unwrap().is_empty();
-
-    // A new address.
-    t.send_page(&phone, POST, &post(OTHER_COVER)).await;
-    t.work().await;
-    let from_token: Known = (true, None, copies(&OWN));
-    assert_eq!(t.known().await, from_token);
-    assert!(quiet(), "a new address");
-    assert_eq!(t.asked("/away.png"), 1, "the redirect was seen, and not followed");
-    t.has_every_image().await;
-
-    // One that is in the library: the images are not even asked for on the site of the page.
-    t.heads.lock().unwrap().clear();
-    t.send_page(&phone, POST, &post(OTHER_COVER)).await;
-    t.work().await;
-    assert!(quiet() && t.heads.lock().unwrap().is_empty(), "an address that is there");
-
-    // Later sweeps: the images of the whole library, and a restore from the Trash whose job came by in between.
-    t.s.db.run("DELETE FROM document_images").await;
-    t.s.db.run("DELETE FROM jobs").await;
-    assert_eq!(t.call("POST", "/api/images/missing", json!(null)).await["queued"], 1);
-    t.work().await;
-    assert_eq!(t.known().await, from_token);
-    assert!(quiet(), "the images of the whole library");
-    let id: String = sqlx::query_scalar("SELECT id FROM documents").fetch_one(&t.s.db.pool).await.unwrap();
-    t.s.db.run("DELETE FROM document_images").await;
-    t.s.db.run("DELETE FROM jobs").await;
-    assert_eq!(t.call("POST", "/api/images/missing", json!(null)).await["queued"], 1);
-    t.call("DELETE", &format!("/api/documents/{id}"), json!(null)).await;
-    t.work().await;
-    t.call("POST", &format!("/api/documents/{id}/restore"), json!(null)).await;
-    t.work().await;
-    assert_eq!(t.known().await, from_token);
-    assert!(quiet(), "a restore from the Trash");
-
-    // One that failed. Its cover from before goes too, but one that the user chose stays.
-    for (edited, cover) in [("{}", None), ("{image_url}", Some("http://old.test/mine.png".to_string()))] {
+    let all = copies(&[OWN, FAR].concat());
+    for (token, from_token) in [(&phone, true), (&t.token, false)] {
         t.s.db.run("DELETE FROM documents").await;
-        t.s.json(Some(&t.token), "POST", "/api/documents", json!({ "url": POST })).await;
-        t.s.db.run("DELETE FROM jobs").await;
-        let sql = "UPDATE documents SET status = 'failed', error = 'x', image_url = 'http://old.test/mine.png', edited_fields = $1::text[]";
-        sqlx::query(sql).bind(edited).execute(&t.s.db.pool).await.unwrap();
-        t.send_page(&phone, POST, &post(OTHER_COVER)).await;
+        asked.lock().unwrap().clear();
+        t.send_page(token, POST, &post(OTHER_COVER)).await;
         t.work().await;
-        assert_eq!(t.known().await, (true, cover, copies(&OWN)));
-        assert!(quiet(), "an address that failed");
+        assert_eq!(t.known().await, (from_token, Some(OTHER_COVER.into()), all.clone()));
+        assert_eq!(asked.lock().unwrap().len(), 2);
         t.has_every_image().await;
     }
-}
-
-/// The images that are left out do not use up the number of images that a document can have.
-#[tokio::test(flavor = "multi_thread")]
-async fn images_of_other_sites_take_no_place() {
-    let (t, phone, asked) = two_sites().await;
-    let far: String = (0..images::MAX_IMAGES).map(|i| format!("<img src=\"http://other.test/{i}.png\">")).collect();
-    let words = "Words of the page. ".repeat(60);
-    let html = format!("<html><head><title>T</title></head><body><article><p>{words}</p>{far}<img src=\"{}\"><p>{words}</p></article></body></html>", OWN[1]);
-    t.send_page(&phone, POST, &html).await;
-    t.work().await;
-    let stored: String = sqlx::query_scalar("SELECT content_html FROM documents").fetch_one(&t.s.db.pool).await.unwrap();
-    assert_eq!(addresses(&stored).iter().position(|a| a == OWN[1]), Some(images::MAX_IMAGES), "it is after all the others");
-    assert_eq!(t.known().await, (true, None, copies(&OWN[1..])));
-    assert!(asked.lock().unwrap().is_empty());
-}
-
-/// The rule is only for tokens, and only for the text that a token sent.
-#[tokio::test(flavor = "multi_thread")]
-async fn every_other_page_gets_all_its_images() {
-    let (t, phone, asked) = two_sites().await;
-    let all = [OWN, FAR].concat();
-    t.send_page(&t.token, POST, &post(OTHER_COVER)).await;
-    t.work().await;
-    assert_eq!(t.known().await, (false, Some(OTHER_COVER.into()), copies(&all)));
-    assert_eq!(asked.lock().unwrap().len(), 2);
-    t.has_every_image().await;
-
-    // A cover of the site of the page stays with a token too.
-    t.s.db.run("DELETE FROM documents").await;
-    asked.lock().unwrap().clear();
-    t.send_page(&phone, POST, &post("http://img.page.test/cover.png")).await;
-    t.work().await;
-    assert_eq!(t.known().await, (true, Some("http://img.page.test/cover.png".into()), copies(&OWN)));
-    assert!(asked.lock().unwrap().is_empty());
-
-    // The user tries again, and the server reads the page itself. The job of the images from before does not count.
-    t.s.db.run("UPDATE documents SET status = 'failed', error = 'x'").await;
-    let id: String = sqlx::query_scalar("SELECT id FROM documents").fetch_one(&t.s.db.pool).await.unwrap();
-    t.call("POST", &format!("/api/documents/{id}/retry"), json!(null)).await;
-    t.work().await;
-    assert_eq!(t.known().await, (false, Some(OTHER_COVER.into()), copies(&all)));
-    assert_eq!(asked.lock().unwrap().len(), 2);
 }
 
 /// Text that looks like the bytes of a PDF makes each start of the server ask the site, but not if a token sent it.
@@ -657,83 +576,26 @@ async fn a_page_from_a_token_is_never_fetched_again_as_a_pdf() {
     }
 }
 
-/// A page of an archive that a token sent: its images come from the archive, also after the document has the address of the original,
-/// and no other site hears of it. Not the one of the original either.
+/// A page of an archive that a token sent: the archive hears its own address with each request, and not that of the original.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_page_of_an_archive_from_a_token() {
-    let (mut t, phone, asked) = two_sites().await;
+    let (mut t, phone, _) = two_sites().await;
     let heads = t.heads.clone();
-    let own = net::tests::raw_site(move |head| {
+    let site = net::tests::raw_site(move |head| {
         heads.lock().unwrap().push(head.to_string());
-        if head.contains("away") { b"HTTP/1.1 302 Found\r\nLocation: http://other.test/away.png\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec() } else { answer("image/png", PNG) }
+        answer("image/png", PNG)
     })
     .await;
-    let other = net::tests::raw_site({
-        let log = asked.clone();
-        move |head| {
-            log.lock().unwrap().push(head.to_string());
-            answer("image/png", PNG)
-        }
-    })
-    .await;
-    t.s.state.http = net::tests::with_public_names(vec![("archive.ph", own), ("x1.archive.ph", own), ("other.test", other), ("evil.test", other)]);
+    t.s.state.http = net::tests::with_public_names(vec![("archive.ph", site), ("other.test", site)]);
     let words = "Words of the page. ".repeat(60);
-    let images = "<img src=\"/k/1.png\"><img src=\"http://archive.ph/k/2.png\"><img src=\"/k/away.png\"><img src=\"http://other.test/3.png\"><img src=\"http://evil.test/4.png\">";
-    let html = |base: &str, original: &str| {
-        format!("<html><head><title>T</title><base href=\"{base}\"><link rel=\"canonical\" href=\"http://archive.ph/2021/{original}\"><meta property=\"og:image\" content=\"http://evil.test/cover.png\"></head>
-            <body><div id=\"CONTENT\"><article><p>{words}</p>{images}<p>{words}</p></article></div></body></html>")
-    };
-    // The original is on the other site, which must hear nothing.
-    for (base, host) in [("//x1.archive.ph", "x1.archive.ph"), ("http://evil.test/", "archive.ph")] {
-        t.s.db.run("DELETE FROM documents").await;
-        t.heads.lock().unwrap().clear();
-        t.send_page(&phone, "http://archive.ph/k", &html(base, "http://other.test/post")).await;
-        t.work().await;
-        let known: Known = (true, None, copies(&["http://archive.ph/k/2.png", &format!("http://{host}/k/1.png")]));
-        assert_eq!(t.known().await, known, "{base}");
-        let addresses: (String, String) = sqlx::query_as("SELECT url, read_from FROM documents").fetch_one(&t.s.db.pool).await.unwrap();
-        assert_eq!(addresses, ("http://other.test/post".to_string(), "http://archive.ph/k".to_string()));
-        assert!(asked.lock().unwrap().is_empty(), "{base}");
-        // The archive hears its own address, and not that of the original.
-        let referers: Vec<String> = t.heads.lock().unwrap().iter().filter_map(|h| h.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("referer: ").map(String::from))).collect();
-        assert!(referers.len() == 3 && referers.iter().all(|r| r.starts_with("http://archive.ph/")), "{referers:?}");
-
-        // Later sweeps follow the same rule. `/2.png` of the archive is there again, and nothing else is asked for.
-        t.s.db.run("DELETE FROM document_images").await;
-        t.s.db.run("DELETE FROM jobs").await;
-        assert_eq!(t.call("POST", "/api/images/missing", json!(null)).await["queued"], 1);
-        t.work().await;
-        assert_eq!(t.known().await, known, "{base}");
-        assert!(asked.lock().unwrap().is_empty(), "{base}");
-    }
-
-    // The requests do not say if the original was in the library, although the copy has another address then.
-    let mut all = vec![];
-    for there in [false, true] {
-        t.s.db.run("DELETE FROM documents").await;
-        t.heads.lock().unwrap().clear();
-        if there {
-            t.s.db.run(
-                "INSERT INTO documents (user_id, id, url, url_key, title, category, location, content_html, status, saved_at, updated_at)
-                 VALUES ('a', 'mine', 'http://other.test/post', 'http://other.test/post', 'Mine', 'article', 'later', '<p>x</p>', 'ready', now(), now())",
-            )
-            .await;
-        }
-        t.send_page(&phone, "http://archive.ph/k", &html("//x1.archive.ph", "http://other.test/post")).await;
-        t.work().await;
-        let url: String = sqlx::query_scalar("SELECT url FROM documents WHERE id != 'mine'").fetch_one(&t.s.db.pool).await.unwrap();
-        assert_eq!(url, if there { "http://archive.ph/k" } else { "http://other.test/post" });
-        let mut heads = t.heads.lock().unwrap().clone();
-        heads.sort();
-        assert!(asked.lock().unwrap().is_empty());
-        all.push(heads);
-    }
-    assert_eq!((all[0].len(), &all[0]), (3, &all[1]));
-
-    // A session has no such rule.
-    t.s.db.run("DELETE FROM documents").await;
-    t.send_page(&t.token, "http://archive.ph/k", &html("//x1.archive.ph", "http://other.test/post")).await;
+    let html = format!("<html><head><title>T</title><link rel=\"canonical\" href=\"http://archive.ph/2021/http://other.test/post\"></head>
+        <body><div id=\"CONTENT\"><article><p>{words}</p><img src=\"/k/1.png\"><img src=\"http://other.test/2.png\"><p>{words}</p></article></div></body></html>");
+    t.send_page(&phone, "http://archive.ph/k", &html).await;
     t.work().await;
-    let (from_token, cover, stored) = t.known().await;
-    assert_eq!((from_token, cover, stored.len()), (false, None, 5));
+    assert_eq!(t.known().await, (true, None, copies(&["http://archive.ph/k/1.png", "http://other.test/2.png"])));
+    let addresses: (String, String) = sqlx::query_as("SELECT url, read_from FROM documents").fetch_one(&t.s.db.pool).await.unwrap();
+    assert_eq!(addresses, ("http://other.test/post".to_string(), "http://archive.ph/k".to_string()));
+    let mut referers: Vec<String> = t.heads.lock().unwrap().iter().filter_map(|h| h.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("referer: ").map(String::from))).collect();
+    referers.sort();
+    assert_eq!(referers, ["http://archive.ph/", "http://archive.ph/k"]);
 }

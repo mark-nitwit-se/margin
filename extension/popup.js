@@ -14,6 +14,8 @@ const placeButtons = [...$('move').querySelectorAll('button')];
 let session = {};
 /** The document of the page, after it is saved. */
 let doc = null;
+/** The page as it was sent. */
+let page = null;
 
 /** Shows a text in an element, or hides the element when there is none. */
 function say(id, text) {
@@ -94,7 +96,7 @@ function showDoc(state) {
 }
 
 async function save() {
-  doc = null;
+  doc = page = null;
   $('sign-in').hidden = true;
   $('page').hidden = false;
   $('open').href = `${session.server}/`;
@@ -102,7 +104,6 @@ async function save() {
   $('move').hidden = $('again').hidden = true;
   say('title');
   say('error');
-  let page;
   try {
     page = await browser.readPage();
     doc = await api.savePage(session, page);
@@ -121,7 +122,16 @@ async function move(location) {
   say('error');
   for (const b of placeButtons) b.disabled = true;
   try {
-    doc = await api.move(session, doc.id, location);
+    doc = await api.move(session, doc.id, location).catch(async (e) => {
+      if (e.status !== 404) throw e;
+      // The document of a page in a web archive can go while Margin reads it: the text is then in the document of the original, which had
+      // failed before. Another save finds that one.
+      doc = await api.savePage(session, page).catch((again) => {
+        // Its words are about the page, and nobody asked for another save.
+        throw again.status === 401 ? again : e;
+      });
+      return api.move(session, doc.id, location);
+    });
     showDoc(`Moved to ${PLACES[doc.location]}`);
   } catch (e) {
     if (!(await sessionEnded(e))) say('error', e.message);

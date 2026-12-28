@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { beforeEach, mock, test } from 'node:test';
-import { isConflict, leaveField, orphans, unsaved } from '../src/lib/drafts.ts';
+import { carried, isConflict, leaveField, orphans, unsaved } from '../src/lib/drafts.ts';
 import { QueryError } from '../src/lib/filter.ts';
 import { outcome } from '../src/lib/queue.ts';
 import { Reach } from '../src/lib/reach.ts';
@@ -527,4 +527,15 @@ test('only a 404 of Margin says that something is gone', async () => {
   // Another program that gives its errors as Margin does.
   assert.deepEqual(await change(() => Response.json({ error: 'no' }, { status: 404 }), bare), [0, 'unclear', 'unclear']);
   assert.deepEqual(await change(() => Response.json({ error: 'not found' }, { status: 404 }), health), [404, 'refused', 'done']);
+});
+
+test('a note goes along when its document goes into another one', () => {
+  const mine = { text: 'mine', base: 'x', refused: true };
+  assert.deepEqual(carried(mine), { text: 'mine', base: '' });
+  assert.equal(isConflict(carried(mine), ''), false, 'the other document has no note, so it is sent');
+  assert.equal(isConflict(carried(mine), 'theirs'), true, 'nothing is replaced without the user');
+  assert.equal(isConflict(carried(mine), 'mine'), false);
+  assert.equal(carried(mine, { text: 'also unsent', base: '' }), null, 'a draft that is there stays');
+  assert.deepEqual(carried(mine, { text: 'mine', base: 'b' }), { text: 'mine', base: 'b' });
+  assert.equal(carried({ text: '', base: 'x' }), null, 'an empty note clears nothing there');
 });

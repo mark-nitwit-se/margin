@@ -504,8 +504,7 @@
     const { row, highlights: fresh } = local;
     const next = afterSync(id, changed, row, doc);
     if (next === 'close') {
-      app.toast('This document was deleted on another device');
-      app.closeDoc();
+      await leaveGone();
       return;
     }
     // `checkStatus` looks at a document that is processing, and `waitForFullText` at one without its full article.
@@ -571,7 +570,33 @@
         doc = d;
       }
       app.patchLocal(d);
-    } catch {}
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 404) await leaveGone();
+    }
+  }
+
+  let leaving: Promise<boolean> | null = null;
+  /**
+   * The document is not on the server any more. A copy from a web archive goes like this while the server reads it: the text is then in the
+   * document of the original, which had failed before. Opens that one, and takes a note along that is not sent. Else the reader closes.
+   * True if the note went along.
+   */
+  const leaveGone = () => (leaving ??= goAway());
+  async function goAway(): Promise<boolean> {
+    const url = doc?.status === 'ready' ? null : doc?.url;
+    // The text just came, so it is among the last ones that changed, whatever its date of saving is.
+    const newest = url ? await api.docs({ location: 'library', sort: 'updated', limit: 50 }).catch(() => []) : [];
+    const original = newest.find((d) => d.id !== id && d.read_from === url);
+    // What the user types is a draft only when the field is left. The draft must go along before its request says that there is no document.
+    if (!closed) noteEl?.blur();
+    const took = !!original && localCopy.carryNote(id, original.id);
+    if (closed) return took;
+    if (original) app.open(original);
+    else {
+      app.toast('This document was deleted on another device');
+      app.closeDoc();
+    }
+    return took;
   }
 
   /** Asks for the full article of a feed item, and looks again every 2 seconds for a minute. Later it shows at the next open. */
@@ -2544,7 +2569,7 @@
     saveNote('document', of, note, base, (updated) => {
       takeFields(updated);
       app.patchLocal(updated);
-    });
+    }, async () => doc?.id === of && doc.status !== 'ready' && leaveGone());
   const saveHighlightNote = (of: string, note: string, base: string) => saveNote('highlight', of, note, base, ({ note, updated_at }) => showChange(of, { note, updated_at }));
 
   /** The title and the author can be edited in the panel too. */

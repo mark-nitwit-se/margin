@@ -1,5 +1,5 @@
 import { SvelteMap } from 'svelte/reactivity';
-import { orphans, unsaved, type Draft } from './drafts';
+import { carried, orphans, unsaved, type Draft } from './drafts';
 import { fileKey, getFile, isCurrent, PDF, type Content } from './files';
 import * as lists from './lists';
 import { deleteLocal, deleteOthers, localName, LocalStore, noteKey, type LocalContent } from './local';
@@ -67,7 +67,7 @@ class Copy {
   /** Ends when the copy is open or cannot be, but at the latest after a second. */
   soon: Promise<unknown> = Promise.resolve();
   /** The database of the user, also while it opens. */
-  private name = '';
+  name = '';
   private opening: Promise<void> = Promise.resolve();
   /** The rows of the last sync, and the same with the waiting changes. */
   private synchronized: Promise<lists.Library> | null = null;
@@ -603,9 +603,11 @@ class Copy {
       // The note of a highlight that still waits is told together with it.
       if (!gone || waiting(this.queue).some((e) => e.kind === 'highlight' && e.target === id)) continue;
       // Nobody can see the note any more.
-      if (owner && this.store) {
+      // Without an owner, the document came and went between two syncs.
+      if (owners && this.store && draft.text) {
         lost++;
-        this.tellNote(this.store, key, `A note could not be saved: ${highlights.has(id) ? `its highlight in "${owner.title}"` : `"${owner.title}"`} was deleted on another device.`, draft.text);
+        const what = owner ? `"${owner.title}"` : 'its document';
+        this.tellNote(this.store, key, `A note could not be saved: ${highlights.has(id) ? `its highlight in ${what}` : what} was deleted on another device.`, draft.text);
       } else this.setDraft(key, null);
     }
     if (changed.everything || changed.documents.length + changed.highlights.length > MANY) this.changed();
@@ -620,6 +622,30 @@ class Copy {
       () => this.store === store && this.setDraft(key, null),
       () => {},
     ).finally(() => this.telling.delete(key));
+  }
+
+  /**
+   * The text of a document went into another one, and the document is gone. A note that the server does not have goes with it. False if
+   * there is none, or if it cannot go there: then `noteGone` or a sync tells of it.
+   */
+  carryNote(from: string, to: string): boolean {
+    const [old, key] = [noteKey('document', from), noteKey('document', to)];
+    const draft = this.drafts.get(old);
+    const next = draft && !this.telling.has(old) ? carried(draft, this.drafts.get(key)) : null;
+    if (!next) return false;
+    this.setDraft(key, next);
+    this.setDraft(old, null);
+    return true;
+  }
+
+  /**
+   * The server has no place for this note any more. Keeps its text in the list of problems. A sync can tell of the same note, which is one
+   * problem. False if this device has no such list.
+   */
+  noteGone(key: string, text: string): boolean {
+    if (!this.store) return false;
+    this.tellNote(this.store, key, `A note could not be saved: its ${key.startsWith('document:') ? 'document' : 'highlight'} is not there any more.`, text);
+    return true;
   }
 
   /** The server refused a note. It stays in its field, and the user hears of it also elsewhere. */

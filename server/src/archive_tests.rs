@@ -423,27 +423,40 @@ async fn both_at_once(t: &Setup, first: impl Future<Output = ()> + Send + 'stati
     second.await.unwrap();
 }
 
+/// A request to the server from beside the test, and its status.
+async fn ask(state: crate::AppState, session: String, method: &'static str, uri: String, body: Value) -> u16 {
+    use tower::ServiceExt;
+    let request = axum::http::Request::builder().method(method).uri(uri).header("authorization", format!("Bearer {session}")).header("content-type", "application/json");
+    let answer = crate::api::routes(&state).0.with_state(state.clone()).oneshot(request.body(axum::body::Body::from(body.to_string())).unwrap()).await.unwrap();
+    answer.status().as_u16()
+}
+
+/// The same server with turns of its own.
+fn another_server(t: &Setup) -> crate::AppState {
+    crate::AppState { turns: Default::default(), jobs: Default::default(), ..t.s.state.clone() }
+}
+
+/// Runs a worker until the one page that waits is read. Its job can go with its document.
+async fn one_job(state: crate::AppState) {
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let waits = "SELECT count(*) FROM jobs WHERE kind = 'read_html' AND status IN ('queued', 'running')";
+    let before: i64 = sqlx::query_scalar(waits).fetch_one(&state.db).await.unwrap();
+    let worker = tokio::spawn(jobs::run_worker(state.clone(), jobs::Config::from_env(), stopped));
+    for _ in 0..300 {
+        if sqlx::query_scalar::<_, i64>(waits).fetch_one(&state.db).await.unwrap() < before {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    stop.send(true).unwrap();
+    worker.await.unwrap();
+}
+
 /// Two saves that end in the same address never make two documents with it. Inside one server the turns of the user (`db::change`) already
 /// keep two changes apart, so each side has turns of its own here, like two servers: only the locks in the database are left.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_original_is_given_once() {
     let t = setup().await;
-    let another_server = || crate::AppState { turns: Default::default(), jobs: Default::default(), ..t.s.state.clone() };
-    // Runs one job to its end.
-    let one_job = |state: crate::AppState| async move {
-        let (stop, stopped) = tokio::sync::watch::channel(false);
-        let done = "SELECT count(*) FROM jobs WHERE kind = 'read_html' AND status = 'done'";
-        let before: i64 = sqlx::query_scalar(done).fetch_one(&state.db).await.unwrap();
-        let worker = tokio::spawn(jobs::run_worker(state.clone(), jobs::Config::from_env(), stopped));
-        for _ in 0..300 {
-            if sqlx::query_scalar::<_, i64>(done).fetch_one(&state.db).await.unwrap() > before {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        stop.send(true).unwrap();
-        worker.await.unwrap();
-    };
     let live = async || -> Vec<(String, Option<String>)> {
         sqlx::query_as("SELECT url, read_from FROM documents WHERE deleted_at IS NULL ORDER BY url COLLATE \"C\"").fetch_all(&t.s.db.pool).await.unwrap()
     };
@@ -455,19 +468,16 @@ async fn an_original_is_given_once() {
         t.send(Way::Page, SHORT, PAGE).await;
         let (state, session) = (t.s.state.clone(), t.session.clone());
         let save = async move {
-            use tower::ServiceExt;
-            let body = json!({ "url": ORIGINAL, "html": plain_page() }).to_string();
-            let request = axum::http::Request::post("/api/documents/html").header("authorization", format!("Bearer {session}")).header("content-type", "application/json");
-            let answer = crate::api::routes(&state).0.with_state(state.clone()).oneshot(request.body(axum::body::Body::from(body)).unwrap()).await.unwrap();
-            assert_eq!(answer.status(), 200);
+            let body = json!({ "url": ORIGINAL, "html": plain_page() });
+            assert_eq!(ask(state, session, "POST", "/api/documents/html".into(), body).await, 200);
         };
         if round % 2 == 0 {
-            both_at_once(&t, one_job(another_server()), save).await;
+            both_at_once(&t, one_job(another_server(&t)), save).await;
             t.work().await;
             // The save found the document under its new address.
             assert_eq!(live().await, [is(ORIGINAL, Some(SHORT))], "round {round}");
         } else {
-            both_at_once(&t, save, one_job(another_server())).await;
+            both_at_once(&t, save, one_job(another_server(&t))).await;
             t.work().await;
             assert_eq!(live().await, [is(SHORT, None), is(ORIGINAL, None)], "round {round}");
         }
@@ -477,9 +487,297 @@ async fn an_original_is_given_once() {
         t.s.db.run("DELETE FROM documents").await;
         t.send(Way::Page, SHORT, PAGE).await;
         t.send(Way::Page, LONG, PAGE).await;
-        both_at_once(&t, one_job(another_server()), one_job(another_server())).await;
+        both_at_once(&t, one_job(another_server(&t)), one_job(another_server(&t))).await;
         t.work().await;
         let found = live().await;
         assert!(found == [is(LONG, None), is(ORIGINAL, Some(SHORT))] || found == [is(SHORT, None), is(ORIGINAL, Some(LONG))], "round {round}: {found:?}");
+
+        // Two copies of one original that failed. One fills it in, and the other stays as it is, with its text.
+        t.s.db.run("DELETE FROM jobs").await;
+        failed_original(&t).await;
+        t.send(Way::Page, SHORT, PAGE).await;
+        t.send(Way::Page, LONG, PAGE).await;
+        both_at_once(&t, one_job(another_server(&t)), one_job(another_server(&t))).await;
+        t.work().await;
+        let filled: (String, Option<String>, String, String) = sqlx::query_as("SELECT status, read_from, note, location FROM documents WHERE id = 'mine'").fetch_one(&t.s.db.pool).await.unwrap();
+        let (from, other) = if filled.1.as_deref() == Some(SHORT) { (SHORT, LONG) } else { (LONG, SHORT) };
+        assert_eq!(filled, ("ready".into(), Some(from.into()), "My note".into(), "archive".into()), "round {round}");
+        let rest: Vec<(String, Option<String>, String, bool)> =
+            sqlx::query_as("SELECT url, read_from, status, content_html LIKE '%<p>%' FROM documents WHERE id != 'mine'").fetch_all(&t.s.db.pool).await.unwrap();
+        assert_eq!(rest, [(other.to_string(), None, "ready".to_string(), true)], "round {round}");
     }
+}
+
+/// An original that is in the library but failed, with things of the user on it. Its address has other parts that do not count.
+async fn failed_original(t: &Setup) {
+    t.s.db.run("DELETE FROM documents").await;
+    t.has("a", "mine", &format!("{ORIGINAL}/?utm_source=x"), "archive", false).await;
+    t.s.db.run(
+        "UPDATE documents SET status = 'failed', error = 'The site answered 403.', content_html = '', title = url, note = 'My note', saved_at = now() - interval '9 days' WHERE id = 'mine'",
+    )
+    .await;
+    t.s.db.run("INSERT INTO doc_tags (doc_id, name) VALUES ('mine', 'old')").await;
+}
+
+const TAGS: &str = "SELECT count(*) FROM doc_tags WHERE doc_id = 'mine' AND name IN ('old', 'new')";
+const AT_THE_TOP: &str = "SELECT count(*) FROM documents WHERE id = 'mine' AND saved_at > now() - interval '1 day'";
+
+/// The one document is the original, with the text of the copy and all that it had.
+async fn is_filled(t: &Setup, from: &str, what: &str) {
+    assert_eq!(t.s.db.count(DOCS).await, 1, "{what}");
+    let doc = t.call("GET", "/api/documents/mine", json!(null)).await;
+    assert_eq!(addresses(&doc), (Some(format!("{ORIGINAL}/?utm_source=x").as_str()), Some(from)), "{what}");
+    is_the_original(&doc);
+    assert_eq!((&doc["error"], &doc["location"], &doc["note"]), (&json!(null), &json!("archive"), &json!("My note")), "{what}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copy_fills_in_an_original_that_failed() {
+    let t = setup().await;
+    for way in [Way::Link, Way::Page, Way::TokenPage] {
+        for url in [SHORT, LONG, WAYBACK] {
+            let what = format!("{way:?} {url}");
+            failed_original(&t).await;
+            let sent = t.send(way, url, &html_of(url)).await;
+            t.s.db.run("INSERT INTO doc_tags (doc_id, name) SELECT id, 'new' FROM documents WHERE id != 'mine'").await;
+            let placeholder: String = sqlx::query_scalar("SELECT id FROM documents WHERE id != 'mine'").fetch_one(&t.s.db.pool).await.unwrap();
+            let first = t.call("GET", "/api/sync", json!(null)).await;
+            t.work().await;
+            is_filled(&t, url, &what).await;
+            assert_eq!((t.s.db.count(TAGS).await, t.s.db.count(AT_THE_TOP).await), (2, 1), "{what}");
+            assert_eq!(sent == json!({ "saved": true }), way == Way::TokenPage);
+            let state: (bool, String) = sqlx::query_as("SELECT from_token, read_from_key FROM documents").fetch_one(&t.s.db.pool).await.unwrap();
+            assert_eq!(state, (way == Way::TokenPage, address::key(url)), "{what}");
+            // The job went with its document, and the one for the images is that of the original.
+            assert_eq!(t.s.db.count("SELECT count(*) FROM jobs WHERE doc_id != 'mine'").await + t.s.db.count("SELECT count(*) FROM supplied_html").await, 0);
+            assert_eq!(t.s.db.count("SELECT count(*) FROM jobs WHERE doc_id = 'mine' AND kind = 'fetch_images' AND status = 'done'").await, 1, "{what}");
+            // It is found by its new text.
+            assert_eq!(t.call("GET", "/api/documents?q=page%20words", json!(null)).await.as_array().unwrap().len(), usize::from(url == WAYBACK), "{what}");
+            // One round of a sync has both.
+            let next = t.call("GET", &format!("/api/sync?since={}", first["upto"]), json!(null)).await;
+            assert_eq!((&next["deleted"]["documents"], next["documents"].as_array().unwrap().len()), (&json!([placeholder]), 1), "{what}: {next}");
+            let (row, old) = (&next["documents"][0], first["documents"].as_array().unwrap().iter().find(|d| d["id"] == "mine").unwrap());
+            assert_eq!((&row["id"], &row["status"], &row["read_from"]), (&json!("mine"), &json!("ready"), &json!(url)));
+            assert!(row["content_rev"].as_i64() > old["content_rev"].as_i64());
+
+            for again in [Way::Link, Way::Page, Way::TokenPage] {
+                for address in [url, ORIGINAL] {
+                    t.save(again, address).await;
+                    is_filled(&t, url, &format!("{what}, then {again:?} {address}")).await;
+                }
+            }
+        }
+    }
+}
+
+/// What the document of the copy keeps, and why. `change` comes before the page is read.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copy_that_does_not_fill_in_the_original() {
+    let t = setup().await;
+    let copy = "id != 'mine'";
+    for (way, why, change, swapped) in [
+        (Way::Page, "ready", "UPDATE documents SET status = 'ready' WHERE id = 'mine'", false),
+        (Way::Page, "processing", "UPDATE documents SET status = 'processing' WHERE id = 'mine'", false),
+        (Way::Page, "a PDF", "UPDATE documents SET category = 'pdf' WHERE id = 'mine'", false),
+        (Way::Page, "in the Trash", "UPDATE documents SET deleted_at = now() WHERE id = 'mine'", true),
+        (Way::Page, "in the Feed", "UPDATE documents SET location = 'feed' WHERE id = 'mine'", true),
+        (Way::Page, "a note", "UPDATE documents SET note = 'x' WHERE id != 'mine'", false),
+        (Way::Page, "an edit", "UPDATE documents SET edited_fields = '{title}' WHERE id != 'mine'", false),
+        (Way::Page, "a place", "UPDATE documents SET reading_progress = 0.5 WHERE id != 'mine'", false),
+        (Way::Page, "a public link", "INSERT INTO shares (doc_id, user_id, token_hash, created_at) SELECT id, user_id, 'x', now() FROM documents WHERE id != 'mine'", false),
+        (Way::Page, "a highlight", "INSERT INTO highlights (id, doc_id, text, color, start_offset, end_offset, created_at, updated_at) SELECT 'h', id, 'x', 'yellow', 0, 1, now(), now() FROM documents WHERE id != 'mine'", false),
+    ] {
+        failed_original(&t).await;
+        t.send(way, SHORT, PAGE).await;
+        t.s.db.run(change).await;
+        let mine = "SELECT to_jsonb(d) - 'rev' FROM documents d WHERE id = 'mine'";
+        let before: Value = sqlx::query_scalar(mine).fetch_one(&t.s.db.pool).await.unwrap();
+        t.work().await;
+        assert_eq!(sqlx::query_scalar::<_, Value>(mine).fetch_one(&t.s.db.pool).await.unwrap(), before, "{why}");
+        let found: Vec<(String, Option<String>)> = sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT url, read_from FROM documents WHERE {copy}"))).fetch_all(&t.s.db.pool).await.unwrap();
+        let want = if swapped { (ORIGINAL.to_string(), Some(SHORT.to_string())) } else { (SHORT.to_string(), None) };
+        assert_eq!(found, [want], "{why}");
+    }
+    // That of another user.
+    t.s.db.user("b").await;
+    failed_original(&t).await;
+    t.s.db.run("UPDATE documents SET user_id = 'b' WHERE id = 'mine'").await;
+    t.save(Way::Page, SHORT).await;
+    assert_eq!(addresses(&t.doc().await), (Some(ORIGINAL), Some(SHORT)));
+    assert_eq!(t.s.db.count("SELECT count(*) FROM documents WHERE id = 'mine' AND status = 'failed'").await, 1);
+
+    // An item of a feed.
+    failed_original(&t).await;
+    t.has("a", "item", SHORT, "feed", false).await;
+    t.call("POST", "/api/documents/item/full-text", json!(null)).await;
+    t.work().await;
+    assert_eq!(t.s.db.count("SELECT count(*) FROM documents WHERE (id = 'mine' AND status = 'failed') OR (id = 'item' AND full_text = 'done' AND read_from IS NULL)").await, 2);
+}
+
+/// The copy failed too, and gets its page later.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copy_that_failed_before_fills_in_the_original() {
+    let t = setup().await;
+    for way in [Way::Link, Way::Page, Way::TokenPage] {
+        failed_original(&t).await;
+        t.closed.store(true, Relaxed);
+        t.save(Way::Link, SHORT).await;
+        let copy = t.doc().await;
+        assert_eq!(copy["status"], "failed");
+        t.closed.store(false, Relaxed);
+        if way == Way::Link {
+            t.call("POST", &format!("/api/documents/{}/retry", copy["id"].as_str().unwrap()), json!(null)).await;
+            t.work().await;
+        } else {
+            t.save(way, SHORT).await;
+        }
+        is_filled(&t, SHORT, &format!("{way:?}")).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_the_filled_original_keeps() {
+    let t = setup().await;
+    let title = async || t.call("GET", "/api/documents/mine", json!(null)).await["title"].clone();
+    for way in [Way::Page, Way::TokenPage] {
+        // An edit and a public link stay.
+        failed_original(&t).await;
+        t.call("PATCH", "/api/documents/mine", json!({ "title": "My title", "site_name": "My site" })).await;
+        t.s.db.run("INSERT INTO shares (doc_id, user_id, token_hash, created_at) VALUES ('mine', 'a', 'x', now())").await;
+        t.save(way, SHORT).await;
+        let doc = t.call("GET", "/api/documents/mine", json!(null)).await;
+        assert_eq!((&doc["title"], &doc["site_name"], &doc["status"]), (&json!("My title"), &json!("My site"), &json!("ready")), "{way:?}");
+        assert_eq!((t.s.db.count(DOCS).await, t.s.db.count("SELECT count(*) FROM shares WHERE doc_id = 'mine'").await), (1, 1));
+
+        // The title of an import is provisional, and one from anywhere else is not, as when the page of the original is sent.
+        for (imported, want) in [(true, "Reading a tide table & a chart"), (false, "From a list")] {
+            failed_original(&t).await;
+            t.s.db.run("UPDATE documents SET title = 'From a list' WHERE id = 'mine'").await;
+            if imported {
+                t.s.db.run("WITH i AS (INSERT INTO imports (user_id, format, created_at) VALUES ('a', 'text', now()) RETURNING id) UPDATE documents SET import_id = i.id FROM i WHERE documents.id = 'mine'").await;
+            }
+            t.save(way, SHORT).await;
+            assert_eq!((title().await, t.s.db.count(DOCS).await), (json!(want), 1), "{way:?} {imported}");
+        }
+
+        // A page without a title: the one from the client, and else the address of the original.
+        let page = PAGE.replace("<title>Reading a tide table &amp; a chart</title>", "").replace("<h1", "<p").replace("</h1>", "</p>");
+        let token = if way == Way::Page { &t.session } else { &t.phone };
+        for (given, want) in [(json!("From the client"), "From the client".to_string()), (json!(null), format!("{ORIGINAL}/?utm_source=x"))] {
+            failed_original(&t).await;
+            let (status, _) = t.s.json(Some(token), "POST", "/api/documents/html", json!({ "url": SHORT, "html": page, "title": given })).await;
+            assert_eq!(status, 200);
+            t.work().await;
+            assert_eq!((title().await, t.s.db.count(DOCS).await), (json!(want), 1), "{way:?}");
+        }
+    }
+    // A link from a token.
+    failed_original(&t).await;
+    let (status, _) = t.s.json(Some(&t.phone), "POST", "/api/documents", json!({ "url": SHORT, "tags": ["new"] })).await;
+    assert_eq!(status, 200);
+    t.work().await;
+    is_filled(&t, SHORT, "link from a token").await;
+    assert_eq!(t.s.db.count(TAGS).await, 2);
+
+    // A copy from an import does not move the original to the top.
+    failed_original(&t).await;
+    t.send(Way::Page, SHORT, PAGE).await;
+    t.s.db.run("WITH i AS (INSERT INTO imports (user_id, format, created_at) VALUES ('a', 'text', now()) RETURNING id) UPDATE documents SET import_id = i.id FROM i WHERE documents.id != 'mine'").await;
+    t.work().await;
+    is_filled(&t, SHORT, "import").await;
+    assert_eq!(t.s.db.count(AT_THE_TOP).await, 0);
+}
+
+/// An older library can have two documents with one address. The one that a save would take counts, and no other.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_documents_with_the_original() {
+    let t = setup().await;
+    for (exact_failed, filled) in [(true, true), (false, false)] {
+        failed_original(&t).await;
+        // The original comes from the page without the other parts, so this one has exactly that address.
+        t.has("a", "exact", ORIGINAL, "later", false).await;
+        if exact_failed {
+            t.s.db.run("UPDATE documents SET status = 'failed', content_html = '' WHERE id = 'exact'").await;
+        }
+        t.save(Way::Page, SHORT).await;
+        assert_eq!(t.s.db.count(DOCS).await, if filled { 2 } else { 3 });
+        assert_eq!(t.s.db.count("SELECT count(*) FROM documents WHERE id = 'exact' AND read_from IS NOT NULL").await, i64::from(filled));
+        assert_eq!(t.s.db.count("SELECT count(*) FROM documents WHERE id = 'mine' AND status = 'failed'").await, 1);
+    }
+}
+
+/// The user asks for the original again while the copy is being stored. Whoever comes first has the document.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_original_is_tried_again_at_the_same_time() {
+    let t = setup().await;
+    for round in 0..6 {
+        t.s.db.run("DELETE FROM jobs").await;
+        failed_original(&t).await;
+        t.send(Way::Page, SHORT, PAGE).await;
+        let copy_first = round % 2 == 0;
+        let (state, session) = (t.s.state.clone(), t.session.clone());
+        let retry = async move {
+            let status = ask(state, session, "POST", "/api/documents/mine/retry".into(), json!(null)).await;
+            assert_eq!(status, if copy_first { 400 } else { 200 });
+        };
+        let store = one_job(another_server(&t));
+        if copy_first {
+            both_at_once(&t, store, retry).await;
+            assert_eq!(t.s.db.count("SELECT count(*) FROM jobs WHERE kind = 'fetch_article'").await, 0);
+            t.work().await;
+            is_filled(&t, SHORT, "copy first").await;
+        } else {
+            both_at_once(&t, retry, store).await;
+            t.work().await;
+            // The site of the original has nothing, so it failed again.
+            assert_eq!(addresses(&t.doc().await), (Some(SHORT), None));
+            assert_eq!(t.s.db.count("SELECT count(*) FROM documents WHERE id = 'mine' AND status = 'failed' AND read_from IS NULL").await, 1);
+        }
+    }
+}
+
+/// The user moves the copy to the Trash after its page was read, and before it is stored.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copy_that_goes_to_the_trash_fills_in_nothing() {
+    let t = setup().await;
+    failed_original(&t).await;
+    t.send(Way::Page, SHORT, PAGE).await;
+    let copy: String = sqlx::query_scalar("SELECT id FROM documents WHERE id != 'mine'").fetch_one(&t.s.db.pool).await.unwrap();
+    let (state, session, uri) = (t.s.state.clone(), t.session.clone(), format!("/api/documents/{copy}"));
+    let remove = async move { assert_eq!(ask(state, session, "DELETE", uri, json!(null)).await, 200) };
+    both_at_once(&t, remove, one_job(another_server(&t))).await;
+    t.work().await;
+    assert_eq!(t.s.db.count("SELECT count(*) FROM documents WHERE id = 'mine' AND status = 'failed' AND read_from IS NULL").await, 1);
+    // It got its text there, so the job came as far as the store.
+    let kept: (String, bool, String) = sqlx::query_as("SELECT url, deleted_at IS NOT NULL, status FROM documents WHERE id != 'mine'").fetch_one(&t.s.db.pool).await.unwrap();
+    assert_eq!(kept, (SHORT.to_string(), true, "ready".to_string()));
+}
+
+/// The popup moves the copy while the server reads it. The original goes there too, but else it stays where it is.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copy_that_was_moved_moves_the_original() {
+    let t = setup().await;
+    let location = async || sqlx::query_scalar::<_, String>("SELECT location FROM documents WHERE id = 'mine'").fetch_one(&t.s.db.pool).await.unwrap();
+    for way in [Way::Link, Way::Page, Way::TokenPage] {
+        for (at, to, want) in [("archive", None, "archive"), ("archive", Some("later"), "later"), ("later", Some("archive"), "archive"), ("inbox", None, "inbox")] {
+            failed_original(&t).await;
+            sqlx::query("UPDATE documents SET location = $1 WHERE id = 'mine'").bind(at).execute(&t.s.db.pool).await.unwrap();
+            t.send(way, SHORT, PAGE).await;
+            let copy: (String, String) = sqlx::query_as("SELECT id, location FROM documents WHERE id != 'mine'").fetch_one(&t.s.db.pool).await.unwrap();
+            assert_eq!(copy.1, "inbox");
+            if let Some(to) = to {
+                let uri = format!("/api/documents/{}", copy.0);
+                t.call("PATCH", &uri, json!({ "location": to })).await;
+            }
+            t.work().await;
+            assert_eq!(t.s.db.count(DOCS).await, 1);
+            assert_eq!(location().await, want, "{way:?} {at} {to:?}");
+        }
+    }
+    // Saved to another place than the original, and not moved after that.
+    failed_original(&t).await;
+    let (status, _) = t.s.json(Some(&t.session), "POST", "/api/documents/html", json!({ "url": SHORT, "html": PAGE, "location": "later" })).await;
+    assert_eq!(status, 200);
+    t.work().await;
+    assert_eq!((t.s.db.count(DOCS).await, location().await), (1, "archive".to_string()));
 }

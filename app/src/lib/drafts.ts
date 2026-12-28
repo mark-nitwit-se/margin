@@ -12,6 +12,16 @@ export interface Draft {
 export const isConflict = (draft: Draft, stored: string) => draft.base !== stored && draft.text !== stored;
 
 /**
+ * The draft of a note whose text goes into another document, because its own is gone. `there` is the draft that one has already. The user
+ * did not see the note of that document, so the base is empty: if it has one, the field shows both and replaces nothing. Null if the
+ * draft cannot go there.
+ */
+export function carried(draft: Draft, there?: Draft): Draft | null {
+  if (!draft.text || (there && there.text !== draft.text)) return null;
+  return there ?? { text: draft.text, base: '' };
+}
+
+/**
  * What to do when the user leaves the field of a note with the text `typed`. `shown` is what the field showed before that,
  * `stored` the note that the server has now, and `base` the one that it had when the user wrote.
  * - `nothing`: the user changed nothing, so nothing may be sent, whatever the field shows.

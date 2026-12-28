@@ -2653,7 +2653,6 @@ dependencies = [
  "margin-notebook",
  "pdf-extract",
  "percent-encoding",
- "psl",
  "reqwest 0.12.28",
  "rusqlite",
  "rustix",
@@ -3435,15 +3434,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
 dependencies = [
  "unicode-ident",
-]
-
-[[package]]
-name = "psl"
-version = "2.1.284"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c1efa97a61df3b3d545f834703de3e5557f9f3669f7795e66c7bbac012a89afe"
-dependencies = [
- "psl-types",
 ]
 
 [[package]]

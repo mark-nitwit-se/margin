@@ -41,7 +41,7 @@ pub enum Page {
 
 fn archive_of(url: &Url) -> Option<Archive> {
     let host = url.host_str().filter(|_| matches!(url.scheme(), "http" | "https"))?;
-    // As in `net::same_site`: the name with a dot at its end is the same host.
+    // The name with a dot at its end is the same host.
     let host = host.strip_suffix('.').unwrap_or(host);
     let is = |name: &str| host.strip_suffix(name).is_some_and(|before| before.is_empty() || before.ends_with('.'));
     if TODAY.into_iter().any(is) {

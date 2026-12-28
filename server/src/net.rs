@@ -9,7 +9,7 @@ use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use reqwest::redirect;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use url::{Host, Url};
 
 /// The reason why an address was refused. It is somewhere in the chain of the error.
@@ -39,8 +39,6 @@ pub fn refused(e: &anyhow::Error) -> Option<Refused> {
 #[derive(Clone)]
 pub struct Fetcher {
     client: reqwest::Client,
-    /// The same, but it follows no redirect.
-    one_step: reqwest::Client,
     allow_private: bool,
 }
 
@@ -54,18 +52,6 @@ impl Fetcher {
     }
 
     fn with_resolver(allow_private: bool, resolver: impl Resolve + 'static) -> reqwest::Result<Fetcher> {
-        let resolver = Arc::new(resolver);
-        let client = |redirects: redirect::Policy| {
-            let mut builder = reqwest::Client::builder()
-                .user_agent(concat!("Mozilla/5.0 (compatible; Margin/", env!("CARGO_PKG_VERSION"), "; self-hosted read-later app)"))
-                .timeout(Duration::from_secs(30))
-                .redirect(redirects);
-            if !allow_private {
-                // A proxy would make the connection itself, to an address that is not checked here.
-                builder = builder.dns_resolver(resolver.clone()).no_proxy();
-            }
-            builder.build()
-        };
         let checked = redirect::Policy::custom(move |attempt| {
             if attempt.previous().len() > MOST_REDIRECTS {
                 return attempt.error("too many redirects");
@@ -75,7 +61,15 @@ impl Fetcher {
                 Err(e) => attempt.error(e),
             }
         });
-        Ok(Fetcher { client: client(checked)?, one_step: client(redirect::Policy::none())?, allow_private })
+        let mut builder = reqwest::Client::builder()
+            .user_agent(concat!("Mozilla/5.0 (compatible; Margin/", env!("CARGO_PKG_VERSION"), "; self-hosted read-later app)"))
+            .timeout(Duration::from_secs(30))
+            .redirect(checked);
+        if !allow_private {
+            // A proxy would make the connection itself, to an address that is not checked here.
+            builder = builder.dns_resolver(Arc::new(resolver)).no_proxy();
+        }
+        Ok(Fetcher { client: builder.build()?, allow_private })
     }
 
     /// Starts a GET request.
@@ -84,48 +78,6 @@ impl Fetcher {
         check(&url, self.allow_private)?;
         Ok(self.client.get(url))
     }
-
-    /// Sends a GET request that never leaves the site of `page`: the address and each redirect must be of it (`same_site`), or nothing
-    /// is sent there, not even a question for its name. `prepare` adds the headers for each address. `timeout` is for all of it, with
-    /// the body.
-    pub async fn get_on_site(
-        &self,
-        page: &str,
-        address: &str,
-        timeout: Duration,
-        prepare: impl Fn(reqwest::RequestBuilder, &Url) -> reqwest::RequestBuilder,
-    ) -> anyhow::Result<reqwest::Response> {
-        let end = Instant::now() + timeout;
-        let mut url = Url::parse(address)?;
-        for _ in 0..=MOST_REDIRECTS {
-            check(&url, self.allow_private)?;
-            anyhow::ensure!(same_site(page, url.as_str()), "this is on another site than the page");
-            let req = self.one_step.get(url.clone()).timeout(end.saturating_duration_since(Instant::now()));
-            let res = prepare(req, &url).send().await?;
-            let to = res.headers().get(reqwest::header::LOCATION).filter(|_| matches!(res.status().as_u16(), 301 | 302 | 303 | 307 | 308));
-            let Some(to) = to else { return Ok(res) };
-            url = url.join(std::str::from_utf8(to.as_bytes())?)?;
-        }
-        anyhow::bail!("too many redirects")
-    }
-}
-
-/// True if both are web addresses of one site: the same domain that somebody can register, by the public suffix list. So
-/// `img.example.com` is the site of `www.example.com`, but `a.github.io` is not that of `b.github.io`. The scheme and the
-/// port do not count there. A host without such a domain (a number, `localhost`) is the same site only with the same port, because
-/// another port can be the server of somebody else.
-pub fn same_site(a: &str, b: &str) -> bool {
-    let site = |address: &str| {
-        let url = Url::parse(address).ok().filter(|u| matches!(u.scheme(), "http" | "https"))?;
-        let host = url.host()?.to_string();
-        let host = host.strip_suffix('.').unwrap_or(&host);
-        let domain = if matches!(url.host()?, Host::Domain(_)) { psl::domain_str(host) } else { None };
-        Some(match domain {
-            Some(domain) => (domain.to_string(), None),
-            None => (host.to_string(), url.port_or_known_default()),
-        })
-    };
-    site(a).is_some_and(|a| site(b) == Some(a))
 }
 
 /// Checks the scheme, and the address if the URL has a number instead of a name. Such a URL does not go through the
@@ -326,62 +278,6 @@ pub mod tests {
         }
     }
 
-    #[test]
-    fn which_addresses_are_of_one_site() {
-        for (a, b, same) in [
-            ("https://www.a.com/x", "https://img.a.com/1.png", true),
-            ("https://a.com/", "https://cdn.a.com/", true),
-            ("https://a.com/", "https://a.com/", true),
-            ("https://x.y.a.co.uk/", "https://a.co.uk/", true),
-            ("https://a.co.uk/", "https://b.co.uk/", false),
-            ("https://x.github.io/", "https://y.github.io/", false),
-            ("https://x.github.io/", "https://x.github.io/", true),
-            ("https://x.github.io/", "https://img.x.github.io/", true),
-            ("https://github.io/", "https://x.github.io/", false),
-            ("https://a.com/", "https://a.com.evil.net/", false),
-            ("https://evil.net/", "https://a.com/", false),
-            ("https://a.com/", "https://nota.com/", false),
-            ("https://a.com/", "https://a.net/", false),
-            // Where the name of the page is in another part of the address.
-            ("https://a.com/", "https://a.com@evil.net/", false),
-            ("https://a.com/", "https://evil.net/a.com", false),
-            ("https://a.com/", "https://evil.net#a.com", false),
-            ("https://a.com/", "https://evil.net\\@a.com/", false),
-            // The port and the scheme of a domain, capitals and the dot at the end do not count.
-            ("http://a.com:81/", "https://img.a.com/", true),
-            ("https://A.com/", "https://img.a.COM./", true),
-            // A suffix that is not in the list, and one with other letters.
-            ("https://a.test/", "https://img.a.test/", true),
-            ("https://a.test/", "https://b.test/", false),
-            ("https://a.公司.cn/", "https://b.公司.cn/", false),
-            ("https://a.公司.cn/", "https://img.a.xn--55qx5d.cn/", true),
-            // Numbers, and names that nobody can register: the port counts, and the scheme gives the one that is not written.
-            ("http://93.184.216.34/a", "http://93.184.216.34/b", true),
-            ("http://93.184.216.34/", "http://93.184.216.34:80/", true),
-            ("http://93.184.216.34:443/", "https://93.184.216.34/", true),
-            ("http://93.184.216.34/", "http://93.184.216.34:81/", false),
-            ("http://93.184.216.34/", "https://93.184.216.34/", false),
-            ("http://93.184.216.34/", "http://1.1.216.34/", false),
-            ("http://93.184.216.34/", "http://216.34/", false),
-            ("http://[2606:4700::1111]:81/", "http://[2606:4700::1111]:81/", true),
-            ("http://[2606:4700::1111]/", "http://[2606:4700::1111]:81/", false),
-            ("http://[2606:4700::1111]/", "http://[2606:4700::1112]/", false),
-            ("http://localhost:1/", "http://localhost.:1/", true),
-            ("http://localhost:1/", "http://localhost:2/", false),
-            ("https://github.io/", "https://github.io:81/", false),
-            ("http://localhost/", "http://a.localhost/", false),
-            // No web address.
-            ("not an address", "not an address", false),
-            ("https://a.com/", "/1.png", false),
-            ("https://a.com/", "//a.com/1.png", false),
-            ("https://a.com/", "data:image/png;base64,AAAA", false),
-            ("ftp://a.com/", "ftp://a.com/", false),
-            ("", "", false),
-        ] {
-            assert_eq!((same_site(a, b), same_site(b, a)), (same, same), "{a} {b}");
-        }
-    }
-
     /// Lets the client reach the test server under this public name, and leaves everything else as it is.
     pub fn with_public_name(public: &'static str, port: u16) -> Fetcher {
         with_public_names(vec![(public, port)])
@@ -402,63 +298,6 @@ pub mod tests {
             }
         }
         Fetcher::with_resolver(false, Names(names)).unwrap()
-    }
-
-    /// The rule of `get_on_site`, for each step.
-    #[tokio::test]
-    async fn a_request_that_stays_on_its_site() {
-        let asked = Arc::new(std::sync::Mutex::new(vec![]));
-        let log = asked.clone();
-        let other = site(move |path| {
-            log.lock().unwrap().push(path.to_string());
-            page("text/html", "other")
-        })
-        .await;
-        let port = site(move |path| match path {
-            "/near" => redirect_to("deep/../near2"),
-            "/near2" => redirect_to("//img.public.test/end"),
-            "/end" => page("text/html", "the end"),
-            "/far" => redirect_to("http://other.test/"),
-            "/far2" => redirect_to("/far"),
-            "/private" => redirect_to("http://127.0.0.1/"),
-            "/file" => redirect_to("file:///etc/passwd"),
-            "/round" => redirect_to("/round"),
-            // Not a redirect, whatever its header says.
-            _ => "HTTP/1.1 200 OK\r\nLocation: http://other.test/\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".into(),
-        })
-        .await;
-        let http = with_public_names(vec![("public.test", port), ("img.public.test", port), ("other.test", other)]);
-        let get = async |address: &str| {
-            let steps = std::sync::Mutex::new(vec![]);
-            let res = http
-                .get_on_site("http://www.public.test/page", address, Duration::from_secs(5), |req, url| {
-                    steps.lock().unwrap().push(url.to_string());
-                    req
-                })
-                .await;
-            let text = match res {
-                Ok(res) => Ok(res.text().await.unwrap()),
-                Err(e) => Err(e),
-            };
-            (text, steps.into_inner().unwrap())
-        };
-        let (text, steps) = get("http://public.test/near").await;
-        assert_eq!(text.unwrap(), "the end");
-        assert_eq!(steps, ["http://public.test/near", "http://public.test/near2", "http://img.public.test/end"]);
-        assert_eq!(get("http://public.test/200").await.0.unwrap(), "ok");
-        for (path, sent) in [("far", 1), ("far2", 2), ("round", MOST_REDIRECTS + 1)] {
-            let (text, steps) = get(&format!("http://public.test/{path}")).await;
-            assert!(text.is_err() && steps.len() == sent, "{path} {steps:?}");
-        }
-        assert!(get("http://other.test/").await.1.is_empty());
-        assert_eq!(refused(&get("http://public.test/private").await.0.unwrap_err()), Some(Refused::PrivateAddress));
-        assert_eq!(refused(&get("http://public.test/file").await.0.unwrap_err()), Some(Refused::Scheme));
-        assert!(asked.lock().unwrap().is_empty(), "nothing was sent to the other site");
-        // A name of the site that points to a private address.
-        let private = with_public_names(vec![("localhost", port)]);
-        assert_eq!(read(&private, "http://localhost/200").await.unwrap(), "ok", "the server is there");
-        let e = Fetcher::new(false).unwrap().get_on_site(&format!("http://localhost:{port}/"), &format!("http://localhost:{port}/200"), Duration::from_secs(5), |req, _| req).await;
-        assert_eq!(refused(&e.unwrap_err()), Some(Refused::PrivateAddress));
     }
 
     #[tokio::test]
