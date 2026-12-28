@@ -459,8 +459,11 @@ async fn the_zip_stays_until_the_last_part() {
     let content = zip(&[(format!("Library/Title 1 ({}).html", id(1)), PAGE)]);
     let (status, v) = t.import(form(csv(&[(1, &url, "0", "new", "False")]), Some(content), false)).await;
     assert_eq!((status, &v["with_content"]), (200, &json!(1)));
+    // No document has this one here. If it had, it would not be that of the new text.
+    t.s.db.run("UPDATE documents SET read_from = 'x', read_from_key = 'x'").await;
     let storing = t.s.state.importing.clone().read_owned().await;
     t.work_until_none(WAITING).await;
+    assert_eq!(t.s.db.count("SELECT count(*) FROM documents WHERE status = 'ready' AND read_from IS NULL AND read_from_key IS NULL").await, 1);
     assert_eq!((t.s.db.count(STORED).await, t.files("imports").len()), (1, 1));
     drop(storing);
     crate::content::remove_finished(&t.s.state).await;

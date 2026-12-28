@@ -236,6 +236,8 @@ async fn health() -> Json<Value> {
 pub struct Doc {
     id: String,
     url: Option<String>,
+    /// Where the text was read from, if that is another address than `url`: a copy in a web archive.
+    read_from: Option<String>,
     title: String,
     author: Option<String>,
     site_name: Option<String>,
@@ -299,7 +301,7 @@ pub struct DocImage {
     pub size: i64,
 }
 
-pub const SELECT_DOC: &str = "SELECT d.id, d.url, d.title, d.author, d.site_name, d.excerpt, d.image_url, d.word_count,
+pub const SELECT_DOC: &str = "SELECT d.id, d.url, d.read_from, d.title, d.author, d.site_name, d.excerpt, d.image_url, d.word_count,
     d.category, d.location, d.seen, d.reading_progress, d.furthest_progress, d.note, d.feed_id, d.published_at, d.published_time, d.edited_fields,
     d.saved_at, d.updated_at, d.last_opened_at, d.deleted_at,
     ARRAY(SELECT name FROM doc_tags t WHERE t.doc_id = d.id ORDER BY name COLLATE \"C\") AS tags,
@@ -322,6 +324,7 @@ pub fn row_to_doc(r: &PgRow) -> sqlx::Result<Doc> {
     Ok(Doc {
         id: r.try_get("id")?,
         url: r.try_get("url")?,
+        read_from: r.try_get("read_from")?,
         title: r.try_get("title")?,
         author: r.try_get("author")?,
         site_name: r.try_get("site_name")?,
@@ -2553,9 +2556,10 @@ struct Part {
 async fn store_links(tx: &mut PgConnection, import: &NewImport, done: &mut StoredImport, import_id: i64, mut links: Vec<(usize, usize)>, now: DateTime<Utc>) -> sqlx::Result<Part> {
     let NewImport { user, plan, unread, allowed, entries, .. } = import;
     // What came to the library since the last part has a higher number. That is little, and the links of the import itself
-    // are not in it. To compare each part with the whole library again takes seconds in a large one.
+    // are not in it. To compare each part with the whole library again takes seconds in a large one. Both addresses of a document
+    // count, as in `address::same`.
     let added: Vec<String> =
-        sqlx::query_scalar("SELECT url FROM documents WHERE user_id = $1 AND rev > $2 AND url IS NOT NULL AND deleted_at IS NULL AND location != 'feed'")
+        sqlx::query_scalar("SELECT a FROM documents, unnest(ARRAY[url, read_from]) AS a WHERE user_id = $1 AND rev > $2 AND a IS NOT NULL AND deleted_at IS NULL AND location != 'feed'")
             .bind(user)
             .bind(done.rev)
             .fetch_all(&mut *tx)
@@ -2831,6 +2835,19 @@ mod tests {
         let kinds: Vec<String> = sqlx::query_scalar("SELECT kind FROM jobs ORDER BY id").fetch_all(&t.db.pool).await.unwrap();
         assert_eq!(kinds, ["refresh_feed", "fetch_article", "fetch_article"]);
         assert_eq!(t.db.count("SELECT count(*) FROM imports WHERE feeds = 1 AND links = 2").await, 1);
+    }
+
+    /// A document that got the address of its original after the links of an import were compared with the library.
+    #[tokio::test]
+    async fn an_import_finds_both_addresses_of_a_late_document() {
+        let t = Api::new().await;
+        let parsed = import::parse(b"https://archive.ph/kEUja\nhttps://x.example.com/1\nhttps://x.example.com/2", "links.txt").unwrap();
+        let plan = plan_import(&mut *t.db.pool.acquire().await.unwrap(), &t.db.owner, parsed).await.unwrap();
+        t.doc("late", "Late", "").await;
+        t.db.run("UPDATE documents SET url = 'https://x.example.com/1', url_key = url, read_from = 'https://archive.ph/kEUja'").await;
+        let import = NewImport { user: t.db.owner.clone(), plan, filename: "f".into(), unread: "inbox".into(), allowed: vec![], entries: HashMap::new(), zip: None };
+        let done = store_import(t.state.clone(), import).await.unwrap();
+        assert_eq!((done.links, done.late_links), (1, 2));
     }
 
     impl Drop for Api {

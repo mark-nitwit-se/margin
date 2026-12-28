@@ -1,6 +1,7 @@
 mod accounts;
 mod address;
 mod api;
+mod archive;
 mod auth;
 mod blobs;
 mod bulk;
@@ -32,6 +33,8 @@ mod sync;
 mod web;
 #[cfg(test)]
 mod address_tests;
+#[cfg(test)]
+mod archive_tests;
 #[cfg(test)]
 mod api_token_tests;
 #[cfg(test)]

@@ -710,6 +710,8 @@ async fn every_column_is_decided() {
             "documents.pdf_refetched_at",
             "documents.pdf_search_version",
             "documents.pdf_text_version",
+            // Only the lookups of the server use these two.
+            "documents.read_from_key",
             "documents.url_key",
             // Every feed is polled every 15 minutes.
             "feeds.last_fetched_at",
@@ -779,6 +781,16 @@ async fn a_title_from_before_without_a_number() {
     job().await;
     t.after("PUT", "/api/documents/d1/organize", json!({ "title": "Of the job" }), changes(&[], &[], &[])).await;
     gone().await;
+}
+
+/// The address that a text was read from gives a number by itself, and is not new content. Its key gives none.
+#[tokio::test]
+async fn the_second_address_is_in_the_sync() {
+    let t = setup().await;
+    documents(&t.s, "a", "d", 1, "later", None).await;
+    t.after_sql("UPDATE documents SET read_from = 'https://archive.example.com/1' WHERE id = 'd1'", changes(&["d1"], &[], &[])).await;
+    t.after_sql("UPDATE documents SET read_from_key = 'https://archive.example.com/1' WHERE id = 'd1'", changes(&[], &[], &[])).await;
+    assert_eq!(t.call("GET", "/api/sync", json!(null)).await["documents"][0]["read_from"], "https://archive.example.com/1");
 }
 
 /// The furthest place gives a number by itself, and is not new content.

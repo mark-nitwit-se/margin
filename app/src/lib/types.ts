@@ -33,6 +33,8 @@ export interface ListParams {
 export interface Doc {
   id: string;
   url: string | null;
+  /** Where the text was read from, if that is another address than `url`: a copy in a web archive. Missing in a row from before this. */
+  read_from?: string | null;
   title: string;
   author: string | null;
   site_name: string | null;

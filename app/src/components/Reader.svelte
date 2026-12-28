@@ -3153,6 +3153,10 @@
               <dt>Address</dt>
               <dd><button class="src" onclick={() => openExternal(doc!.url!)}>{doc.url}</button></dd>
             {/if}
+            {#if doc.read_from}
+              <dt>Read from</dt>
+              <dd><button class="src" onclick={() => openExternal(doc!.read_from!)}>{doc.read_from}</button></dd>
+            {/if}
           </dl>
         </div>
       {:else}

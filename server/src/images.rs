@@ -5,6 +5,9 @@
 //!
 //! For a page that an API token sent (`documents.from_token`), only images of the site of the page are asked for. Else whoever has the
 //! token can send a page with an image on a server of their own, and the request there says that the address was not in the library.
+//!
+//! The page is always the one that the text was read from: for a copy in a web archive that of the archive (`read_from`), where its
+//! images are, and not that of the original.
 
 use crate::jobs::{self, Job};
 use crate::net::{same_site, Fetcher};
@@ -148,7 +151,7 @@ pub async fn store_images(state: &AppState, job: &Job) -> anyhow::Result<String>
     let started = Instant::now();
     // One statement, so that the mark is that of this text.
     let row: Option<(Option<String>, String, bool)> =
-        sqlx::query_as("SELECT url, content_html, from_token FROM documents WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL")
+        sqlx::query_as("SELECT coalesce(read_from, url), content_html, from_token FROM documents WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL")
             .bind(job.doc())
             .bind(&job.user_id)
             .fetch_optional(&state.db)

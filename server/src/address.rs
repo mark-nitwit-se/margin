@@ -40,10 +40,11 @@ pub fn item_key(address: &str) -> String {
     format!("{}#{fragment}", key(address))
 }
 
-/// The SQL condition that `documents d` has this address. `key` and `url` are the SQL of its key and of the address itself,
+/// The SQL condition that `documents d` has this address, as its own or as the one that its text was read from (`read_from`), such as
+/// that of a copy in a web archive. `key` and `url` are the SQL of its key and of the address itself,
 /// which finds a document that has no key yet. The query must also have the user.
 pub fn same(key: &str, url: &str) -> String {
-    format!("((md5(d.url_key) = md5({key}) AND d.url_key = {key}) OR d.url = {url})")
+    format!("((md5(d.url_key) = md5({key}) AND d.url_key = {key}) OR (md5(d.read_from_key) = md5({key}) AND d.read_from_key = {key}) OR d.url = {url})")
 }
 
 /// How many documents get their key in one transaction.

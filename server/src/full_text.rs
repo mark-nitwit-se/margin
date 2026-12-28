@@ -109,7 +109,7 @@ pub async fn run(state: &AppState, job: &Job) -> Outcome {
     let page = if wanted {
         let Some(url) = url else { return Outcome::Fail("This document has no address.".into()) };
         let parsed = match jobs::read_page(state, &url).await {
-            Ok(jobs::Read::Page(_, parsed)) => Some(parsed),
+            Ok(jobs::Read::Page(article)) => Some(article.parsed),
             // The item keeps the text of the feed. It is what the user reads now, and nobody asked for a file of any size.
             Ok(jobs::Read::Pdf(_)) => None,
             Err(outcome) => return outcome,
@@ -179,7 +179,7 @@ async fn replace(conn: &mut PgConnection, job: &Job, title: &str, page: Page, no
     let Page { parsed, images } = page;
     // The progress is a fraction of the length of the text, and the length is a different one now.
     let sql = format!(
-        "UPDATE documents SET content_html = $1, from_token = FALSE, word_count = $2, {}, {}, {}, full_text = 'done', reading_progress = 0, furthest_progress = 0, updated_at = $6,
+        "UPDATE documents SET content_html = $1, from_token = FALSE, read_from = NULL, read_from_key = NULL, word_count = $2, {}, {}, {}, full_text = 'done', reading_progress = 0, furthest_progress = 0, updated_at = $6,
             organized_at = NULL, organize_version = NULL
          WHERE id = $7 AND user_id = $8 RETURNING author",
         db::unless_edited("excerpt", "$3"),

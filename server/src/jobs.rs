@@ -16,7 +16,7 @@
 //! (`state.jobs.notify_one()`) after the commit, not before: it cannot see the job until then.
 
 use crate::auth::UserId;
-use crate::{blobs, content, db, feeds, fetch, full_text, hackernews, images, import, net, parser, pdf, reflow, AppState};
+use crate::{address, archive, blobs, content, db, feeds, fetch, full_text, hackernews, images, import, net, parser, pdf, reflow, AppState};
 use chrono::{DateTime, Duration, Utc};
 use serde_json::{json, Value};
 use sqlx::{AssertSqlSafe, Connection, PgConnection};
@@ -724,10 +724,18 @@ pub fn classify_fetch_error(e: &anyhow::Error) -> (String, bool) {
     ("Margin could not download the page.".into(), false)
 }
 
+/// An article that was found in a page.
+pub struct Article {
+    /// The address of the page: the one that answered, or the one that a client sent it under.
+    page_url: String,
+    pub parsed: parser::Parsed,
+    /// The address of the original, if the page is a copy in a web archive.
+    original: Option<String>,
+}
+
 /// What was at an address.
 pub enum Read {
-    /// The address that answered, and the article.
-    Page(String, parser::Parsed),
+    Page(Article),
     /// Only its first bytes are here.
     Pdf(fetch::PdfAnswer),
 }
@@ -748,10 +756,10 @@ pub async fn read_page(state: &AppState, url: &str) -> Result<Read, Outcome> {
         fetch::Body::Pdf(pdf) => return Ok(Read::Pdf(pdf)),
         fetch::Body::Html(html) => html,
     };
-    let page_url = fetched.url.clone();
     match find_article(Some(&state.http), html, fetched.url).await {
-        Ok(parsed) => Ok(Read::Page(page_url, parsed)),
-        Err(e) => {
+        Ok(article) => Ok(Read::Page(article)),
+        Err(NoArticle::ArchiveClosed) => Err(Outcome::Fail(ARCHIVE_CLOSED.into())),
+        Err(NoArticle::Broken(e)) => {
             tracing::warn!("could not parse {url}: {e}");
             Err(no_article())
         }
@@ -762,18 +770,47 @@ fn no_article() -> Outcome {
     Outcome::Fail("Margin could not find an article on this page.".into())
 }
 
-/// Finds the article in a page. `url` is the base of its relative addresses. With `http`, the other pages of a long discussion are
-/// fetched too. The error is for the log.
-async fn find_article(http: Option<&net::Fetcher>, html: String, url: String) -> Result<parser::Parsed, String> {
+/// For a page that the server fetched.
+const ARCHIVE_CLOSED: &str =
+    "Margin could not get the archived page. The archive may have asked for a captcha. Open the page in your browser and save it from there.";
+/// For a page that a client sent.
+const SENT_WITHOUT_COPY: &str =
+    "This page of the archive has no archived article in it. If it showed a captcha, pass it in your browser and save the page again.";
+
+/// Why there is no article in a page.
+enum NoArticle {
+    /// A page of archive.today without an archived page in it.
+    ArchiveClosed,
+    /// Something went wrong. The text is for the log.
+    Broken(String),
+}
+
+/// Finds the article in a page. `url` is the address of the page, and the base of its relative addresses. With `http` the server fetched
+/// the page itself. Then the other pages of a long discussion are fetched too. A page that an archive gives in the place of a copy, such
+/// as a captcha, is an error, also if a client sent it: a document that failed is filled in by the next page that is sent, and one with
+/// the captcha as its text would keep that.
+async fn find_article(http: Option<&net::Fetcher>, html: String, url: String) -> Result<Article, NoArticle> {
     let html = Arc::new(html);
     if let Some(parsed) = hackernews::read(http, &url, html.clone()).await {
-        return Ok(parsed);
+        return Ok(Article { page_url: url, parsed, original: None });
     }
     // Article extraction is CPU work. It runs off the async threads.
-    match tokio::task::spawn_blocking(move || parser::parse_article(&html, &url)).await {
-        Ok(Ok(parsed)) => Ok(parsed),
-        Ok(Err(e)) => Err(format!("{e:#}")),
-        Err(e) => Err(format!("the article parser failed: {e}")),
+    let work = tokio::task::spawn_blocking(move || match archive::read(&html, &url) {
+        archive::Page::Copy { original, html } => parser::parse_article(&html, &original).map(|mut parsed| {
+            // The parser gives the address as the title of a page that has none.
+            if parsed.title == original {
+                parsed.title.clear();
+            }
+            Some(Article { page_url: url, parsed, original: Some(original) })
+        }),
+        archive::Page::Closed => Ok(None),
+        archive::Page::Other => parser::parse_article(&html, &url).map(|parsed| Some(Article { page_url: url, parsed, original: None })),
+    });
+    match work.await {
+        Ok(Ok(Some(article))) => Ok(article),
+        Ok(Ok(None)) => Err(NoArticle::ArchiveClosed),
+        Ok(Err(e)) => Err(NoArticle::Broken(format!("{e:#}"))),
+        Err(e) => Err(NoArticle::Broken(format!("the article parser failed: {e}"))),
     }
 }
 
@@ -786,7 +823,7 @@ async fn fetch_article(state: &AppState, job: &Job) -> Outcome {
     let Some(url) = url else { return Outcome::Fail("This document has no address.".into()) };
 
     let stored = match read_page(state, &url).await {
-        Ok(Read::Page(page_url, parsed)) => store_article(state, job, &url, &page_url, parsed, false).await,
+        Ok(Read::Page(article)) => store_article(state, job, &url, article, false).await,
         Ok(Read::Pdf(pdf)) => match download(state, pdf).await {
             Ok(file) => store_fetched_pdf(state, job, &url, &file).await,
             Err(e) => return fetch_failed(&url, &e),
@@ -931,10 +968,10 @@ async fn refetch_tried(state: &AppState, job: &Job, only: Only) -> sqlx::Result<
 
 /// The whole discussion of an item page of Hacker News, with the address that answered. Nothing if this is the address of another page,
 /// or if the site does not give the discussion now, for whatever reason: a page that says to slow down is no discussion either.
-async fn fetch_discussion(state: &AppState, job: &Job, url: &str) -> Option<(String, parser::Parsed)> {
+async fn fetch_discussion(state: &AppState, job: &Job, url: &str) -> Option<Article> {
     let first = hackernews::first_page(url)?;
     let found = match fetch::fetch(&state.http, &first).await {
-        Ok(fetch::Fetched { url, body: fetch::Body::Html(html) }) => hackernews::read(Some(&state.http), &url, Arc::new(html)).await.map(|parsed| (url, parsed)),
+        Ok(fetch::Fetched { url, body: fetch::Body::Html(html) }) => hackernews::read(Some(&state.http), &url, Arc::new(html)).await.map(|parsed| Article { page_url: url, parsed, original: None }),
         Ok(_) => None,
         // Without the address, as below.
         Err(e) => {
@@ -970,24 +1007,29 @@ async fn read_html(state: &AppState, job: &Job) -> Outcome {
     // The one thing that this job asks a site for. The address has the host and the path of the site and the id of the item, and nothing
     // from the HTML. If the site does not give the discussion, the page that was sent is good enough, so there is no later attempt. Each
     // run of the job asks once: one that has the discussion and cannot store it runs again, and asks again, as `fetch_article` does.
-    if let Some((page_url, parsed)) = fetch_discussion(state, job, &url).await {
+    if let Some(article) = fetch_discussion(state, job, &url).await {
         // This text is from the site, whoever sent the page.
-        return stored_or_retry(store_article(state, job, &url, &page_url, parsed, false).await);
+        return stored_or_retry(store_article(state, job, &url, article, false).await);
     }
     // It came as text, so the bytes of the file are lost. "Try again" fetches the address, and that can give a PDF.
     if fetch::is_binary(html.as_bytes()) {
         return Outcome::Fail("What was sent to Margin is a file and not a web page. Try again to let Margin fetch the address itself.".into());
     }
     // Nothing is fetched from here on, so a discussion that the site did not give has only the page that was sent.
-    let parsed = match find_article(None, html, url.clone()).await {
-        Ok(parsed) => parsed,
-        Err(e) => {
+    // `url` is where the page is from, because only a document that failed is read again, and one with `read_from` never fails:
+    // `store_article` sets that together with `ready`, and the jobs that can come later do not change the status. Code that changes this must
+    // read the page under `coalesce(read_from, url)`, here and in `store_article`. Else the images of a page from a token would be asked
+    // for on the site of the original.
+    let article = match find_article(None, html, url.clone()).await {
+        Ok(article) => article,
+        Err(NoArticle::ArchiveClosed) => return Outcome::Fail(SENT_WITHOUT_COPY.into()),
+        Err(NoArticle::Broken(e)) => {
             // Without the address: this page can be behind a login, and its address can have a token in it.
             tracing::warn!("could not parse the supplied page of {}: {e}", job.doc());
             return no_article();
         }
     };
-    stored_or_retry(store_article(state, job, &url, &url, parsed, job.from_token()).await)
+    stored_or_retry(store_article(state, job, &url, article, job.from_token()).await)
 }
 
 /// How a job ends after its page was stored, or not.
@@ -1001,12 +1043,29 @@ fn stored_or_retry(stored: sqlx::Result<Option<String>>) -> Outcome {
 /// Stores a page. The job is done in the same transaction, so a page that is stored is never read again. `from_token`: an API token
 /// sent this text. The app loads the cover from the web in every list, so such a page has one only from its own site, and does not keep
 /// the one from before.
-async fn store_article(state: &AppState, job: &Job, url: &str, page_url: &str, parsed: parser::Parsed, from_token: bool) -> sqlx::Result<Option<String>> {
+///
+/// `url` is the address of the document. If that is one of a web archive, the document gets the address of the original here
+/// (`take_original`), and `url` becomes the address that the text was read from.
+async fn store_article(state: &AppState, job: &Job, url: &str, article: Article, from_token: bool) -> sqlx::Result<Option<String>> {
+    let Article { page_url, parsed, original } = article;
     let mut tx = change_with_result(state, job).await?;
+    // Before the document is locked, as a save does it.
+    if original.is_some() {
+        db::lock(&mut tx, db::Lock::AddLinks, &job.user_id).await?;
+    }
     let Some(title) = lock_title(&mut tx, job.doc()).await? else { return Ok(Some("the document was deleted".into())) };
     // The parser gives the address as the title of a page that has none.
     let page_title = if parsed.title == page_url { String::new() } else { db::clean(parsed.title) };
-    let title = article_title(&title, url, job.first_title().as_deref(), &page_title);
+    let mut title = article_title(&title, url, job.first_title().as_deref(), &page_title);
+    let original = original.map(|found| db::clean(archive::original_of(url, &found)));
+    let swapped = match &original {
+        Some(original) => take_original(&mut tx, job, url, original).await?,
+        None => false,
+    };
+    // A page without a title still has its address there.
+    if let Some(original) = original.filter(|_| swapped && title == url) {
+        title = original;
+    }
     let published = parsed.published_at.map(db::clean);
     let image = parsed.image_url.map(db::clean).filter(|image| !from_token || net::same_site(url, image));
     let metadata = [
@@ -1020,7 +1079,8 @@ async fn store_article(state: &AppState, job: &Job, url: &str, page_url: &str, p
     let metadata = metadata.map(|(column, value)| db::unless_edited(column, value)).join(", ");
     let sql = format!(
         "UPDATE documents SET {metadata}, published_time = CASE WHEN 'published_at' = ANY (edited_fields) THEN published_time ELSE $7 END,
-            content_html = $8, from_token = $12, word_count = $9, status = 'ready', error = NULL, updated_at = $10,
+            content_html = $8, from_token = $12, read_from = CASE WHEN $13 THEN read_from END, read_from_key = CASE WHEN $13 THEN read_from_key END,
+            word_count = $9, status = 'ready', error = NULL, updated_at = $10,
             organized_at = NULL, organize_version = NULL
          WHERE id = $11 RETURNING title, author"
     );
@@ -1037,6 +1097,7 @@ async fn store_article(state: &AppState, job: &Job, url: &str, page_url: &str, p
         .bind(db::now())
         .bind(job.doc())
         .bind(from_token)
+        .bind(swapped)
         .fetch_one(&mut *tx)
         .await?;
     db::index_doc(&mut tx, job.doc(), &title, author.as_deref(), &db::clean(parsed.content_text)).await?;
@@ -1047,6 +1108,33 @@ async fn store_article(state: &AppState, job: &Job, url: &str, page_url: &str, p
     complete(&mut tx, job.id, None, Utc::now()).await?;
     tx.commit().await?;
     Ok(None)
+}
+
+/// Gives a document that was saved under the address of an archive (`url`) the address of the original, and keeps the other one in
+/// `read_from`. Not if the user has a document with that address already: one page is one document, and this one keeps the address of the
+/// archive. An item of a feed keeps the address that the feed knows it by. The transaction must have the lock `AddLinks`, and the
+/// document must be locked. True if the document has the new address.
+async fn take_original(conn: &mut PgConnection, job: &Job, url: &str, original: &str) -> sqlx::Result<bool> {
+    // The address can be one that only leads to an archive. It stays, so that the next save of it finds the document.
+    if !archive::is_archive(url) {
+        return Ok(false);
+    }
+    let sql = format!(
+        "UPDATE documents o SET url = $4, url_key = $5, read_from = $3, read_from_key = $6
+         WHERE o.id = $1 AND o.user_id = $2 AND o.url = $3 AND o.category = 'article' AND o.feed_id IS NULL AND o.location != 'feed'
+            AND NOT EXISTS (SELECT 1 FROM documents d WHERE {} AND d.user_id = $2 AND d.id != $1 AND d.deleted_at IS NULL AND d.location != 'feed')",
+        address::same("$5", "$4")
+    );
+    let done = sqlx::query(AssertSqlSafe(sql))
+        .bind(job.doc())
+        .bind(&job.user_id)
+        .bind(url)
+        .bind(original)
+        .bind(address::key(original))
+        .bind(address::key(url))
+        .execute(conn)
+        .await?;
+    Ok(done.rows_affected() == 1)
 }
 
 /// The title of a document after its page was read. The title of the page replaces a provisional title: the
@@ -1150,7 +1238,7 @@ async fn store_page(state: &AppState, job: &Job, page: content::Page) -> sqlx::R
     let mut tx = change(state, job).await?;
     let Some(title) = lock_title(&mut tx, job.doc()).await? else { return Ok(Some("the document was deleted".into())) };
     let sql = format!(
-        "UPDATE documents SET content_html = $1, from_token = FALSE, word_count = $2, {}, {}, status = 'ready', error = NULL, updated_at = $5,
+        "UPDATE documents SET content_html = $1, from_token = FALSE, read_from = NULL, read_from_key = NULL, word_count = $2, {}, {}, status = 'ready', error = NULL, updated_at = $5,
             organized_at = NULL, organize_version = NULL WHERE id = $6 RETURNING author",
         db::unless_edited("excerpt", "$3"),
         db::unless_edited("image_url", "coalesce($4, image_url)"),
@@ -1186,7 +1274,7 @@ async fn store_pdf_file(state: &AppState, job: &Job, file: &blobs::Stored) -> sq
 async fn become_pdf(conn: &mut PgConnection, job: &Job, title: &str, fetched: Option<&str>, file: &blobs::Stored) -> sqlx::Result<()> {
     let name = fetched.filter(|url| *url == title).and_then(fetch::file_title);
     let sql = format!(
-        "UPDATE documents SET category = 'pdf', from_token = FALSE, file_hash = $1, file_size = $2, {}, status = 'processing', error = NULL, updated_at = $4
+        "UPDATE documents SET category = 'pdf', from_token = FALSE, read_from = NULL, read_from_key = NULL, file_hash = $1, file_size = $2, {}, status = 'processing', error = NULL, updated_at = $4
          WHERE id = $5 AND user_id = $6 RETURNING url, title, author",
         db::unless_edited("title", "$3")
     );

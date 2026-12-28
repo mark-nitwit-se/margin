@@ -656,3 +656,84 @@ async fn a_page_from_a_token_is_never_fetched_again_as_a_pdf() {
         assert_eq!(jobs::enqueue_pdfs_as_text(&t.s.state, chrono::Utc::now()).await.unwrap(), queued);
     }
 }
+
+/// A page of an archive that a token sent: its images come from the archive, also after the document has the address of the original,
+/// and no other site hears of it. Not the one of the original either.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_of_an_archive_from_a_token() {
+    let (mut t, phone, asked) = two_sites().await;
+    let heads = t.heads.clone();
+    let own = net::tests::raw_site(move |head| {
+        heads.lock().unwrap().push(head.to_string());
+        if head.contains("away") { b"HTTP/1.1 302 Found\r\nLocation: http://other.test/away.png\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec() } else { answer("image/png", PNG) }
+    })
+    .await;
+    let other = net::tests::raw_site({
+        let log = asked.clone();
+        move |head| {
+            log.lock().unwrap().push(head.to_string());
+            answer("image/png", PNG)
+        }
+    })
+    .await;
+    t.s.state.http = net::tests::with_public_names(vec![("archive.ph", own), ("x1.archive.ph", own), ("other.test", other), ("evil.test", other)]);
+    let words = "Words of the page. ".repeat(60);
+    let images = "<img src=\"/k/1.png\"><img src=\"http://archive.ph/k/2.png\"><img src=\"/k/away.png\"><img src=\"http://other.test/3.png\"><img src=\"http://evil.test/4.png\">";
+    let html = |base: &str, original: &str| {
+        format!("<html><head><title>T</title><base href=\"{base}\"><link rel=\"canonical\" href=\"http://archive.ph/2021/{original}\"><meta property=\"og:image\" content=\"http://evil.test/cover.png\"></head>
+            <body><div id=\"CONTENT\"><article><p>{words}</p>{images}<p>{words}</p></article></div></body></html>")
+    };
+    // The original is on the other site, which must hear nothing.
+    for (base, host) in [("//x1.archive.ph", "x1.archive.ph"), ("http://evil.test/", "archive.ph")] {
+        t.s.db.run("DELETE FROM documents").await;
+        t.heads.lock().unwrap().clear();
+        t.send_page(&phone, "http://archive.ph/k", &html(base, "http://other.test/post")).await;
+        t.work().await;
+        let known: Known = (true, None, copies(&["http://archive.ph/k/2.png", &format!("http://{host}/k/1.png")]));
+        assert_eq!(t.known().await, known, "{base}");
+        let addresses: (String, String) = sqlx::query_as("SELECT url, read_from FROM documents").fetch_one(&t.s.db.pool).await.unwrap();
+        assert_eq!(addresses, ("http://other.test/post".to_string(), "http://archive.ph/k".to_string()));
+        assert!(asked.lock().unwrap().is_empty(), "{base}");
+        // The archive hears its own address, and not that of the original.
+        let referers: Vec<String> = t.heads.lock().unwrap().iter().filter_map(|h| h.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("referer: ").map(String::from))).collect();
+        assert!(referers.len() == 3 && referers.iter().all(|r| r.starts_with("http://archive.ph/")), "{referers:?}");
+
+        // Later sweeps follow the same rule. `/2.png` of the archive is there again, and nothing else is asked for.
+        t.s.db.run("DELETE FROM document_images").await;
+        t.s.db.run("DELETE FROM jobs").await;
+        assert_eq!(t.call("POST", "/api/images/missing", json!(null)).await["queued"], 1);
+        t.work().await;
+        assert_eq!(t.known().await, known, "{base}");
+        assert!(asked.lock().unwrap().is_empty(), "{base}");
+    }
+
+    // The requests do not say if the original was in the library, although the copy has another address then.
+    let mut all = vec![];
+    for there in [false, true] {
+        t.s.db.run("DELETE FROM documents").await;
+        t.heads.lock().unwrap().clear();
+        if there {
+            t.s.db.run(
+                "INSERT INTO documents (user_id, id, url, url_key, title, category, location, content_html, status, saved_at, updated_at)
+                 VALUES ('a', 'mine', 'http://other.test/post', 'http://other.test/post', 'Mine', 'article', 'later', '<p>x</p>', 'ready', now(), now())",
+            )
+            .await;
+        }
+        t.send_page(&phone, "http://archive.ph/k", &html("//x1.archive.ph", "http://other.test/post")).await;
+        t.work().await;
+        let url: String = sqlx::query_scalar("SELECT url FROM documents WHERE id != 'mine'").fetch_one(&t.s.db.pool).await.unwrap();
+        assert_eq!(url, if there { "http://archive.ph/k" } else { "http://other.test/post" });
+        let mut heads = t.heads.lock().unwrap().clone();
+        heads.sort();
+        assert!(asked.lock().unwrap().is_empty());
+        all.push(heads);
+    }
+    assert_eq!((all[0].len(), &all[0]), (3, &all[1]));
+
+    // A session has no such rule.
+    t.s.db.run("DELETE FROM documents").await;
+    t.send_page(&t.token, "http://archive.ph/k", &html("//x1.archive.ph", "http://other.test/post")).await;
+    t.work().await;
+    let (from_token, cover, stored) = t.known().await;
+    assert_eq!((from_token, cover, stored.len()), (false, None, 5));
+}

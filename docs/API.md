@@ -109,6 +109,7 @@ curl -X POST https://margin.example.com/api/v1/documents/html \
 - The server copies only the images that are on the site of the page: the same registered domain, so `img.example.com` for a page of `www.example.com`. An address there that redirects to another site is not followed. The cover (`image_url`) is kept only if it is on that site too, else the document has none. All other images stay in the text, and the browser of the user loads them from the web when the document is opened.
 - The answer is always the same, also if the page was in the library before. Then nothing changes, with one exception: if Margin could not read the page before, it reads the one that you send now. The document keeps its place, its date and its tags, so `location` and `tags` are ignored. The page also sets its title, author, site name, excerpt, image and date, except what the user edited. If the document has a public link, the page of that link shows the new title, author, site and date. A PDF is never read from a page. The Trash and the Feed count as they do for a link.
 - For a discussion on Hacker News (`https://news.ycombinator.com/item?id=…`), the server asks the site for the whole discussion, as for a link. It uses the HTML only if the site does not give it, and does not try the site again then. If the server has the discussion and cannot store it at that moment, it asks the site again later.
+- For a page of a web archive, send the address of the archive. The document gets the address of the original article after that, see `read_from` below. A later save of either address finds it. The images come from the site of the archive. A page of archive.today that has no archived article in it, such as a captcha, gives a document that failed. Send the page again when the browser shows the article, and it is filled in.
 - One token can send 30 pages in 15 minutes, also counting those that are refused. Each one counts as one of the 120 links too. After that the server answers without reading the page, so with a large page a client can see a closed connection in place of the 429.
 - A page can have at most 5 MB, together with its address, its title and its tags. For a larger one the answer is 400. Here every error of the body is a 400 with a text in JSON.
 
@@ -149,6 +150,7 @@ curl 'https://margin.example.com/api/v1/documents?location=later&sort=oldest&lim
   {
     "id": "00000000-0000-4000-8000-000000000001",
     "url": "https://example.com/harbour",
+    "read_from": null,
     "title": "The old harbour",
     "author": null,
     "site_name": "example.com",
@@ -189,6 +191,7 @@ curl 'https://margin.example.com/api/v1/documents?location=later&sort=oldest&lim
 ```
 
 - `status` is `processing` while the server reads the page, then `ready`, or `failed` with the reason in `error`.
+- `read_from` is the address that the text was read from, if that is not `url`. A page that was saved from a web archive (archive.today and its other names, or the Wayback Machine) has the address of the original article in `url` and that of the archive here. It is null for every other document, and also if the original was in the library already: then the copy keeps the address of the archive in `url`.
 - `reading_progress` is where you are and `furthest_progress` how far you read, both from 0 to 1.
 - `full_text` of a feed item says if the full page replaced the text of the feed: `pending`, `done`, `kept` or `failed`. It is null if nobody asked for it.
 - `pdf_text` of a PDF says if its text is there: `done`, `truncated`, `none` (a scan) or `failed`. It is null while it is not made.
