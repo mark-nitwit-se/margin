@@ -10,8 +10,8 @@
 use crate::fetch::classify_fetch_error;
 use crate::fetch::{self, Body};
 use crate::net::Fetcher;
-use crate::parser::escape;
 use crate::parser::{self, Parsed};
+use crate::parser::{escape, SafeHtml};
 use dom_smoothie::dom_query::{Document, NodeRef, Selection};
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -270,7 +270,7 @@ fn day(date: &str) -> String {
 }
 
 /// What the text of a discussion can have. The site itself has only paragraphs, links, italics and code.
-fn only_text(html: &str) -> String {
+fn only_text(html: &str) -> SafeHtml {
     let clean = ammonia::Builder::empty()
         .tags(["p", "a", "i", "em", "b", "strong", "pre", "code", "br", "blockquote", "h2"].into())
         .tag_attributes([("a", ["href"].into())].into())
@@ -511,7 +511,7 @@ mod tests {
         let page = article(parse(html, "https://news.ycombinator.com/item?id=102", ALL_ROOM).unwrap(), None, None);
         assert_eq!((page.title.as_str(), page.author.as_deref()), ("Read the datum first.", Some("pilot")));
         assert_eq!(
-            page.content_html,
+            page.content_html.as_str(),
             "<p>A comment on <a href=\"https://news.ycombinator.com/item?id=101\" rel=\"noopener noreferrer\">Tide tables</a></p><p>by <strong>pilot</strong> on 9 Oct 2006</p>\
 <p>Read the datum first.</p><h2>1 comment</h2><p><strong>k</strong></p><p>Yes</p>"
         );

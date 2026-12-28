@@ -510,6 +510,27 @@ async fn a_failure_that_can_pass_needs_no_turn() {
     worker.await.unwrap();
 }
 
+/// The database refuses to store the page. The user reads one plain sentence, and the detail is only in the log.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failure_of_the_database_in_words_for_the_user() {
+    let t = setup().await;
+    let site = Site::new().await;
+    t.s.db.run("ALTER TABLE documents ADD CONSTRAINT stop CHECK (status != 'ready') NOT VALID").await;
+    t.call("POST", "/api/documents", json!({ "url": format!("{}/page", site.address) })).await;
+    let (stop, worker) = t.worker().await;
+    for waits in [
+        "SELECT count(*) FROM jobs WHERE status = 'queued' AND attempts = 1 AND error = 'Margin had a problem with its database.'",
+        "SELECT count(*) FROM jobs WHERE status = 'queued' AND attempts = 2 AND error = 'Margin had a problem with its database.'",
+    ] {
+        t.until(waits, 1).await;
+        t.s.db.run("UPDATE jobs SET run_after = now()").await;
+        t.s.state.jobs.notify_one();
+    }
+    t.until("SELECT count(*) FROM documents WHERE status = 'failed' AND error = 'Margin had a problem with its database.'", 1).await;
+    stop.send(true).unwrap();
+    worker.await.unwrap();
+}
+
 /// What needs a turn and does not get it: a last failure and a feed go back to the queue once, not for each statement.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_job_without_a_turn_runs_again_later() {

@@ -76,6 +76,7 @@ mod sync;
 mod sync_tests;
 #[cfg(test)]
 mod testdb;
+mod text;
 mod views;
 mod web;
 

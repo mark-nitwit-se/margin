@@ -326,6 +326,11 @@ async fn move_old_file(state: &AppState, user: &UserId, doc: &str, rel: &str) ->
     };
     let stored = new.store(state, PDF).await?;
 
+    // Not `db::change`, although this writes a document: no client hears of it, so nothing locks the counter of the user. The triggers of
+    // `0018_pdf_text.sql` leave out a new `file_hash` while the document has a `file_path`, but not a `file_size` that was empty, and
+    // `db::measure_files` has filled that in before the server took requests. The one exception is a file that was missing then and is here
+    // now. That document gets a new number, and the client has to hear of its size. It locks the document before the counter, so at worst the
+    // database ends this transaction or a request that waits for it (a deadlock), and the next start moves the file.
     let mut tx = state.db.begin().await?;
     // The document can be gone by now. Then the sweep takes the blob.
     let now: Option<Option<String>> =

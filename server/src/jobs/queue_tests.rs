@@ -1,5 +1,5 @@
 use super::*;
-use crate::jobs::{article_payload, pdf_payload, EXTRACT_PDF, PRIORITY_FEED, REFRESH_FEED};
+use crate::jobs::{title_payload, PRIORITY_FEED};
 use crate::testdb::TestDb;
 
 pub(in crate::jobs) async fn db() -> TestDb {
@@ -24,16 +24,16 @@ async fn run_at(conn: &mut PgConnection, id: i64, at: DateTime<Utc>) {
 async fn claims_the_oldest_job_first_and_each_job_once() {
     let db = db().await;
     let conn = &mut *db.pool.acquire().await.unwrap();
-    let a = enqueue(conn, &db.owner, FETCH_ARTICLE, "a", None, t0()).await.unwrap();
-    let b = enqueue(conn, &db.owner, EXTRACT_PDF, "b", Some(&pdf_payload("B")), t0()).await.unwrap();
-    let c = enqueue(conn, &db.owner, FETCH_ARTICLE, "c", None, t0()).await.unwrap();
+    let a = enqueue(conn, &db.owner, JobKind::FetchArticle, "a", None, t0()).await.unwrap();
+    let b = enqueue(conn, &db.owner, JobKind::ExtractPdf, "b", Some(&title_payload("B")), t0()).await.unwrap();
+    let c = enqueue(conn, &db.owner, JobKind::FetchArticle, "c", None, t0()).await.unwrap();
     let now = t0() + Duration::seconds(1);
     let first = claim_next(conn, now, &[]).await.unwrap().unwrap();
     assert_eq!((first.id, first.doc_id.as_deref(), first.attempts), (a, Some("a"), 1));
     assert_eq!(status(conn, a).await, "running");
     let second = claim_next(conn, now, &[]).await.unwrap().unwrap();
-    assert_eq!((second.id, second.kind.as_str()), (b, EXTRACT_PDF));
-    assert_eq!(second.payload, Some(pdf_payload("B")));
+    assert_eq!((second.id, second.kind()), (b, Some(JobKind::ExtractPdf)));
+    assert_eq!(second.payload, Some(title_payload("B")));
     assert_eq!(claim_next(conn, now, &[]).await.unwrap().unwrap().id, c);
     // A running job is never taken again.
     assert_eq!(claim_next(conn, now, &[]).await.unwrap(), None);
@@ -46,7 +46,7 @@ async fn claims_the_oldest_job_first_and_each_job_once() {
 async fn a_job_waits_for_run_after() {
     let db = db().await;
     let conn = &mut *db.pool.acquire().await.unwrap();
-    let id = enqueue(conn, &db.owner, FETCH_ARTICLE, "a", None, t0()).await.unwrap();
+    let id = enqueue(conn, &db.owner, JobKind::FetchArticle, "a", None, t0()).await.unwrap();
     run_at(conn, id, t0() + Duration::seconds(30)).await;
     assert_eq!(claim_next(conn, t0(), &[]).await.unwrap(), None);
     assert_eq!(next_run_after(conn).await.unwrap(), Some(t0() + Duration::seconds(30)));
@@ -58,7 +58,7 @@ async fn a_job_waits_for_run_after() {
 async fn retries_with_a_growing_delay_then_fails() {
     let db = db().await;
     let conn = &mut *db.pool.acquire().await.unwrap();
-    let id = enqueue(conn, &db.owner, FETCH_ARTICLE, "a", None, t0()).await.unwrap();
+    let id = enqueue(conn, &db.owner, JobKind::FetchArticle, "a", None, t0()).await.unwrap();
     let mut now = t0();
     let mut delays = vec![];
     for attempt in 1..=MAX_ATTEMPTS {
@@ -85,7 +85,7 @@ async fn retries_with_a_growing_delay_then_fails() {
 async fn a_failure_that_cannot_pass_is_final_at_once() {
     let db = db().await;
     let conn = &mut *db.pool.acquire().await.unwrap();
-    let id = enqueue(conn, &db.owner, FETCH_ARTICLE, "a", None, t0()).await.unwrap();
+    let id = enqueue(conn, &db.owner, JobKind::FetchArticle, "a", None, t0()).await.unwrap();
     claim_next(conn, t0(), &[]).await.unwrap().unwrap();
     assert_eq!(fail(conn, id, "not found", false, t0()).await.unwrap(), FailOutcome::Failed);
     assert_eq!(status(conn, id).await, "failed");
@@ -95,8 +95,8 @@ async fn a_failure_that_cannot_pass_is_final_at_once() {
 async fn running_jobs_go_back_to_the_queue_after_a_restart() {
     let db = db().await;
     let conn = &mut *db.pool.acquire().await.unwrap();
-    let a = enqueue(conn, &db.owner, FETCH_ARTICLE, "a", None, t0()).await.unwrap();
-    let b = enqueue(conn, &db.owner, FETCH_ARTICLE, "b", None, t0()).await.unwrap();
+    let a = enqueue(conn, &db.owner, JobKind::FetchArticle, "a", None, t0()).await.unwrap();
+    let b = enqueue(conn, &db.owner, JobKind::FetchArticle, "b", None, t0()).await.unwrap();
     claim_next(conn, t0(), &[]).await.unwrap().unwrap();
     assert_eq!(reset_running(conn).await.unwrap(), 1);
     assert_eq!(status(conn, a).await, "queued");
@@ -111,8 +111,8 @@ async fn running_jobs_go_back_to_the_queue_after_a_restart() {
 async fn jobs_go_away_with_their_document() {
     let db = db().await;
     let conn = &mut *db.pool.acquire().await.unwrap();
-    enqueue(conn, &db.owner, FETCH_ARTICLE, "a", None, t0()).await.unwrap();
-    enqueue(conn, &db.owner, FETCH_ARTICLE, "b", None, t0()).await.unwrap();
+    enqueue(conn, &db.owner, JobKind::FetchArticle, "a", None, t0()).await.unwrap();
+    enqueue(conn, &db.owner, JobKind::FetchArticle, "b", None, t0()).await.unwrap();
     db.run("DELETE FROM documents WHERE id = 'a'").await;
     let n = db.count("SELECT count(*) FROM jobs").await;
     assert_eq!(n, 1);
@@ -124,8 +124,8 @@ async fn jobs_go_away_with_their_document() {
 async fn old_finished_jobs_are_pruned() {
     let db = db().await;
     let conn = &mut *db.pool.acquire().await.unwrap();
-    let a = enqueue(conn, &db.owner, FETCH_ARTICLE, "a", None, t0()).await.unwrap();
-    enqueue(conn, &db.owner, FETCH_ARTICLE, "b", None, t0()).await.unwrap();
+    let a = enqueue(conn, &db.owner, JobKind::FetchArticle, "a", None, t0()).await.unwrap();
+    enqueue(conn, &db.owner, JobKind::FetchArticle, "b", None, t0()).await.unwrap();
     claim_next(conn, t0(), &[]).await.unwrap();
     complete(conn, a, None, t0()).await.unwrap();
     assert_eq!(prune(conn, 30, t0() + Duration::days(31)).await.unwrap(), 1);
@@ -137,14 +137,14 @@ async fn old_finished_jobs_are_pruned() {
 async fn a_normal_job_runs_before_older_low_priority_jobs() {
     let db = db().await;
     let conn = &mut *db.pool.acquire().await.unwrap();
-    let low1 = enqueue_with(conn, &db.owner, FETCH_ARTICLE, Target::Doc("a"), None, PRIORITY_LOW, t0()).await.unwrap();
-    let low2 = enqueue_with(conn, &db.owner, FETCH_ARTICLE, Target::Doc("b"), None, PRIORITY_LOW, t0()).await.unwrap();
-    let normal = enqueue(conn, &db.owner, FETCH_ARTICLE, "c", None, t0() + Duration::seconds(5)).await.unwrap();
+    let low1 = enqueue_with(conn, &db.owner, JobKind::FetchArticle, Target::Doc("a"), None, PRIORITY_LOW, t0()).await.unwrap();
+    let low2 = enqueue_with(conn, &db.owner, JobKind::FetchArticle, Target::Doc("b"), None, PRIORITY_LOW, t0()).await.unwrap();
+    let normal = enqueue(conn, &db.owner, JobKind::FetchArticle, "c", None, t0() + Duration::seconds(5)).await.unwrap();
     let now = t0() + Duration::seconds(10);
     assert_eq!(claim_next(conn, now, &[]).await.unwrap().unwrap().id, normal);
     assert_eq!(claim_next(conn, now, &[]).await.unwrap().unwrap().id, low1);
     // A normal job that waits for a retry does not block the low ones.
-    let id = enqueue(conn, &db.owner, FETCH_ARTICLE, "c", None, now).await.unwrap();
+    let id = enqueue(conn, &db.owner, JobKind::FetchArticle, "c", None, now).await.unwrap();
     run_at(conn, id, now + Duration::seconds(60)).await;
     assert_eq!(claim_next(conn, now, &[]).await.unwrap().unwrap().id, low2);
     assert_eq!(claim_next(conn, now + Duration::seconds(60), &[]).await.unwrap().unwrap().id, id);
@@ -156,8 +156,8 @@ async fn feed_jobs_belong_to_a_feed_and_go_away_with_it() {
     let conn = &mut *db.pool.acquire().await.unwrap();
     db.run("INSERT INTO feeds (user_id, id, url, title, created_at) VALUES (owner(), 'f', 'https://f.example.com/rss', 'F', '2026-01-01')")
         .await;
-    let link = enqueue_with(conn, &db.owner, FETCH_ARTICLE, Target::Doc("a"), None, PRIORITY_LOW, t0()).await.unwrap();
-    let id = enqueue_with(conn, &db.owner, REFRESH_FEED, Target::Feed("f"), None, PRIORITY_FEED, t0()).await.unwrap();
+    let link = enqueue_with(conn, &db.owner, JobKind::FetchArticle, Target::Doc("a"), None, PRIORITY_LOW, t0()).await.unwrap();
+    let id = enqueue_with(conn, &db.owner, JobKind::RefreshFeed, Target::Feed("f"), None, PRIORITY_FEED, t0()).await.unwrap();
     // An imported feed goes before the older links of an import.
     let job = claim_next(conn, t0(), &[]).await.unwrap().unwrap();
     assert_eq!((job.id, job.doc_id, job.feed_id.as_deref()), (id, None, Some("f")));
@@ -173,7 +173,7 @@ async fn workers_at_the_same_time_never_take_the_same_job() {
     {
         let conn = &mut *db.pool.acquire().await.unwrap();
         for _ in 0..40 {
-            enqueue(conn, &db.owner, FETCH_ARTICLE, "a", None, t0()).await.unwrap();
+            enqueue(conn, &db.owner, JobKind::FetchArticle, "a", None, t0()).await.unwrap();
         }
     }
     let workers: Vec<_> = (0..4)
@@ -202,8 +202,8 @@ async fn workers_at_the_same_time_never_take_the_same_job() {
 async fn a_claim_does_not_wait_for_a_job_that_is_locked() {
     let db = db().await;
     let mut one = db.pool.begin().await.unwrap();
-    let a = enqueue(&mut db.pool.acquire().await.unwrap(), &db.owner, FETCH_ARTICLE, "a", None, t0()).await.unwrap();
-    let b = enqueue(&mut db.pool.acquire().await.unwrap(), &db.owner, FETCH_ARTICLE, "b", None, t0()).await.unwrap();
+    let a = enqueue(&mut db.pool.acquire().await.unwrap(), &db.owner, JobKind::FetchArticle, "a", None, t0()).await.unwrap();
+    let b = enqueue(&mut db.pool.acquire().await.unwrap(), &db.owner, JobKind::FetchArticle, "b", None, t0()).await.unwrap();
     assert_eq!(claim_next(&mut one, t0(), &[]).await.unwrap().unwrap().id, a);
     // The first claim is not committed yet.
     let mut two = db.pool.acquire().await.unwrap();
@@ -217,7 +217,7 @@ async fn a_claim_does_not_wait_for_a_job_that_is_locked() {
 async fn a_job_that_gives_way_waits_and_had_its_turn() {
     let db = db().await;
     let conn = &mut *db.pool.acquire().await.unwrap();
-    let id = enqueue(conn, &db.owner, FETCH_ARTICLE, "a", None, t0()).await.unwrap();
+    let id = enqueue(conn, &db.owner, JobKind::FetchArticle, "a", None, t0()).await.unwrap();
     claim_next(conn, t0(), &[]).await.unwrap().unwrap();
     give_way(conn, id, t0() + Duration::seconds(5)).await.unwrap();
     assert_eq!(claim_next(conn, t0() + Duration::seconds(4), &[]).await.unwrap(), None);
@@ -230,7 +230,7 @@ async fn a_job_that_gives_way_waits_and_had_its_turn() {
 async fn a_job_that_is_put_back_does_not_lose_an_attempt() {
     let db = db().await;
     let conn = &mut *db.pool.acquire().await.unwrap();
-    let id = enqueue(conn, &db.owner, FETCH_ARTICLE, "a", None, t0()).await.unwrap();
+    let id = enqueue(conn, &db.owner, JobKind::FetchArticle, "a", None, t0()).await.unwrap();
     claim_next(conn, t0(), &[]).await.unwrap().unwrap();
     put_back_job(conn, id).await.unwrap();
     let job = claim_next(conn, t0(), &[]).await.unwrap().unwrap();
@@ -246,7 +246,7 @@ async fn many_jobs_keep_their_order() {
     let db = db().await;
     let conn = &mut *db.pool.acquire().await.unwrap();
     let ids = ["c", "a", "b"].map(String::from);
-    enqueue_articles(conn, &db.owner, &ids, &[Some(article_payload("C")), None, None], t0()).await.unwrap();
+    enqueue_articles(conn, &db.owner, &ids, &[Some(title_payload("C")), None, None], t0()).await.unwrap();
     let first = claim_next(conn, t0(), &[]).await.unwrap().unwrap();
     assert_eq!((first.doc_id.as_deref(), first.first_title().as_deref()), (Some("c"), Some("C")));
     assert_eq!(claim_next(conn, t0(), &[]).await.unwrap().unwrap().doc_id.as_deref(), Some("a"));
@@ -272,7 +272,7 @@ async fn users_take_turns() {
         }
         // What is saved by hand still runs before both, also for the user with the long import.
         if step == 5 {
-            enqueue(conn, &big, FETCH_ARTICLE, "a", None, t0()).await.unwrap();
+            enqueue(conn, &big, JobKind::FetchArticle, "a", None, t0()).await.unwrap();
         }
         now += Duration::seconds(1);
         let job = claim_next(conn, now, &[]).await.unwrap().unwrap();
@@ -287,6 +287,6 @@ async fn a_job_cannot_have_the_document_of_another_user() {
     let db = db().await;
     let other = db.user("other").await;
     let conn = &mut *db.pool.acquire().await.unwrap();
-    let e = enqueue(conn, &other, FETCH_ARTICLE, "a", None, t0()).await.unwrap_err();
+    let e = enqueue(conn, &other, JobKind::FetchArticle, "a", None, t0()).await.unwrap_err();
     assert!(e.as_database_error().unwrap().is_foreign_key_violation());
 }

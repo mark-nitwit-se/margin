@@ -431,8 +431,8 @@ async fn copy(old: &Connection, tx: &mut PgConnection, user: &UserId) -> Result<
     .fetch_all(&mut *tx)
     .await?;
     for (id, category, title) in waiting {
-        let payload = jobs::article_payload(&title);
-        jobs::enqueue(tx, user, jobs::kind_for(&category), &id, Some(&payload), Utc::now()).await?;
+        let payload = jobs::title_payload(&title);
+        jobs::enqueue(tx, user, jobs::JobKind::for_category(&category), &id, Some(&payload), Utc::now()).await?;
         done.jobs += 1;
     }
     Ok(done)

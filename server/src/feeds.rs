@@ -55,7 +55,7 @@ struct Entry {
     author: Option<String>,
     excerpt: String,
     image: Option<String>,
-    html: String,
+    html: parser::SafeHtml,
     text: String,
     published: Option<String>,
 }
@@ -75,7 +75,7 @@ fn read_entry(key: String, entry: &feed_rs::model::Entry) -> Entry {
         .filter(|body| !fetch::is_pdf(body.as_bytes()))
         .or_else(|| entry.summary.as_ref().map(|s| s.content.clone()).filter(|s| !fetch::is_pdf(s.as_bytes())))
         .unwrap_or_default();
-    let html = db::clean(parser::sanitize(&raw));
+    let html = parser::sanitize(&raw);
     let text = db::clean(parser::html_to_text(&html));
     let title = entry
         .title
@@ -181,7 +181,7 @@ pub async fn store_entries(
         .bind(feed_name)
         .bind(&e.excerpt)
         .bind(&e.image)
-        .bind(&e.html)
+        .bind(e.html.as_str())
         .bind(e.text.split_whitespace().count() as i64)
         .bind(feed_id)
         .bind(&e.published)
@@ -209,6 +209,8 @@ pub async fn store_entries(
 pub fn error_text(e: &anyhow::Error) -> String {
     match net::refused(e) {
         Some(refused) => refused.to_string(),
+        // `refresh` writes the detail to the log.
+        None if e.is::<sqlx::Error>() => jobs::DATABASE.into(),
         None => format!("{e:#}"),
     }
 }
@@ -275,6 +277,12 @@ mod tests {
     use axum::body::{Body, Bytes};
     use axum::routing::get;
     use axum::Router;
+
+    #[test]
+    fn the_text_of_a_database_error_is_not_for_the_user() {
+        assert_eq!(error_text(&sqlx::Error::PoolTimedOut.into()), "Margin had a problem with its database.");
+        assert_eq!(error_text(&anyhow::anyhow!("no feed here")), "no feed here");
+    }
 
     #[tokio::test]
     async fn a_feed_has_a_limit() {

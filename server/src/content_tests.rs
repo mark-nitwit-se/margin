@@ -389,7 +389,7 @@ async fn the_content_of_a_user_stays_with_that_user() {
     jobs::enqueue(
         &mut t.s.db.pool.acquire().await.unwrap(),
         &UserId::from("c"),
-        jobs::IMPORT_CONTENT,
+        jobs::JobKind::ImportContent,
         "c1",
         Some(&payload),
         chrono::Utc::now(),

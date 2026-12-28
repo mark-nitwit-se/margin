@@ -138,7 +138,7 @@ pub fn entries(path: &Path) -> anyhow::Result<HashMap<String, String>> {
 
 /// A page, ready for the database.
 pub struct Page {
-    pub html: String,
+    pub html: parser::SafeHtml,
     pub text: String,
     pub image: Option<String>,
 }
@@ -220,7 +220,7 @@ fn is_whole_pdf(bytes: &[u8]) -> bool {
 
 /// Nothing if the page has no text.
 fn page(raw: &str) -> Option<Page> {
-    let html = db::clean(parser::sanitize(&parser::body_of(raw)));
+    let html = parser::sanitize(&parser::body_of(raw));
     let text = db::clean(parser::html_to_text(&html));
     let image = parser::first_image(&html).filter(|u| u.starts_with("http")).map(db::clean);
     (!text.is_empty()).then_some(Page { html, text, image })
@@ -241,7 +241,7 @@ pub async fn remove_finished(state: &AppState) {
             WHERE d.import_id = i.id AND d.user_id = i.user_id AND j.kind = $1 AND j.status IN ('queued', 'running'))
          RETURNING old.content_path",
     )
-    .bind(jobs::IMPORT_CONTENT)
+    .bind(jobs::JobKind::ImportContent.as_str())
     .fetch_all(&state.db)
     .await;
     match done {

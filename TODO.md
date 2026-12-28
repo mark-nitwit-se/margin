@@ -202,6 +202,8 @@ The phone layout was only seen in a browser pane of 375 and 320 px that emulates
 
 - [ ] An app or extension that is newer than its server does not recognise a server from before 27b3bf2: with the web app, that one answers an unknown address with the page and not with a 404. Update the server.
 - [ ] A parameter or a body that the server cannot read gives plain text (400, 413, 415, 422), not JSON with `error`. `docs/API.md` says so.
+- [ ] A feed that takes all the memory when it is read (`refresh_feed`) runs again after every hard stop of the server. The other jobs that read something from outside are given up after three (`JobKind::after_stops`), but `give_up_after_stops` looks only at jobs with a document.
+- [ ] `POST /documents/bulk-move` (`bulk_move` in `documents.rs`) is not the same as the move of `POST /documents/bulk`: it does not make the documents seen, it also writes those that are there already (from = to), it can move a whole list to the Feed, and it answers only a number. So the two are not merged. The app still uses it (`bulkMove` in `api.ts`) and should use `/documents/bulk`. The old route stays for old clients.
 - [ ] A page from the extension that is moved to the Trash before its job ran loses its HTML. After a restore, the server fetches the page from the web.
 - [ ] Cover images in lists (`image_url`) still load from the original site. Copies need thumbnails.
 - [ ] Only the `src` of an image is copied, not the variants in `srcset` and `<source>`.

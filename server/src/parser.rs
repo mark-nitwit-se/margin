@@ -1,5 +1,6 @@
 //! Extracts a clean, sanitized article from a web page.
 
+use crate::db;
 use anyhow::Result;
 use dom_smoothie::dom_query::{Document, NodeRef};
 use dom_smoothie::Readability;
@@ -11,27 +12,56 @@ pub struct Parsed {
     pub excerpt: Option<String>,
     pub image_url: Option<String>,
     pub published_at: Option<String>,
-    pub content_html: String,
+    pub content_html: SafeHtml,
     pub content_text: String,
     pub word_count: i64,
 }
 
-pub fn sanitize(html: &str) -> String {
-    ammonia::Builder::default()
+/// HTML that can be stored and shown: only `sanitize` and `sanitize_pdf_text` make it. It has no NUL character, so it needs no `db::clean`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SafeHtml(String);
+
+impl SafeHtml {
+    fn new(clean: String) -> SafeHtml {
+        SafeHtml(db::clean(clean))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::ops::Deref for SafeHtml {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for SafeHtml {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+pub fn sanitize(html: &str) -> SafeHtml {
+    let clean = ammonia::Builder::default()
         .add_tags(["figure", "figcaption", "picture", "source", "video", "audio"])
         .add_tag_attributes("source", ["src", "srcset", "type"])
         .add_tag_attributes("video", ["src", "controls", "poster"])
         .add_tag_attributes("audio", ["src", "controls"])
         .link_rel(Some("noopener noreferrer"))
         .clean(html)
-        .to_string()
+        .to_string();
+    SafeHtml::new(clean)
 }
 
 /// The same for the text that Margin made of a PDF (reflow.rs). It has only what is in there: paragraphs, headings and lists, and the
 /// marks of the pages, whose attributes can be numbers only.
-pub fn sanitize_pdf_text(html: &str) -> String {
+pub fn sanitize_pdf_text(html: &str) -> SafeHtml {
     let marks = ["data-page", "data-height", "data-empty", "data-last"];
-    ammonia::Builder::empty()
+    let clean = ammonia::Builder::empty()
         .generic_attributes(Default::default())
         .tags(["p", "h2", "h3", "h4", "ul", "ol", "li", "sup", "span"].into())
         .add_tag_attributes("ol", ["start"])
@@ -40,7 +70,8 @@ pub fn sanitize_pdf_text(html: &str) -> String {
             (!value.is_empty() && value.len() <= 7 && value.bytes().all(|b| b.is_ascii_digit())).then(|| value.into())
         })
         .clean(html)
-        .to_string()
+        .to_string();
+    SafeHtml::new(clean)
 }
 
 /// What a browser has as the text content of the HTML from `sanitize_pdf_text`. The offsets of highlights are into this, in UTF-16
@@ -236,7 +267,7 @@ mod tests {
     #[test]
     fn the_text_of_a_pdf_has_only_what_margin_puts_in_it() {
         let made = "<span data-page=\"12\" data-height=\"842\"></span><h2>A &amp; b</h2><p>x<sup>1</sup> <span data-page=\"13\"></span>y</p><ol start=\"3\"><li>z</li></ol>";
-        assert_eq!(sanitize_pdf_text(made), made);
+        assert_eq!(sanitize_pdf_text(made).as_str(), made);
         for (bad, good) in [
             ("<p onclick=\"x()\" class=\"a\" style=\"color:red\" id=\"b\">x</p>", "<p>x</p>"),
             ("<span data-page=\"1 onload\" data-height=\"\" data-x=\"1\" title=\"1\">x</span>", "<span>x</span>"),
@@ -245,7 +276,7 @@ mod tests {
             ("<a href=\"https://x.example.com\">x</a><img src=\"https://x.example.com/1.png\"><b>y</b>", "xy"),
             ("<script>alert(1)</script><!-- c -->x", "x"),
         ] {
-            assert_eq!(sanitize_pdf_text(bad), good, "{bad}");
+            assert_eq!(sanitize_pdf_text(bad).as_str(), good, "{bad}");
         }
         let text = "a < b & c > d\u{a0}e \"x\" 'y' &amp; é 😀";
         let html = sanitize_pdf_text(&format!(
@@ -254,7 +285,7 @@ mod tests {
         ));
         assert_eq!(pdf_text_content(&html), format!("One\n{text}2"));
         // Pages from the web get no marks.
-        assert_eq!(sanitize("<p><span data-page=\"3\">x</span></p><hr data-page=\"3\">"), "<p><span>x</span></p><hr>");
+        assert_eq!(sanitize("<p><span data-page=\"3\">x</span></p><hr data-page=\"3\">").as_str(), "<p><span>x</span></p><hr>");
     }
 
     #[test]

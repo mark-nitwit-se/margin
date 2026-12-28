@@ -3,8 +3,9 @@
 
 use super::queue::{complete, enqueue, enqueue_many};
 use super::worker::Config;
-use super::{change_with_result, live_doc, lock_title, Job, Outcome, EXTRACT_PDF, PRIORITY_NORMAL, PRIORITY_OLD, REFLOW_PDF};
+use super::{change_with_result, live_doc, lock_title, Job, JobError, JobKind, JobResult, ReadPayload, PRIORITY_NORMAL, PRIORITY_OLD};
 use crate::auth::UserId;
+use crate::parser::SafeHtml;
 use crate::{blobs, db, parser, pdf, reflow, AppState};
 use chrono::{DateTime, Utc};
 use sqlx::{AssertSqlSafe, PgConnection};
@@ -25,7 +26,7 @@ pub struct PdfOutput {
     #[serde(default)]
     pub failed_pages: usize,
     #[serde(skip)]
-    pub view: PdfView,
+    view: SafeView,
 }
 
 /// The text view of a PDF, and its state (`pdf_text` of the document).
@@ -39,6 +40,24 @@ impl Default for PdfView {
     /// The reader did not come so far.
     fn default() -> Self {
         PdfView { html: None, state: "failed".into() }
+    }
+}
+
+/// A `PdfView` after the sanitiser.
+struct SafeView {
+    html: Option<SafeHtml>,
+    state: String,
+}
+
+impl From<PdfView> for SafeView {
+    fn from(view: PdfView) -> Self {
+        SafeView { html: view.html.map(|html| parser::sanitize_pdf_text(&html)), state: view.state }
+    }
+}
+
+impl Default for SafeView {
+    fn default() -> Self {
+        PdfView::default().into()
     }
 }
 
@@ -69,7 +88,7 @@ pub fn extract_pdf_cli(path: &str) -> i32 {
                 text: cap_text(t.text, MAX_PDF_TEXT),
                 pages: t.pages,
                 failed_pages: t.failed_pages,
-                view: PdfView::default(),
+                view: SafeView::default(),
             };
             print_line(&found);
             let whole = t.failed_pages == 0;
@@ -115,31 +134,29 @@ pub fn cap_text(mut text: String, max: usize) -> String {
     text
 }
 
-/// Why there is no answer of the PDF reader.
-enum NoOutput {
-    /// The job ends with this.
-    End(Outcome),
-    /// The reader could not read the file. The note is for the job.
+/// The answer of the PDF reader.
+enum Reading {
+    Text(PdfOutput),
+    /// The reader could not read the file, and will not do so the next time. The note is for the job.
     Unreadable(String),
 }
 
 /// Reads the file of a document in a child process.
-async fn read_pdf(state: &AppState, config: &Config, job: &Job) -> Result<PdfOutput, NoOutput> {
-    let retry = |msg: String| Err(NoOutput::End(Outcome::Retry(msg)));
+async fn read_pdf(state: &AppState, config: &Config, job: &Job) -> Result<Reading, JobError> {
+    let retry = |msg: String| Err(JobError::Retry(msg));
     let mut found = None;
     // Twice, because an old file can move to the store in between.
     for _ in 0..2 {
-        match blobs::document_file(state, &job.user_id, job.doc()).await {
-            Ok(Some(path)) if path.exists() => {
+        match blobs::document_file(state, &job.user_id, job.doc()).await? {
+            Some(path) if path.exists() => {
                 found = Some(path);
                 break;
             }
-            Ok(Some(_)) => {}
-            Ok(None) => return Err(NoOutput::End(Outcome::Fail("This document has no file.".into()))),
-            Err(e) => return retry(format!("Margin could not read its database ({e}).")),
+            Some(_) => {}
+            None => return Err(JobError::Fail("This document has no file.".into())),
         }
     }
-    let Some(path) = found else { return Err(NoOutput::End(Outcome::Fail("The file of this document is missing.".into()))) };
+    let Some(path) = found else { return Err(JobError::Fail("The file of this document is missing.".into())) };
     let doc = job.doc();
 
     let exe = match std::env::current_exe() {
@@ -183,7 +200,7 @@ async fn read_pdf(state: &AppState, config: &Config, job: &Job) -> Result<PdfOut
             return retry("The file of this document is missing.".into());
         }
         tracing::warn!("the PDF reader could not read document {doc}: it {why}");
-        return Err(NoOutput::Unreadable(match out.status {
+        return Ok(Reading::Unreadable(match out.status {
             None => "timed out".into(),
             Some(status) if !status.success() => format!("no text ({status})"),
             Some(_) => "output not valid".into(),
@@ -195,7 +212,7 @@ async fn read_pdf(state: &AppState, config: &Config, job: &Job) -> Result<PdfOut
     if let Some(note) = parsed.note() {
         tracing::warn!("the PDF reader could not read all of document {doc}: {note}");
     }
-    Ok(parsed)
+    Ok(Reading::Text(parsed))
 }
 
 /// What a child process printed, also if it was stopped.
@@ -235,61 +252,47 @@ async fn read_output(mut child: tokio::process::Child, time: StdDuration) -> std
 fn parse_output(stdout: &[u8]) -> Option<PdfOutput> {
     let mut lines = stdout.split_inclusive(|b| *b == b'\n').filter_map(|line| line.strip_suffix(b"\n"));
     let mut parsed: PdfOutput = serde_json::from_slice(lines.next()?).ok()?;
-    parsed.view = lines.next().and_then(|line| serde_json::from_slice(line).ok()).unwrap_or_default();
-    parsed.view.html = parsed.view.html.map(|html| db::clean(parser::sanitize_pdf_text(&html)));
+    let view: PdfView = lines.next().and_then(|line| serde_json::from_slice(line).ok()).unwrap_or_default();
+    parsed.view = view.into();
     Some(parsed)
 }
 
-pub(super) async fn extract_pdf(state: &AppState, config: &Config, job: &Job) -> Outcome {
-    let title = match live_doc(state, job.doc()).await {
-        Ok(Some((_, title))) => title,
-        Ok(None) => return Outcome::Done(Some("the document was deleted".into())),
-        Err(e) => return Outcome::Retry(format!("Margin could not read its database ({e}).")),
-    };
-    let parsed = match read_pdf(state, config, job).await {
-        Ok(p) => p,
-        Err(NoOutput::End(outcome)) => return outcome,
-        Err(NoOutput::Unreadable(note)) => return pdf_without_text(state, job, &note).await,
+pub(super) async fn extract_pdf(state: &AppState, config: &Config, job: &Job) -> JobResult {
+    let Some((_, title)) = live_doc(state, job.doc()).await? else { return Ok(Some("the document was deleted".into())) };
+    let parsed = match read_pdf(state, config, job).await? {
+        Reading::Text(p) => p,
+        Reading::Unreadable(note) => return pdf_without_text(state, job, &note).await,
     };
     let parsed = PdfOutput {
         title: parsed.title.map(db::clean).filter(|t| !t.is_empty()),
         text: cap_text(db::clean(parsed.text), MAX_PDF_TEXT),
         ..parsed
     };
-    match store_pdf_text(state, job, &title, parsed).await {
-        Ok(note) => Outcome::Done(note),
-        Err(e) => Outcome::Retry(format!("Margin could not store the text ({e}).")),
-    }
+    store_pdf_text(state, job, &title, parsed).await
 }
 
 /// Makes the text view of a PDF that is ready, and its search text again. Also in the Trash, so that it is there after a restore.
-pub(super) async fn reflow_pdf(state: &AppState, config: &Config, job: &Job) -> Outcome {
-    let (view, search, note) = match read_pdf(state, config, job).await {
-        Ok(p) => {
+pub(super) async fn reflow_pdf(state: &AppState, config: &Config, job: &Job) -> JobResult {
+    let (view, search, note) = match read_pdf(state, config, job).await? {
+        Reading::Text(p) => {
             let note = p.note();
             // A text with holes is not better than the one that is there.
             let search = (p.failed_pages == 0).then(|| cap_text(db::clean(p.text), MAX_PDF_TEXT));
             (p.view, search, note)
         }
-        Err(NoOutput::End(outcome)) => return outcome,
-        Err(NoOutput::Unreadable(note)) => (PdfView::default(), None, Some(note)),
+        Reading::Unreadable(note) => (SafeView::default(), None, Some(note)),
     };
-    let store = async {
-        let mut tx = change_with_result(state, job).await?;
-        if lock_title(&mut tx, job.doc()).await?.is_none() {
-            return Ok(());
-        }
-        let stored = store_reflow(&mut tx, &job.user_id, job.doc(), view.html.as_deref(), &view.state).await?;
-        if let Some(text) = search.filter(|_| stored != Stored::TooShort) {
-            store_search_text(&mut tx, &job.user_id, job.doc(), &text).await?;
-        }
-        complete(&mut tx, job.id, note.as_deref(), Utc::now()).await?;
-        tx.commit().await
-    };
-    match store.await {
-        Ok(()) => Outcome::Done(note),
-        Err(e) => Outcome::Retry(format!("Margin could not store the text ({e}).")),
+    let mut tx = change_with_result(state, job).await?;
+    if lock_title(&mut tx, job.doc()).await?.is_none() {
+        return Ok(note);
     }
+    let stored = store_reflow(&mut tx, &job.user_id, job.doc(), view.html.as_ref(), &view.state).await?;
+    if let Some(text) = search.filter(|_| stored != Stored::TooShort) {
+        store_search_text(&mut tx, &job.user_id, job.doc(), &text).await?;
+    }
+    complete(&mut tx, job.id, note.as_deref(), Utc::now()).await?;
+    tx.commit().await?;
+    Ok(note)
 }
 
 /// What `store_reflow` did.
@@ -322,16 +325,20 @@ fn much_shorter(new: &str, old: &str) -> bool {
 /// offsets of such a highlight are into the text, so then it stays as it is. The places of the user stay too: they are places in the
 /// pages. The document must be locked, as `create_highlight` does it, so that no highlight comes in between.
 /// A failure or a much shorter text never takes a text away, but it counts as the attempt of this version.
+///
+/// This does not go through `text::replace`, because the rules are other ones: the places stay, the search text and the number of words are
+/// from another source (`store_search_text`), a text that is the same keeps what a job said about it, and nothing here is a change of
+/// the user, so `updated_at` stays.
 pub(super) async fn store_reflow(
     conn: &mut PgConnection,
     user: &UserId,
     id: &str,
-    html: Option<&str>,
+    html: Option<&SafeHtml>,
     state: &str,
 ) -> sqlx::Result<Stored> {
     let state = if matches!(state, "done" | "truncated" | "none") { state } else { "failed" };
     let has_text = |state: &str| matches!(state, "done" | "truncated");
-    let html = html.unwrap_or("");
+    let html = html.map_or("", SafeHtml::as_str);
     // Also for a document whose text stays: its search text was tried.
     sqlx::query("UPDATE documents SET pdf_search_version = $1 WHERE id = $2 AND user_id = $3 AND category = 'pdf'")
         .bind(reflow::REFLOW_VERSION)
@@ -421,7 +428,7 @@ pub async fn store_view_for_test(state: &AppState, user: &str, id: &str, html: &
     let user = UserId::from(user);
     let mut tx = db::change(state, &user).await.unwrap();
     lock_title(&mut tx, id).await.unwrap();
-    store_reflow(&mut tx, &user, id, Some(html), "done").await.unwrap();
+    store_reflow(&mut tx, &user, id, Some(&parser::sanitize_pdf_text(html)), "done").await.unwrap();
     tx.commit().await.unwrap();
 }
 
@@ -464,7 +471,12 @@ async fn old_pdfs(state: &AppState) -> sqlx::Result<Vec<OldPdf>> {
          WHERE category = 'pdf' AND status = 'ready'
             AND (pdf_text IS NULL OR {OLD_TEXT} OR (coalesce(pdf_text_version, 0) < $1 AND coalesce(pdf_search_version, 0) < $1)) ORDER BY last_opened_at DESC NULLS LAST, saved_at DESC, id"
     );
-    sqlx::query_as(AssertSqlSafe(sql)).bind(reflow::REFLOW_VERSION).bind(REFLOW_PDF).bind(EXTRACT_PDF).fetch_all(&state.db).await
+    sqlx::query_as(AssertSqlSafe(sql))
+        .bind(reflow::REFLOW_VERSION)
+        .bind(JobKind::ReflowPdf.as_str())
+        .bind(JobKind::ExtractPdf.as_str())
+        .fetch_all(&state.db)
+        .await
 }
 
 /// Those of `pdfs` whose file is there. A disk can be slow, so this does not run on the threads that answer requests.
@@ -506,7 +518,8 @@ pub async fn enqueue_old_pdfs(state: &AppState, now: DateTime<Utc>) -> sqlx::Res
     }
     for (user, with, without) in users.into_values() {
         if !with.is_empty() {
-            enqueue_many(&mut *state.db.acquire().await?, &user, REFLOW_PDF, &with, &vec![None; with.len()], PRIORITY_OLD, now).await?;
+            enqueue_many(&mut *state.db.acquire().await?, &user, JobKind::ReflowPdf, &with, &vec![None; with.len()], PRIORITY_OLD, now)
+                .await?;
             done.queued += with.len();
         }
         if !without.is_empty() {
@@ -581,8 +594,8 @@ pub async fn hurry_pdf_text(
         .bind(PRIORITY_NORMAL)
         .bind(id)
         .bind(user)
-        .bind(REFLOW_PDF)
-        .bind(EXTRACT_PDF)
+        .bind(JobKind::ReflowPdf.as_str())
+        .bind(JobKind::ExtractPdf.as_str())
         .execute(&mut *conn)
         .await?;
     if waits.rows_affected() > 0 {
@@ -598,17 +611,17 @@ pub async fn hurry_pdf_text(
     if !there {
         return Ok(TextJob::NoFile);
     }
-    enqueue(conn, user, REFLOW_PDF, id, None, now).await?;
+    enqueue(conn, user, JobKind::ReflowPdf, id, None, now).await?;
     Ok(TextJob::Waits)
 }
 
 /// Stores the text of a PDF, and the end of the job in the same transaction. Returns the note of the job.
-async fn store_pdf_text(state: &AppState, job: &Job, title: &str, text: PdfOutput) -> sqlx::Result<Option<String>> {
+async fn store_pdf_text(state: &AppState, job: &Job, title: &str, text: PdfOutput) -> JobResult {
     let note = text.note();
     let mut tx = change_with_result(state, job).await?;
     let Some(current) = lock_title(&mut tx, job.doc()).await? else { return Ok(Some("the document was deleted".into())) };
     // The title from the PDF replaces the file name, but not a title that the user changed.
-    let keep = job.payload.as_ref().is_some_and(|p| p["keep_title"] == true);
+    let keep = job.payload::<ReadPayload>().keep_title == Some(true);
     let unchanged = !keep && job.first_title().map_or(current == title, |f| f == current);
     let new_title = match &text.title {
         Some(t) if unchanged => t.clone(),
@@ -628,28 +641,23 @@ async fn store_pdf_text(state: &AppState, job: &Job, title: &str, text: PdfOutpu
         .fetch_one(&mut *tx)
         .await?;
     db::index_doc(&mut tx, job.doc(), &title, author.as_deref(), &text.text).await?;
-    store_reflow(&mut tx, &job.user_id, job.doc(), text.view.html.as_deref(), &text.view.state).await?;
+    store_reflow(&mut tx, &job.user_id, job.doc(), text.view.html.as_ref(), &text.view.state).await?;
     complete(&mut tx, job.id, note.as_deref(), Utc::now()).await?;
     tx.commit().await?;
     Ok(note)
 }
 
 /// A PDF whose text could not be read is still readable. Only its search text is missing.
-async fn pdf_without_text(state: &AppState, job: &Job, note: &str) -> Outcome {
-    let store = async {
-        let mut tx = change_with_result(state, job).await?;
-        sqlx::query("UPDATE documents SET status = 'ready', error = NULL, updated_at = $1 WHERE id = $2")
-            .bind(db::now())
-            .bind(job.doc())
-            .execute(&mut *tx)
-            .await?;
-        store_reflow(&mut tx, &job.user_id, job.doc(), None, "failed").await?;
-        tx.commit().await
-    };
-    match store.await {
-        Ok(()) => Outcome::Done(Some(note.to_string())),
-        Err(e) => Outcome::Retry(format!("Margin could not store the document ({e}).")),
-    }
+async fn pdf_without_text(state: &AppState, job: &Job, note: &str) -> JobResult {
+    let mut tx = change_with_result(state, job).await?;
+    sqlx::query("UPDATE documents SET status = 'ready', error = NULL, updated_at = $1 WHERE id = $2")
+        .bind(db::now())
+        .bind(job.doc())
+        .execute(&mut *tx)
+        .await?;
+    store_reflow(&mut tx, &job.user_id, job.doc(), None, "failed").await?;
+    tx.commit().await?;
+    Ok(Some(note.to_string()))
 }
 
 #[cfg(test)]

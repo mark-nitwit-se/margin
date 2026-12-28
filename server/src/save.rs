@@ -11,7 +11,6 @@ use axum::http::StatusCode;
 use axum::Json;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 use sqlx::{AssertSqlSafe, PgConnection};
 
 /// The largest request with a PDF.
@@ -232,13 +231,13 @@ async fn save_page(
                     user,
                     &id,
                     &page.html,
-                    &jobs::of_new_document(jobs::supplied_payload(Some(title), page.from_token), &location),
+                    &jobs::supplied_payload(Some(title), page.from_token, Some(&location)),
                     now,
                 )
                 .await?
             }
             None => {
-                jobs::enqueue(&mut tx, user, jobs::FETCH_ARTICLE, &id, Some(&jobs::of_new_document(json!({}), &location)), now).await?;
+                jobs::enqueue(&mut tx, user, jobs::JobKind::FetchArticle, &id, Some(&jobs::new_link_payload(&location)), now).await?;
             }
         }
         id
@@ -302,7 +301,7 @@ pub(crate) async fn upload_document(State(state): State<AppState>, user: User, m
         .execute(&mut *tx)
         .await?;
         db::index_doc(&mut tx, &id, &title, None, "").await?;
-        jobs::enqueue(&mut tx, &user.id, jobs::EXTRACT_PDF, &id, Some(&jobs::pdf_payload(&title)), now).await?;
+        jobs::enqueue(&mut tx, &user.id, jobs::JobKind::ExtractPdf, &id, Some(&jobs::title_payload(&title)), now).await?;
         let doc = load_doc(&mut tx, &user.id, &id, false).await?;
         tx.commit().await?;
         state.jobs.notify_one();
@@ -331,13 +330,13 @@ async fn enqueue_supplied(tx: &mut PgConnection, user: &UserId, id: &str, url: &
         db::reindex_doc(tx, id).await?;
     }
     let provisional = title.or_else(|| imported.then_some(current));
-    jobs::enqueue_html(tx, user, id, &page.html, &jobs::supplied_payload(provisional.as_deref(), page.from_token), Utc::now()).await
+    jobs::enqueue_html(tx, user, id, &page.html, &jobs::supplied_payload(provisional.as_deref(), page.from_token, None), Utc::now()).await
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crate::testdb::{futures_all, Api};
+    use serde_json::json;
 
     #[tokio::test(flavor = "multi_thread")]
     async fn the_same_link_saved_many_times_at_once_is_one_document() {

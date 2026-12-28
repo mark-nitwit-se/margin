@@ -1,6 +1,6 @@
 //! The rows of the queue: what adds a job, takes one, and records how it ended. The rules are in the comment of the module `jobs`.
 
-use super::{Job, FETCH_ARTICLE, FETCH_IMAGES, MAX_ATTEMPTS, PRIORITY_IMAGES_LOW, PRIORITY_LOW, PRIORITY_NORMAL, READ_HTML};
+use super::{Job, JobKind, MAX_ATTEMPTS, PRIORITY_IMAGES_LOW, PRIORITY_LOW, PRIORITY_NORMAL};
 use crate::auth::UserId;
 use crate::images;
 use chrono::{DateTime, Duration, Utc};
@@ -18,7 +18,7 @@ pub enum Target<'a> {
 pub async fn enqueue(
     conn: &mut PgConnection,
     user: &UserId,
-    kind: &str,
+    kind: JobKind,
     doc_id: &str,
     payload: Option<&Value>,
     now: DateTime<Utc>,
@@ -30,7 +30,7 @@ pub async fn enqueue(
 pub async fn enqueue_with(
     conn: &mut PgConnection,
     user: &UserId,
-    kind: &str,
+    kind: JobKind,
     target: Target<'_>,
     payload: Option<&Value>,
     priority: i64,
@@ -44,7 +44,7 @@ pub async fn enqueue_with(
         "INSERT INTO jobs (kind, doc_id, feed_id, priority, status, attempts, payload, run_after, created_at, user_id)
          VALUES ($1, $2, $3, $4, 'queued', 0, $5, $6, $6, $7) RETURNING id",
     )
-    .bind(kind)
+    .bind(kind.as_str())
     .bind(doc_id)
     .bind(feed_id)
     .bind(priority)
@@ -64,7 +64,7 @@ pub async fn enqueue_html(
     payload: &Value,
     now: DateTime<Utc>,
 ) -> sqlx::Result<()> {
-    let job = enqueue(&mut *conn, user, READ_HTML, doc_id, Some(payload), now).await?;
+    let job = enqueue(&mut *conn, user, JobKind::ReadHtml, doc_id, Some(payload), now).await?;
     sqlx::query("INSERT INTO supplied_html (job_id, html) VALUES ($1, $2)").bind(job).bind(html).execute(conn).await?;
     Ok(())
 }
@@ -83,14 +83,14 @@ pub async fn enqueue_articles(
     payloads: &[Option<Value>],
     now: DateTime<Utc>,
 ) -> sqlx::Result<()> {
-    enqueue_many(conn, user, FETCH_ARTICLE, ids, payloads, PRIORITY_LOW, now).await
+    enqueue_many(conn, user, JobKind::FetchArticle, ids, payloads, PRIORITY_LOW, now).await
 }
 
 /// Adds a job of this kind for each document, in this order.
 pub async fn enqueue_many(
     conn: &mut PgConnection,
     user: &UserId,
-    kind: &str,
+    kind: JobKind,
     ids: &[String],
     payloads: &[Option<Value>],
     priority: i64,
@@ -100,7 +100,7 @@ pub async fn enqueue_many(
         "INSERT INTO jobs (kind, doc_id, priority, payload, run_after, created_at, user_id)
          SELECT $1, id, $2, payload, $3, $3, $6 FROM unnest($4::text[], $5::jsonb[]) WITH ORDINALITY AS n (id, payload, place) ORDER BY place",
     )
-    .bind(kind)
+    .bind(kind.as_str())
     .bind(priority)
     .bind(now)
     .bind(ids)
@@ -134,7 +134,14 @@ pub async fn enqueue_images(
     now: DateTime<Utc>,
 ) -> sqlx::Result<u64> {
     let sql = format!("{ADD_IMAGE_JOBS} WHERE {NEEDS_IMAGES} AND d.id = ANY ($5) ORDER BY d.saved_at DESC, d.id");
-    let done = sqlx::query(AssertSqlSafe(sql)).bind(FETCH_IMAGES).bind(user).bind(priority).bind(now).bind(ids).execute(conn).await?;
+    let done = sqlx::query(AssertSqlSafe(sql))
+        .bind(JobKind::FetchImages.as_str())
+        .bind(user)
+        .bind(priority)
+        .bind(now)
+        .bind(ids)
+        .execute(conn)
+        .await?;
     Ok(done.rows_affected())
 }
 
@@ -151,7 +158,7 @@ pub async fn enqueue_images_of_new_text(
         "{ADD_IMAGE_JOBS} WHERE d.id = $5 AND d.user_id = $2 AND d.location != 'feed' AND strpos(d.content_html, '<img ') > 0
             AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.doc_id = d.id AND j.kind = $1 AND j.status IN ('queued', 'running'))"
     );
-    sqlx::query(AssertSqlSafe(sql)).bind(FETCH_IMAGES).bind(user).bind(priority).bind(now).bind(id).execute(conn).await?;
+    sqlx::query(AssertSqlSafe(sql)).bind(JobKind::FetchImages.as_str()).bind(user).bind(priority).bind(now).bind(id).execute(conn).await?;
     Ok(())
 }
 
@@ -159,7 +166,13 @@ pub async fn enqueue_images_of_new_text(
 /// many, so they go after everything else. Take `Lock::ManyDocuments` first, so that two of these add no job twice.
 pub async fn enqueue_missing_images(conn: &mut PgConnection, user: &UserId, now: DateTime<Utc>) -> sqlx::Result<u64> {
     let sql = format!("{ADD_IMAGE_JOBS} WHERE {NEEDS_IMAGES} AND d.deleted_at IS NULL ORDER BY d.saved_at DESC, d.id");
-    let done = sqlx::query(AssertSqlSafe(sql)).bind(FETCH_IMAGES).bind(user).bind(PRIORITY_IMAGES_LOW).bind(now).execute(conn).await?;
+    let done = sqlx::query(AssertSqlSafe(sql))
+        .bind(JobKind::FetchImages.as_str())
+        .bind(user)
+        .bind(PRIORITY_IMAGES_LOW)
+        .bind(now)
+        .execute(conn)
+        .await?;
     Ok(done.rows_affected())
 }
 
@@ -170,7 +183,7 @@ pub async fn count_missing_images(conn: &mut PgConnection, user: &UserId) -> sql
         "SELECT (SELECT count(*) FROM documents d WHERE {NEEDS_IMAGES} AND d.deleted_at IS NULL),
             (SELECT count(*) FROM jobs WHERE user_id = $2 AND kind = $1 AND status IN ('queued', 'running'))"
     );
-    sqlx::query_as(AssertSqlSafe(sql)).bind(FETCH_IMAGES).bind(user).fetch_one(conn).await
+    sqlx::query_as(AssertSqlSafe(sql)).bind(JobKind::FetchImages.as_str()).bind(user).fetch_one(conn).await
 }
 
 /// Adds the job of each of these documents again after a restore from the Trash, if the job came by while the document was
@@ -188,7 +201,7 @@ pub async fn enqueue_images_again(
          ORDER BY d.saved_at DESC, d.id"
     );
     sqlx::query(AssertSqlSafe(sql))
-        .bind(FETCH_IMAGES)
+        .bind(JobKind::FetchImages.as_str())
         .bind(user)
         .bind(priority)
         .bind(now)

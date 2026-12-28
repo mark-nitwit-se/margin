@@ -337,6 +337,22 @@ async fn a_feed_item_that_moves_to_the_library_gets_its_jobs() {
 
 /// The same as the restore of one document does, for each document.
 #[tokio::test(flavor = "multi_thread")]
+async fn a_restore_reads_the_pdfs_before_the_articles() {
+    let t = Setup::new().await;
+    t.s.db.run("DELETE FROM documents").await;
+    t.s.db
+        .run(
+            "INSERT INTO documents (user_id, id, url, title, category, status, deleted_at, saved_at, updated_at) VALUES
+        ('a', 'article', 'https://x.example.com/1', 'A', 'article', 'processing', now(), '2026-01-01', now()),
+        ('a', 'pdf', 'https://x.example.com/2', 'P', 'pdf', 'processing', now(), '2026-01-02', now())",
+        )
+        .await;
+    t.bulk(json!({ "list": { "location": "trash" } }), json!({ "restore": true })).await;
+    let order: Vec<String> = sqlx::query_scalar("SELECT doc_id FROM jobs ORDER BY id").fetch_all(&t.s.db.pool).await.unwrap();
+    assert_eq!(order, ["pdf", "article"]);
+}
+
+#[tokio::test]
 async fn a_restore_adds_the_jobs_that_were_lost_in_the_trash() {
     let t = Setup::new().await;
     t.s.db.run("DELETE FROM documents").await;

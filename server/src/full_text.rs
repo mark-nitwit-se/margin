@@ -8,11 +8,12 @@
 //! The document can be read all the time. Its `status` and `error` are not part of this.
 
 use crate::auth::UserId;
-use crate::jobs::{self, Job, Outcome};
+use crate::jobs::{self, Job, JobError, JobResult};
 use crate::parser::Parsed;
+use crate::text::{self, Becomes, Found, Metadata, NewText, Progress, ReadFrom};
 use crate::{db, images, AppState};
 use chrono::{DateTime, Utc};
-use sqlx::{AssertSqlSafe, PgConnection};
+use sqlx::PgConnection;
 
 /// The page replaces the text of the feed only if it has this many times the words, and this many words more. A feed
 /// with the full text keeps it, and so does a summary when the page is only a notice about cookies or a subscription.
@@ -54,7 +55,7 @@ pub async fn ask(
     .bind(user)
     .bind(ids)
     .bind(from)
-    .bind(jobs::FETCH_FULL_TEXT)
+    .bind(jobs::JobKind::FetchFullText.as_str())
     .bind(priority)
     .bind(now)
     .execute(conn)
@@ -82,7 +83,7 @@ pub async fn ask_after_restore(conn: &mut PgConnection, user: &UserId, ids: &[St
     )
     .bind(ids)
     .bind(user)
-    .bind(jobs::FETCH_FULL_TEXT)
+    .bind(jobs::JobKind::FetchFullText.as_str())
     .bind(DELETED)
     .fetch_all(&mut *conn)
     .await?;
@@ -99,28 +100,23 @@ struct Page {
 }
 
 /// The `fetch_full_text` job.
-pub async fn run(state: &AppState, job: &Job) -> Outcome {
-    let row: sqlx::Result<Option<(Option<String>, bool)>> = sqlx::query_as(
+pub async fn run(state: &AppState, job: &Job) -> JobResult {
+    let row: Option<(Option<String>, bool)> = sqlx::query_as(
         "SELECT url, deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM highlights h WHERE h.doc_id = d.id) FROM documents d
          WHERE id = $1 AND user_id = $2 AND full_text = 'pending'",
     )
     .bind(job.doc())
     .bind(&job.user_id)
     .fetch_optional(&state.db)
-    .await;
-    let (url, wanted) = match row {
-        Ok(Some(r)) => r,
-        Ok(None) => return Outcome::Done(Some("nothing waits for this page".into())),
-        Err(e) => return Outcome::Retry(format!("Margin could not read its database ({e}).")),
-    };
+    .await?;
+    let Some((url, wanted)) = row else { return Ok(Some("nothing waits for this page".into())) };
     // `store` looks at the highlights and the Trash again. This only saves a request that has no use.
     let page = if wanted {
-        let Some(url) = url else { return Outcome::Fail("This document has no address.".into()) };
-        let parsed = match jobs::read_page(state, &url).await {
-            Ok(jobs::Read::Page(article)) => Some(article.parsed),
+        let Some(url) = url else { return Err(JobError::Fail("This document has no address.".into())) };
+        let parsed = match jobs::read_page(state, &url).await? {
+            jobs::Read::Page(article) => Some(article.parsed),
             // The item keeps the text of the feed. It is what the user reads now, and nobody asked for a file of any size.
-            Ok(jobs::Read::Pdf(_)) => None,
-            Err(outcome) => return outcome,
+            jobs::Read::Pdf(_) => None,
         };
         // Parsing is CPU work, and it runs off the async threads.
         let read =
@@ -128,28 +124,25 @@ pub async fn run(state: &AppState, job: &Job) -> Outcome {
                 .await;
         match read {
             Ok(page) => page,
-            Err(_) => return Outcome::Fail("Margin could not find an article on this page.".into()),
+            Err(_) => return Err(JobError::Fail("Margin could not find an article on this page.".into())),
         }
     } else {
         None
     };
-    match store(state, job, page).await {
-        Ok(note) => Outcome::Done(Some(note)),
-        Err(e) => Outcome::Retry(format!("Margin could not store the page ({e}).")),
-    }
+    store(state, job, page).await.map(Some)
 }
 
 /// Decides between the page and the text of the feed, and ends the job in the same transaction. Returns the note of the job.
-async fn store(state: &AppState, job: &Job, page: Option<Page>) -> sqlx::Result<String> {
+async fn store(state: &AppState, job: &Job, page: Option<Page>) -> Result<String, JobError> {
     let mut tx = jobs::change_with_result(state, job).await?;
-    let row: Option<(String, i64, bool)> = sqlx::query_as(
-        "SELECT title, word_count, deleted_at IS NOT NULL FROM documents WHERE id = $1 AND user_id = $2 AND full_text = 'pending' FOR NO KEY UPDATE",
+    let row: Option<(i64, bool)> = sqlx::query_as(
+        "SELECT word_count, deleted_at IS NOT NULL FROM documents WHERE id = $1 AND user_id = $2 AND full_text = 'pending' FOR NO KEY UPDATE",
     )
     .bind(job.doc())
     .bind(&job.user_id)
     .fetch_optional(&mut *tx)
     .await?;
-    let Some((title, feed_words, deleted)) = row else { return Ok(DELETED.into()) };
+    let Some((feed_words, deleted)) = row else { return Ok(DELETED.into()) };
     // A statement of its own, after the lock: it has to see a highlight that was made while this waited for the lock.
     let highlighted: bool =
         sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM highlights WHERE doc_id = $1)").bind(job.doc()).fetch_one(&mut *tx).await?;
@@ -167,7 +160,7 @@ async fn store(state: &AppState, job: &Job, page: Option<Page>) -> sqlx::Result<
         let words = page.as_ref().map_or(0, |p| p.parsed.word_count);
         let note = format!("{words} words on the page, {feed_words} in the feed");
         match page.filter(|p| is_better(words, feed_words) && is_text(&p.parsed)) {
-            Some(page) => replace(&mut tx, job, &title, page, now).await?,
+            Some(page) => replace(&mut tx, job, page, now).await?,
             None => {
                 set_state(&mut tx, job, Some("kept")).await?;
                 jobs::enqueue_images(&mut tx, &job.user_id, &ids, job.image_priority(), now).await?;
@@ -191,29 +184,23 @@ async fn set_state(conn: &mut PgConnection, job: &Job, to: Option<&str>) -> sqlx
 }
 
 /// Puts the page in the place of the text of the feed. The title of the feed stays.
-async fn replace(conn: &mut PgConnection, job: &Job, title: &str, page: Page, now: DateTime<Utc>) -> sqlx::Result<()> {
+async fn replace(conn: &mut PgConnection, job: &Job, page: Page, now: DateTime<Utc>) -> sqlx::Result<()> {
     let Page { parsed, images } = page;
-    // The progress is a fraction of the length of the text, and the length is a different one now.
-    let sql = format!(
-        "UPDATE documents SET content_html = $1, from_token = FALSE, read_from = NULL, read_from_key = NULL, word_count = $2, {}, {}, {}, full_text = 'done', reading_progress = 0, furthest_progress = 0, updated_at = $6,
-            organized_at = NULL, organize_version = NULL
-         WHERE id = $7 AND user_id = $8 RETURNING author",
-        db::unless_edited("excerpt", "$3"),
-        db::unless_edited("image_url", "coalesce(image_url, $4)"),
-        db::unless_edited("author", "coalesce(author, $5)"),
-    );
-    let author: Option<String> = sqlx::query_scalar(AssertSqlSafe(sql))
-        .bind(db::clean(parsed.content_html))
-        .bind(parsed.word_count)
-        .bind(parsed.excerpt.map(db::clean))
-        .bind(parsed.image_url.map(db::clean))
-        .bind(parsed.author.map(db::clean))
-        .bind(db::now())
-        .bind(job.doc())
-        .bind(&job.user_id)
-        .fetch_one(&mut *conn)
-        .await?;
-    db::index_doc(&mut *conn, job.doc(), title, author.as_deref(), &db::clean(parsed.content_text)).await?;
+    let new = NewText {
+        html: parsed.content_html,
+        text: parsed.content_text,
+        from_token: false,
+        read_from: ReadFrom::Clear,
+        progress: Progress::Reset,
+        becomes: Becomes::FullArticle,
+        metadata: Metadata {
+            excerpt: Found::Set(parsed.excerpt),
+            image_url: Found::IfEmpty(parsed.image_url),
+            author: Found::IfEmpty(parsed.author),
+            ..Default::default()
+        },
+    };
+    text::replace(&mut *conn, &job.user_id, job.doc(), new).await?;
     // The summary can have copies of its images already. Those that are not in the page are of no use any more.
     let images: Vec<String> = images.into_iter().map(db::clean).collect();
     sqlx::query("DELETE FROM document_images WHERE doc_id = $1 AND user_id = $2 AND url != ALL ($3)")
@@ -240,7 +227,7 @@ pub async fn settle_lost(conn: &mut PgConnection) -> sqlx::Result<usize> {
             AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.doc_id = d.id AND j.kind = $1 AND j.status IN ('queued', 'running'))
          RETURNING d.id, d.user_id",
     )
-    .bind(jobs::FETCH_FULL_TEXT)
+    .bind(jobs::JobKind::FetchFullText.as_str())
     .fetch_all(&mut *conn)
     .await?;
     for (id, user) in &lost {

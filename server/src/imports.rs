@@ -396,7 +396,7 @@ async fn store_links(
             }
             None => {
                 from_web.push(id.clone());
-                web_payloads.push(title.as_deref().map(jobs::article_payload));
+                web_payloads.push(title.as_deref().map(jobs::title_payload));
             }
         }
         titles.push(title.unwrap_or_else(|| it.url.clone()));
@@ -444,7 +444,7 @@ async fn store_links(
         .execute(&mut *tx)
         .await?;
     db::index_titles(tx, &ids, &titles).await?;
-    jobs::enqueue_many(tx, user, jobs::IMPORT_CONTENT, &from_zip, &zip_payloads, jobs::PRIORITY_LOW, now).await?;
+    jobs::enqueue_many(tx, user, jobs::JobKind::ImportContent, &from_zip, &zip_payloads, jobs::PRIORITY_LOW, now).await?;
     jobs::enqueue_articles(tx, user, &from_web, &web_payloads, now).await?;
     Ok(Part { links: links.len() as u64, late: (all - links.len()) as u64, with_content: from_zip.len() as u64 })
 }
@@ -472,7 +472,7 @@ async fn store_feeds(tx: &mut PgConnection, import: &NewImport, feeds: &[usize],
         .await?;
         if done.rows_affected() == 1 {
             added += 1;
-            jobs::enqueue_with(tx, user, jobs::REFRESH_FEED, jobs::Target::Feed(&id), None, jobs::PRIORITY_FEED, now).await?;
+            jobs::enqueue_with(tx, user, jobs::JobKind::RefreshFeed, jobs::Target::Feed(&id), None, jobs::PRIORITY_FEED, now).await?;
         }
     }
     Ok(added)
@@ -542,9 +542,9 @@ pub(crate) async fn retry_import_failed(State(state): State<AppState>, user: Use
     let now = Utc::now();
     let (ids, payloads): (Vec<String>, Vec<Option<Value>>) =
         files.into_iter().map(|(id, title, url, _)| (id, Some(jobs::imported_pdf_payload(&title, url.as_deref())))).unzip();
-    jobs::enqueue_many(&mut tx, &user.id, jobs::EXTRACT_PDF, &ids, &payloads, jobs::PRIORITY_LOW, now).await?;
+    jobs::enqueue_many(&mut tx, &user.id, jobs::JobKind::ExtractPdf, &ids, &payloads, jobs::PRIORITY_LOW, now).await?;
     let (ids, payloads): (Vec<String>, Vec<Option<Value>>) =
-        pages.into_iter().map(|(id, title, ..)| (id, Some(jobs::article_payload(&title)))).unzip();
+        pages.into_iter().map(|(id, title, ..)| (id, Some(jobs::title_payload(&title)))).unzip();
     jobs::enqueue_articles(&mut tx, &user.id, &ids, &payloads, now).await?;
     tx.commit().await?;
     state.jobs.notify_one();

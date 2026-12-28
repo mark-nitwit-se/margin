@@ -254,7 +254,7 @@ async fn a_second_run_fetches_only_what_is_missing() {
     let id = t.save(&t.token, "/page").await;
     t.work().await;
     sqlx::query("DELETE FROM document_images WHERE url LIKE '%/b.jpg'").execute(&t.s.db.pool).await.unwrap();
-    jobs::enqueue(&mut t.s.db.pool.acquire().await.unwrap(), &UserId::from("a"), jobs::FETCH_IMAGES, &id, None, chrono::Utc::now())
+    jobs::enqueue(&mut t.s.db.pool.acquire().await.unwrap(), &UserId::from("a"), jobs::JobKind::FetchImages, &id, None, chrono::Utc::now())
         .await
         .unwrap();
     t.work().await;
@@ -434,9 +434,16 @@ async fn a_very_long_address() {
         .execute(&t.s.db.pool)
         .await
         .unwrap();
-    jobs::enqueue(&mut t.s.db.pool.acquire().await.unwrap(), &UserId::from("a"), jobs::FETCH_IMAGES, "long", None, chrono::Utc::now())
-        .await
-        .unwrap();
+    jobs::enqueue(
+        &mut t.s.db.pool.acquire().await.unwrap(),
+        &UserId::from("a"),
+        jobs::JobKind::FetchImages,
+        "long",
+        None,
+        chrono::Utc::now(),
+    )
+    .await
+    .unwrap();
     t.work().await;
     assert_eq!(t.job("long").await.unwrap().1.as_deref(), Some("1 of 1 images stored"));
 }

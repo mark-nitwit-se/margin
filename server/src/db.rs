@@ -123,7 +123,7 @@ pub fn clean_or_none(s: impl Into<String>) -> Option<String> {
 
 /// For the `SET` of an `UPDATE documents`: gives a column the value of this SQL expression, unless the user edited the column.
 /// Every write that is not an edit by the user needs it, for the columns in `edited_fields`.
-pub fn unless_edited(column: &'static str, value: &'static str) -> String {
+pub fn unless_edited(column: &'static str, value: &str) -> String {
     format!("{column} = CASE WHEN '{column}' = ANY (edited_fields) THEN {column} ELSE {value} END")
 }
 

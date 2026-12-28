@@ -2,7 +2,11 @@ use super::*;
 use crate::jobs::queue::tests::{db, t0};
 use crate::jobs::queue::{claim_next, enqueue_with, Target};
 use crate::jobs::worker::give_up;
-use crate::jobs::{imported_pdf_payload, pdf_payload, FETCH_IMAGES, PRIORITY_IMAGES_LOW};
+use crate::jobs::{imported_pdf_payload, title_payload, PRIORITY_IMAGES_LOW};
+
+fn safe(html: &str) -> SafeHtml {
+    parser::sanitize_pdf_text(html)
+}
 
 fn output(text: &str, pages: usize, failed_pages: usize) -> PdfOutput {
     PdfOutput {
@@ -10,7 +14,7 @@ fn output(text: &str, pages: usize, failed_pages: usize) -> PdfOutput {
         text: text.into(),
         pages,
         failed_pages,
-        view: PdfView { html: Some(format!("<p>{text}</p>")), state: "done".into() },
+        view: PdfView { html: Some(format!("<p>{text}</p>")), state: "done".into() }.into(),
     }
 }
 
@@ -21,15 +25,15 @@ async fn the_title_of_a_pdf_replaces_a_file_name_but_not_an_imported_title() {
     let state = crate::testdb::state(&db);
     let url = "https://x.example.com/a.pdf";
     for (title, payload, expected) in [
-        ("file name", pdf_payload("file name"), "From the PDF"),
-        ("Renamed", pdf_payload("file name"), "Renamed"),
+        ("file name", title_payload("file name"), "From the PDF"),
+        ("Renamed", title_payload("file name"), "Renamed"),
         ("From the CSV", imported_pdf_payload("From the CSV", Some(url)), "From the CSV"),
         (url, imported_pdf_payload(url, Some(url)), "From the PDF"),
     ] {
         sqlx::query("UPDATE documents SET title = $1 WHERE id = 'a'").bind(title).execute(&db.pool).await.unwrap();
         let job = {
             let conn = &mut *db.pool.acquire().await.unwrap();
-            enqueue(conn, &db.owner, EXTRACT_PDF, "a", Some(&payload), t0()).await.unwrap();
+            enqueue(conn, &db.owner, JobKind::ExtractPdf, "a", Some(&payload), t0()).await.unwrap();
             claim_next(conn, t0(), &[]).await.unwrap().unwrap()
         };
         let text = output("words", 2, 1);
@@ -55,7 +59,9 @@ async fn the_text_of_a_pdf_leaves_what_the_user_edited() {
     for (doc, expected) in [("a", ("file name", Some("Mine"), Some("Quokka"))), ("b", ("From the PDF", Some("words"), None))] {
         let job = {
             let conn = &mut *db.pool.acquire().await.unwrap();
-            enqueue(conn, &db.owner, EXTRACT_PDF, doc, Some(&pdf_payload(if doc == "a" { "file name" } else { "b" })), t0()).await.unwrap();
+            enqueue(conn, &db.owner, JobKind::ExtractPdf, doc, Some(&title_payload(if doc == "a" { "file name" } else { "b" })), t0())
+                .await
+                .unwrap();
             claim_next(conn, t0(), &[]).await.unwrap().unwrap()
         };
         store_pdf_text(&state, &job, if doc == "a" { "file name" } else { "b" }, output("words", 1, 0)).await.unwrap();
@@ -91,7 +97,7 @@ async fn a_text_view_is_made_again_only_by_a_newer_version_and_without_highlight
     let store = |html: Option<&'static str>, state: &'static str| {
         let db = &db;
         async move {
-            store_reflow(&mut db.pool.acquire().await.unwrap(), &db.owner, "a", html, state).await.unwrap();
+            store_reflow(&mut db.pool.acquire().await.unwrap(), &db.owner, "a", html.map(safe).as_ref(), state).await.unwrap();
         }
     };
     let older = || db.run("UPDATE documents SET pdf_text_version = 0 WHERE id = 'a'");
@@ -130,13 +136,13 @@ async fn a_text_view_is_made_again_only_by_a_newer_version_and_without_highlight
     // The search text can be read again, for a document that failed.
     let job = {
         let conn = &mut *db.pool.acquire().await.unwrap();
-        enqueue(conn, &db.owner, EXTRACT_PDF, "a", None, t0()).await.unwrap();
+        enqueue(conn, &db.owner, JobKind::ExtractPdf, "a", None, t0()).await.unwrap();
         claim_next(conn, t0(), &[]).await.unwrap().unwrap()
     };
     store_pdf_text(&state, &job, "a", output("words", 1, 0)).await.unwrap();
     assert_eq!(row().await.0, "<p>two</p>");
     // An article has none.
-    store_reflow(&mut db.pool.acquire().await.unwrap(), &db.owner, "b", Some("<p>x</p>"), "done").await.unwrap();
+    store_reflow(&mut db.pool.acquire().await.unwrap(), &db.owner, "b", Some(&safe("<p>x</p>")), "done").await.unwrap();
     assert_eq!(db.count("SELECT count(*) FROM documents WHERE id = 'b' AND pdf_text IS NULL AND content_html = ''").await, 1);
     let _ = std::fs::remove_dir_all(&state.data_dir);
 }
@@ -150,7 +156,7 @@ async fn a_much_shorter_text_does_not_replace_the_old_one() {
         let db = &db;
         async move {
             db.run("UPDATE documents SET category = 'pdf', content_html = '<p>0123456789</p>', pdf_text = 'done', pdf_text_version = 1, pdf_search_version = 1 WHERE id = 'a'").await;
-            let stored = store_reflow(&mut db.pool.acquire().await.unwrap(), &db.owner, "a", Some(html), "done").await.unwrap();
+            let stored = store_reflow(&mut db.pool.acquire().await.unwrap(), &db.owner, "a", Some(&safe(html)), "done").await.unwrap();
             let row: (String, i32, i32) =
                 sqlx::query_as("SELECT content_html, pdf_text_version, pdf_search_version FROM documents WHERE id = 'a'")
                     .fetch_one(&db.pool)
@@ -217,7 +223,10 @@ async fn the_search_text_of_an_old_pdf_is_made_again() {
     db.run("INSERT INTO highlights (id, doc_id, text, start_offset, end_offset, created_at, updated_at) VALUES ('t', 'a', 'x', 0, 1, now(), now())").await;
     assert_eq!(enqueue_old_pdfs(&state, t0()).await.unwrap().queued, 1);
     db.run("DELETE FROM jobs").await;
-    assert_eq!(store_reflow(&mut db.pool.acquire().await.unwrap(), &db.owner, "a", Some("<p>new</p>"), "done").await.unwrap(), Stored::Old);
+    assert_eq!(
+        store_reflow(&mut db.pool.acquire().await.unwrap(), &db.owner, "a", Some(&safe("<p>new</p>")), "done").await.unwrap(),
+        Stored::Old
+    );
     assert_eq!(enqueue_old_pdfs(&state, t0()).await.unwrap().queued, 0);
     assert_eq!(db.count("SELECT count(*) FROM documents WHERE id = 'a' AND content_html = '<p>x</p>' AND pdf_text_version = 1").await, 1);
     db.run("DELETE FROM highlights").await;
@@ -247,7 +256,7 @@ async fn old_pdfs_get_their_text_view_after_everything_else() {
     assert_eq!(enqueue_old_pdfs(&state, t0()).await.unwrap(), OldPdfs { queued: 0, no_file: 2, no_folder: false });
     assert_eq!(db.count("SELECT count(*) FROM jobs").await, 5);
     let conn = &mut *db.pool.acquire().await.unwrap();
-    enqueue_with(conn, &db.owner, FETCH_IMAGES, Target::Doc("b"), None, PRIORITY_IMAGES_LOW, t0()).await.unwrap();
+    enqueue_with(conn, &db.owner, JobKind::FetchImages, Target::Doc("b"), None, PRIORITY_IMAGES_LOW, t0()).await.unwrap();
     // Somebody opened this one.
     for (doc, job) in [
         ("trash", TextJob::Waits),
@@ -265,7 +274,7 @@ async fn old_pdfs_get_their_text_view_after_everything_else() {
     while let Some(job) = claim_next(conn, t0(), &[]).await.unwrap() {
         order.push(job);
     }
-    assert_eq!((order[0].doc(), order[1].kind.as_str()), ("trash", FETCH_IMAGES));
+    assert_eq!((order[0].doc(), order[1].kind()), ("trash", Some(JobKind::FetchImages)));
     let mut rest: Vec<&str> = order[2..].iter().map(|j| j.doc()).collect();
     rest.sort();
     assert_eq!(rest, ["bad0", "has0", "marked0", "old"]);
@@ -306,7 +315,7 @@ async fn a_pdf_without_its_file_is_tried_when_the_file_is_back() {
         // Somebody asks before the next start.
         assert_eq!(hurry_pdf_text(&state, &mut db.pool.acquire().await.unwrap(), &db.owner, "p1", t0()).await.unwrap(), TextJob::Waits);
         assert_eq!(enqueue_old_pdfs(&state, t0()).await.unwrap(), OldPdfs { queued: count - 1, ..Default::default() });
-        store_reflow(&mut db.pool.acquire().await.unwrap(), &db.owner, "p1", Some("<p>y</p>"), "done").await.unwrap();
+        store_reflow(&mut db.pool.acquire().await.unwrap(), &db.owner, "p1", Some(&safe("<p>y</p>")), "done").await.unwrap();
         assert_eq!(db.count("SELECT count(*) FROM documents WHERE id = 'p1' AND pdf_text = 'done' AND pdf_text_version = 2").await, 1);
         let _ = std::fs::remove_dir_all(&state.data_dir);
     }
@@ -340,7 +349,10 @@ async fn the_search_text_of_a_reader_that_is_stopped_counts() {
             .spawn()
             .unwrap();
         let out = read_output(child, StdDuration::from_millis(ms)).await.unwrap();
-        (out.status.map(|s| s.success()), parse_output(&out.stdout).map(|p| (p.text, p.view.state, p.view.html)))
+        (
+            out.status.map(|s| s.success()),
+            parse_output(&out.stdout).map(|p| (p.text, p.view.state, p.view.html.map(|html| html.to_string()))),
+        )
     };
     let words = |state: &str, html: Option<&str>| Some(("words".to_string(), state.to_string(), html.map(String::from)));
     let both = r#"echo '{"title":null,"text":"words"}'; echo '{"html":"<p onclick=\"x\">y</p>","state":"done"}'"#;

@@ -286,9 +286,16 @@ async fn readers_find_new_and_old_files() {
     assert_eq!(t.file(&t.a, "old").await, (200, TWO.to_vec()));
     assert_eq!((t.file(&t.b, "old").await.0, t.file(&t.a, "missing").await.0), (404, 404));
     for doc in ["old", "missing"] {
-        jobs::enqueue(&mut t.s.db.pool.acquire().await.unwrap(), &UserId::from("a"), jobs::EXTRACT_PDF, doc, None, chrono::Utc::now())
-            .await
-            .unwrap();
+        jobs::enqueue(
+            &mut t.s.db.pool.acquire().await.unwrap(),
+            &UserId::from("a"),
+            jobs::JobKind::ExtractPdf,
+            doc,
+            None,
+            chrono::Utc::now(),
+        )
+        .await
+        .unwrap();
     }
     let (stop, stopped) = tokio::sync::watch::channel(false);
     let worker = tokio::spawn(jobs::run_worker(t.s.state.clone(), jobs::Config::from_env(), stopped));
@@ -628,7 +635,7 @@ async fn somebody_waits_for_the_text_of_a_pdf() {
     let state = || async { sqlx::query_as::<_, (String, i64)>("SELECT kind, priority FROM jobs").fetch_all(&t.s.db.pool).await.unwrap() };
     for _ in 0..2 {
         assert_eq!(t.s.json(Some(&t.a), "POST", &ask, json!(null)).await.0, 200);
-        assert_eq!(state().await, [(jobs::REFLOW_PDF.to_string(), jobs::PRIORITY_NORMAL)]);
+        assert_eq!(state().await, [(jobs::JobKind::ReflowPdf.as_str().to_string(), jobs::PRIORITY_NORMAL)]);
     }
     t.s.db.run("UPDATE jobs SET priority = 20").await;
     assert_eq!(t.s.json(Some(&t.b), "POST", &ask, json!(null)).await.0, 404);

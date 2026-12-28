@@ -3,9 +3,10 @@
 
 use super::article::fetch_failed;
 use super::queue::{complete, enqueue_with, Target};
-use super::{change_with_result, imported_pdf_payload, lock_title, pdf_payload, Job, Outcome, EXTRACT_PDF, PRIORITY_OLD, REFETCH_PDF};
+use super::{change_with_result, imported_pdf_payload, lock_title, title_payload, Job, JobError, JobKind, JobResult, PRIORITY_OLD};
 use crate::fetch::classify_fetch_error;
-use crate::{blobs, db, fetch, AppState};
+use crate::text::{self, Becomes, Found, Metadata, NewText, Progress, ReadFrom};
+use crate::{blobs, db, fetch, parser, AppState};
 use chrono::{DateTime, Utc};
 use sqlx::{AssertSqlSafe, PgConnection};
 
@@ -23,7 +24,7 @@ pub(super) async fn download(state: &AppState, pdf: fetch::PdfAnswer) -> anyhow:
 }
 
 /// Makes the document of a link that goes to a PDF a PDF, as an upload does. Returns a note if the document is gone.
-pub(super) async fn store_fetched_pdf(state: &AppState, job: &Job, url: &str, file: &blobs::Stored) -> sqlx::Result<Option<String>> {
+pub(super) async fn store_fetched_pdf(state: &AppState, job: &Job, url: &str, file: &blobs::Stored) -> JobResult {
     let mut tx = change_with_result(state, job).await?;
     let Some(title) = lock_title(&mut tx, job.doc()).await? else { return Ok(Some("the document was deleted".into())) };
     become_pdf(&mut tx, job, &title, Some(url), file).await?;
@@ -34,56 +35,59 @@ pub(super) async fn store_fetched_pdf(state: &AppState, job: &Job, url: &str, fi
 /// Fetches the PDF of a document that has the bytes of one as its text. The document stays as it is if there is no PDF at its address.
 /// Only an answer that would be the same the next time leaves a mark (`refetch_tried`). After a failure that can pass, such as a site
 /// that is away for a day, the next start tries again.
-pub(super) async fn refetch_pdf(state: &AppState, job: &Job) -> Outcome {
-    let work = async {
-        let sql = format!("SELECT url FROM documents d WHERE id = $1 AND user_id = $2 AND {PDF_AS_TEXT}");
-        let url: Option<Option<String>> =
-            sqlx::query_scalar(AssertSqlSafe(sql)).bind(job.doc()).bind(&job.user_id).fetch_optional(&state.db).await?;
-        let Some(Some(url)) = url else {
-            refetch_tried(state, job, Only::WithHighlights).await?;
-            return Ok(Outcome::Done(Some("nothing to do any more".into())));
-        };
-        let found = match fetch::fetch(&state.http, &url).await {
-            Ok(fetch::Fetched { body: fetch::Body::Pdf(pdf), .. }) => download(state, pdf).await,
-            Ok(_) => {
-                refetch_tried(state, job, Only::Always).await?;
-                return Ok(Outcome::Fail("There is no PDF at this address any more.".into()));
-            }
-            Err(e) => Err(e),
-        };
-        let file = match found {
-            Ok(file) => file,
-            Err(e) => {
-                let can_pass = classify_fetch_error(&e).1 || e.downcast_ref::<fetch::Unusable>().is_some_and(|u| u.is_of_now());
-                if !can_pass {
-                    refetch_tried(state, job, Only::Always).await?;
-                }
-                return Ok(fetch_failed(&url, &e));
-            }
-        };
-        if replace_text_with_pdf(state, job, &url, &file).await? {
-            return Ok(Outcome::Done(None));
-        }
+pub(super) async fn refetch_pdf(state: &AppState, job: &Job) -> JobResult {
+    let sql = format!("SELECT url FROM documents d WHERE id = $1 AND user_id = $2 AND {PDF_AS_TEXT}");
+    let url: Option<Option<String>> =
+        sqlx::query_scalar(AssertSqlSafe(sql)).bind(job.doc()).bind(&job.user_id).fetch_optional(&state.db).await?;
+    let Some(Some(url)) = url else {
         refetch_tried(state, job, Only::WithHighlights).await?;
-        Ok::<_, sqlx::Error>(Outcome::Done(Some("nothing to do any more".into())))
+        return Ok(Some("nothing to do any more".into()));
     };
-    work.await.unwrap_or_else(|e| Outcome::Retry(format!("Margin could not store the document ({e}).")))
+    let found = match fetch::fetch(&state.http, &url).await {
+        Ok(fetch::Fetched { body: fetch::Body::Pdf(pdf), .. }) => download(state, pdf).await,
+        Ok(_) => {
+            refetch_tried(state, job, Only::Always).await?;
+            return Err(JobError::Fail("There is no PDF at this address any more.".into()));
+        }
+        Err(e) => Err(e),
+    };
+    let file = match found {
+        Ok(file) => file,
+        Err(e) => {
+            let can_pass = classify_fetch_error(&e).1 || e.downcast_ref::<fetch::Unusable>().is_some_and(|u| u.is_of_now());
+            if !can_pass {
+                refetch_tried(state, job, Only::Always).await?;
+            }
+            return Err(fetch_failed(&url, &e));
+        }
+    };
+    if replace_text_with_pdf(state, job, &url, &file).await? {
+        return Ok(None);
+    }
+    refetch_tried(state, job, Only::WithHighlights).await?;
+    Ok(Some("nothing to do any more".into()))
 }
 
 /// Makes the document of `refetch_pdf` a PDF. False if it is not such a document any more.
-async fn replace_text_with_pdf(state: &AppState, job: &Job, url: &str, file: &blobs::Stored) -> sqlx::Result<bool> {
+async fn replace_text_with_pdf(state: &AppState, job: &Job, url: &str, file: &blobs::Stored) -> Result<bool, JobError> {
     let mut tx = change_with_result(state, job).await?;
     let Some(title) = lock_title(&mut tx, job.doc()).await? else { return Ok(false) };
-    // A statement of its own, after the lock: it has to see a highlight that was made while this waited for the lock. The place in
-    // the bytes says nothing about the PDF.
-    let sql = format!(
-        "UPDATE documents d SET content_html = '', from_token = FALSE, word_count = 0, {}, reading_progress = 0, furthest_progress = 0, organized_at = NULL, organize_version = NULL
-         WHERE id = $1 AND user_id = $2 AND {PDF_AS_TEXT}",
-        db::unless_edited("excerpt", "NULL")
-    );
-    if sqlx::query(AssertSqlSafe(sql)).bind(job.doc()).bind(&job.user_id).execute(&mut *tx).await?.rows_affected() == 0 {
+    // A statement of its own, after the lock: it has to see a highlight that was made while this waited for the lock.
+    let sql = format!("SELECT EXISTS (SELECT 1 FROM documents d WHERE id = $1 AND user_id = $2 AND {PDF_AS_TEXT})");
+    if !sqlx::query_scalar(AssertSqlSafe(sql)).bind(job.doc()).bind(&job.user_id).fetch_one(&mut *tx).await? {
         return Ok(false);
     }
+    // No text until the PDF was read, and the place in the bytes says nothing about the PDF.
+    let nothing = NewText {
+        html: parser::sanitize(""),
+        text: String::new(),
+        from_token: false,
+        read_from: ReadFrom::Clear,
+        progress: Progress::Reset,
+        becomes: Becomes::Unchanged,
+        metadata: Metadata { excerpt: Found::Set(None), ..Default::default() },
+    };
+    text::replace(&mut tx, &job.user_id, job.doc(), nothing).await?;
     become_pdf(&mut tx, job, &title, Some(url), file).await?;
     tx.commit().await?;
     Ok(true)
@@ -104,7 +108,13 @@ pub async fn enqueue_pdfs_as_text(state: &AppState, now: DateTime<Utc>) -> sqlx:
             AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.doc_id = d.id AND j.kind = $1 AND j.status IN ('queued', 'running'))
          ORDER BY d.saved_at DESC, d.id"
     );
-    Ok(sqlx::query(AssertSqlSafe(sql)).bind(REFETCH_PDF).bind(PRIORITY_OLD).bind(now).execute(&state.db).await?.rows_affected())
+    Ok(sqlx::query(AssertSqlSafe(sql))
+        .bind(JobKind::RefetchPdf.as_str())
+        .bind(PRIORITY_OLD)
+        .bind(now)
+        .execute(&state.db)
+        .await?
+        .rows_affected())
 }
 
 /// Runs `enqueue_pdfs_as_text`, wakes the worker and says in the log what happened.
@@ -128,7 +138,7 @@ enum Only {
 }
 
 /// The document keeps what it has, and no start tries it again.
-async fn refetch_tried(state: &AppState, job: &Job, only: Only) -> sqlx::Result<()> {
+async fn refetch_tried(state: &AppState, job: &Job, only: Only) -> Result<(), JobError> {
     let mut tx = change_with_result(state, job).await?;
     sqlx::query(
         "UPDATE documents d SET pdf_refetched_at = $1 WHERE id = $2 AND user_id = $3 AND category = 'article'
@@ -140,10 +150,11 @@ async fn refetch_tried(state: &AppState, job: &Job, only: Only) -> sqlx::Result<
     .bind(only == Only::WithHighlights)
     .execute(&mut *tx)
     .await?;
-    tx.commit().await
+    Ok(tx.commit().await?)
 }
 
-/// Makes a document a PDF with this file, queues the job that reads its text with the priority of this job, and ends this job. The
+/// Makes a document a PDF with this file. It does not touch the text: a document that waits for its first one has none, and
+/// `replace_text_with_pdf` has taken it away. Queues the job that reads its text with the priority of this job, and ends this job. The
 /// document is `processing` until its text is there. It must be locked, and `title` is the one that it has.
 /// `fetched` is the address that the file came from: if the document has no title but its address, it gets the name of the file.
 pub(super) async fn become_pdf(
@@ -169,10 +180,10 @@ pub(super) async fn become_pdf(
         .fetch_one(&mut *conn)
         .await?;
     // The PDF can have a better title than the name of its file.
-    let payload = if new_title != title { pdf_payload(&new_title) } else { imported_pdf_payload(title, url.as_deref()) };
+    let payload = if new_title != title { title_payload(&new_title) } else { imported_pdf_payload(title, url.as_deref()) };
     if fetched.is_some() {
         db::index_doc(&mut *conn, job.doc(), &new_title, author.as_deref(), "").await?;
     }
-    enqueue_with(&mut *conn, &job.user_id, EXTRACT_PDF, Target::Doc(job.doc()), Some(&payload), job.priority, Utc::now()).await?;
+    enqueue_with(&mut *conn, &job.user_id, JobKind::ExtractPdf, Target::Doc(job.doc()), Some(&payload), job.priority, Utc::now()).await?;
     complete(conn, job.id, None, Utc::now()).await
 }

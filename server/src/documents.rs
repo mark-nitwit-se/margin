@@ -16,7 +16,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::postgres::PgRow;
 use sqlx::{AssertSqlSafe, PgConnection, Row};
-use std::collections::BTreeMap;
 use std::time::Duration;
 
 #[derive(Serialize)]
@@ -663,28 +662,19 @@ async fn read_again(tx: &mut PgConnection, user: &UserId, ids: &[String], priori
     .bind(user)
     .fetch_all(&mut *tx)
     .await?;
-    // By the kind of the job. There are two kinds at most.
-    let mut jobs_of: BTreeMap<&str, (Vec<String>, Vec<Option<Value>>)> = BTreeMap::new();
-    for (id, category, title, url, imported) in docs {
-        let kind = jobs::kind_for(&category);
-        let payload = if kind == jobs::EXTRACT_PDF && imported {
-            Some(jobs::imported_pdf_payload(&title, url.as_deref()))
-        } else if kind == jobs::EXTRACT_PDF {
-            Some(jobs::pdf_payload(&title))
-        } else if imported {
-            // The title from the import file is still provisional: the title of the page replaces it.
-            Some(jobs::article_payload(&title))
-        } else {
-            None
-        };
-        let (ids, payloads) = jobs_of.entry(kind).or_default();
-        ids.push(id);
-        payloads.push(payload);
-    }
-    for (kind, (ids, payloads)) in jobs_of {
-        jobs::enqueue_many(&mut *tx, user, kind, &ids, &payloads, priority, Utc::now()).await?;
-    }
-    Ok(())
+    let (pdfs, articles): (Vec<_>, Vec<_>) = docs.into_iter().partition(|(_, category, ..)| category == "pdf");
+    let (ids, payloads): (Vec<String>, Vec<Option<Value>>) = pdfs
+        .into_iter()
+        .map(|(id, _, title, url, imported)| {
+            let payload = if imported { jobs::imported_pdf_payload(&title, url.as_deref()) } else { jobs::title_payload(&title) };
+            (id, Some(payload))
+        })
+        .unzip();
+    jobs::enqueue_many(&mut *tx, user, jobs::JobKind::ExtractPdf, &ids, &payloads, priority, Utc::now()).await?;
+    // The title from an import file is still provisional: the title of the page replaces it.
+    let (ids, payloads): (Vec<String>, Vec<Option<Value>>) =
+        articles.into_iter().map(|(id, _, title, _, imported)| (id, imported.then(|| jobs::title_payload(&title)))).unzip();
+    jobs::enqueue_many(&mut *tx, user, jobs::JobKind::FetchArticle, &ids, &payloads, priority, Utc::now()).await
 }
 
 /// Runs the processing of a failed document again.
