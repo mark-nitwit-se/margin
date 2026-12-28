@@ -2180,9 +2180,9 @@ pub fn feed_json(r: &PgRow) -> sqlx::Result<Value> {
 }
 
 async fn feeds_json(state: &AppState, user: &UserId) -> sqlx::Result<Vec<Value>> {
-    let sql = format!("SELECT f.*, (SELECT count(*) FROM documents d WHERE d.feed_id = f.id AND d.location = 'feed' AND NOT d.seen AND d.deleted_at IS NULL) AS unseen
-        FROM feeds f WHERE f.user_id = $1 ORDER BY lower(f.title) COLLATE \"C\", f.created_at, f.id");
-    let rows = sqlx::query(AssertSqlSafe(sql)).bind(user).fetch_all(&state.db).await?;
+    let sql = "SELECT f.*, (SELECT count(*) FROM documents d WHERE d.feed_id = f.id AND d.location = 'feed' AND NOT d.seen AND d.deleted_at IS NULL) AS unseen
+        FROM feeds f WHERE f.user_id = $1 ORDER BY lower(f.title) COLLATE \"C\", f.created_at, f.id";
+    let rows = sqlx::query(sql).bind(user).fetch_all(&state.db).await?;
     rows.iter()
         .map(|r| {
             let mut feed = feed_json(r)?;
@@ -2961,7 +2961,7 @@ mod tests {
             let db = TestDb::new().await;
             let state = crate::testdb::state(&db);
             db.run("UPDATE users SET email = 'owner@example.com', password_hash = '', name = 'Owner'").await;
-            let token = auth::start_session(&mut *db.pool.acquire().await.unwrap(), &db.owner, "test").await.unwrap();
+            let token = auth::start_session(&mut db.pool.acquire().await.unwrap(), &db.owner, "test").await.unwrap();
             Api { db, state, token }
         }
 
@@ -2987,7 +2987,7 @@ mod tests {
                 .execute(&self.db.pool)
                 .await
                 .unwrap();
-            db::index_doc(&mut *self.db.pool.acquire().await.unwrap(), id, title, None, body).await.unwrap();
+            db::index_doc(&mut self.db.pool.acquire().await.unwrap(), id, title, None, body).await.unwrap();
         }
 
         async fn search(&self, q: &str) -> String {
@@ -3005,7 +3005,7 @@ mod tests {
         let t = Api::new().await;
         let mut parsed = import::parse(b"https://x.example.com/1\nhttps://x.example.com/2", "links.txt").unwrap();
         parsed.feeds.push(import::FeedItem { url: "https://x.example.com/feed".into(), title: None, folder: None });
-        let plan = plan_import(&mut *t.db.pool.acquire().await.unwrap(), &t.db.owner, parsed).await.unwrap();
+        let plan = plan_import(&mut t.db.pool.acquire().await.unwrap(), &t.db.owner, parsed).await.unwrap();
         let import = NewImport {
             user: t.db.owner.clone(),
             plan,
@@ -3027,7 +3027,7 @@ mod tests {
     async fn an_import_finds_both_addresses_of_a_late_document() {
         let t = Api::new().await;
         let parsed = import::parse(b"https://archive.ph/kEUja\nhttps://x.example.com/1\nhttps://x.example.com/2", "links.txt").unwrap();
-        let plan = plan_import(&mut *t.db.pool.acquire().await.unwrap(), &t.db.owner, parsed).await.unwrap();
+        let plan = plan_import(&mut t.db.pool.acquire().await.unwrap(), &t.db.owner, parsed).await.unwrap();
         t.doc("late", "Late", "").await;
         t.db.run("UPDATE documents SET url = 'https://x.example.com/1', url_key = url, read_from = 'https://archive.ph/kEUja'").await;
         let import = NewImport {

@@ -71,7 +71,7 @@ fn is_avif(bytes: &[u8]) -> bool {
     }
     let size = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize;
     let brands = &bytes[8..size.clamp(8, 256).min(bytes.len())];
-    brands.chunks_exact(4).enumerate().any(|(i, brand)| i != 1 && (brand == b"avif" || brand == b"avis"))
+    brands.as_chunks::<4>().0.iter().enumerate().any(|(i, brand)| i != 1 && (brand == b"avif" || brand == b"avis"))
 }
 
 /// Text whose first element is `<svg`, after a byte order mark, the XML declaration, comments and a document type.

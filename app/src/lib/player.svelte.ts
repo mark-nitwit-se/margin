@@ -45,8 +45,8 @@ class Player {
 
   private list: readonly Utterance[] = [];
   private listener: Listener | null = null;
-  /** Chrome forgets the `end` of a sentence that nobody holds. */
-  private saying: SpeechSynthesisUtterance | null = null;
+  /** Chrome forgets the `end` of a sentence that nobody holds. Nothing reads this: `protected`, so that the compiler does not call it unused. */
+  protected saying: SpeechSynthesisUtterance | null = null;
   private speaker = new Speaker<Utterance, SpeechSynthesisVoice>(
     {
       voice: (u) => voiceFor(this.voices, u.lang, this.chosen, this.online, navigator.languages),

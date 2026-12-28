@@ -43,7 +43,7 @@
       <p>Each document is in one location. Choose the flow that fits how you read. Margin moves your documents when you change this.</p>
       <div class="modes">
         {#each Object.keys(MODES) as LibraryMode[] as m}
-          <button class:on={app.settings.libraryMode === m} onclick={() => app.setLibraryMode(m)}>
+          <button class={{ on: app.settings.libraryMode === m }} onclick={() => app.setLibraryMode(m)}>
             <b>{MODES[m].label}</b>
             <span>{MODES[m].blurb}</span>
           </button>
@@ -54,10 +54,10 @@
     <section>
       <div class="eyebrow">After you move a document in the reading view</div>
       <div class="modes two">
-        <button class:on={app.settings.afterMove === 'next'} onclick={() => app.updateSettings({ afterMove: 'next' })}>
+        <button class={{ on: app.settings.afterMove === 'next' }} onclick={() => app.updateSettings({ afterMove: 'next' })}>
           <b>Open the next document</b><span>Continue through the list</span>
         </button>
-        <button class:on={app.settings.afterMove === 'list'} onclick={() => app.updateSettings({ afterMove: 'list' })}>
+        <button class={{ on: app.settings.afterMove === 'list' }} onclick={() => app.updateSettings({ afterMove: 'list' })}>
           <b>Go back to the list</b><span>Choose the next document yourself</span>
         </button>
       </div>

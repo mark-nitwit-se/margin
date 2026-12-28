@@ -249,7 +249,8 @@ The phone layout was only seen in a browser pane of 375 and 320 px that emulates
 - [ ] No request log. Add a trace layer for debugging. It must leave out what is secret in an address: all after `/s/` (public links) and the ticket of `/exports/download`.
 - [ ] Two servers on one database are not supported. The turns of the users (`db::Turns`) are in the memory of one server. With a second one, a change waits in the database with a connection, for up to 5 seconds, and then says "Try again in a moment". A second one could take jobs safely, but at its start it also queues the running jobs of the first again (`jobs::reset_running`).
 - [ ] In documents of more than 16,000 words, a search for joined words such as `read-later` finds the words anywhere in the text.
-- [ ] `scripts/backup.sh` and `scripts/restore.sh` were tested on macOS with Docker Desktop only. Try both once on a Linux server, and run `shellcheck`.
+- [ ] `scripts/backup.sh` and `scripts/restore.sh` were tested on macOS with Docker Desktop only. Try both once on a Linux server.
+- [ ] A filtered view with a wrong query shows the same error twice when you press Enter and then leave the field: both save it (`saveQuery` in `DocList.svelte`).
 - [ ] Registration and invitations say when an email address has an account already. That cannot change without email.
 - [ ] Ten wrong passwords block new sign-ins to that account for 15 minutes, so a stranger can keep someone from signing in. Sessions that exist still work.
 - [ ] The limits on wrong passwords are in memory. A restart clears them, and they do not work across several servers.
@@ -324,7 +325,6 @@ The phone layout was only seen in a browser pane of 375 and 320 px that emulates
 - [ ] A new subscription starts without a folder. Its folder is chosen in the list after that.
 - [ ] A proxy in front of the server that refuses a large upload gives "Request failed (413)". Say that the limit is in the proxy, and write the guide for a reverse proxy.
 - [ ] The desktop app has no content security policy (`tauri.conf.json`), and its HTTP plugin allows every host. This matters only if the HTML sanitiser fails.
-- [ ] Svelte compiler warnings: `class:` and `{@const}` are deprecated. About 40 warnings. Migrate in one pass.
 - [ ] The reading progress of a PDF is not exactly stable across zoom levels.
 - [ ] Somebody who reads a finished document again gets "Jump to furthest (100%)" each time, until "Set furthest place here" at the top. An action "Start over" could do both. The flag `furthest_here` of the PATCH is there for it.
 - [ ] The import of a Margin CSV does not read the column `furthest_progress`. The furthest place starts at the progress of the file.

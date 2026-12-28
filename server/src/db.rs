@@ -166,10 +166,13 @@ impl Turns {
     }
 }
 
+/// When each of these documents was opened, by its id.
+type Marks = HashMap<String, DateTime<Utc>>;
+
 /// The documents that a user opened during a long change, until the mark can be stored. One task for each user writes all of
 /// them when it is their turn, so there is never more than one task that waits for a user.
 #[derive(Clone, Default)]
-pub struct Opened(Arc<Mutex<HashMap<String, HashMap<String, DateTime<Utc>>>>>);
+pub struct Opened(Arc<Mutex<HashMap<String, Marks>>>);
 
 impl Opened {
     /// The most marks that wait, of all users together. One more is not kept.
@@ -192,7 +195,7 @@ impl Opened {
     }
 
     /// The marks of a user. The next one needs a task again.
-    pub fn take(&self, user: &UserId) -> HashMap<String, DateTime<Utc>> {
+    pub fn take(&self, user: &UserId) -> Marks {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).remove(user.as_str()).unwrap_or_default()
     }
 
@@ -659,7 +662,7 @@ mod tests {
             "INSERT INTO documents (user_id, id, title, author, saved_at, updated_at) VALUES (owner(), 'a', 'Title', 'Name', now(), now())",
         )
         .await;
-        index_doc(&mut *db.pool.acquire().await.unwrap(), "a", "Title", Some("Name"), "body").await.unwrap();
+        index_doc(&mut db.pool.acquire().await.unwrap(), "a", "Title", Some("Name"), "body").await.unwrap();
         db.run("UPDATE document_search SET tsv = ''").await;
         prepare(&db.pool).await.unwrap();
         assert_eq!(db.count("SELECT count(*) FROM document_search WHERE tsv = ''").await, 1);

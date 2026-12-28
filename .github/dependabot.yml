@@ -1,0 +1,38 @@
+# Once a month: the minor and patch updates of one kind come as one pull request, a major one as its own.
+# The security updates of GitHub do not wait for this.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      cargo:
+        update-types: [minor, patch]
+
+  - package-ecosystem: npm
+    directory: /app
+    schedule:
+      interval: monthly
+    groups:
+      npm:
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        update-types: [minor, patch]
+
+  # The Dockerfile only. For a new Rust or Node, change rust-toolchain.toml or ci.yml in the same pull request: until
+  # then `app/tests/versions.test.mjs` fails. PostgreSQL in the Compose files is left out: a new major version cannot
+  # read the data of the old one.
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      docker:
+        update-types: [minor, patch]

@@ -518,10 +518,7 @@ fn alone(text: &str) -> Option<Alone> {
         },
         [a, n, b] if a == b && matches!(*a, "-" | "–" | "—" | "|" | "*") => number(n).map(|_| Alone::Sure),
         [a, "/" | "of", b] => (digits(a)? <= digits(b)?).then_some(Alone::Sure),
-        [page, rest @ ..] if page.eq_ignore_ascii_case("page") => match rest {
-            [n] | [n, "of" | "/", _] => number(n).map(|_| Alone::Sure),
-            _ => None,
-        },
+        [page, n] | [page, n, "of" | "/", _] if page.eq_ignore_ascii_case("page") => number(n).map(|_| Alone::Sure),
         _ => None,
     }
 }
@@ -1359,7 +1356,7 @@ fn write_html(blocks: &[Block], pages: &Marks, max: usize) -> Reflowed {
             _ => None,
         };
         if list.is_some() && list != wanted {
-            let _ = write!(html, "</{}>\n", list.take().unwrap().0);
+            let _ = writeln!(html, "</{}>", list.take().unwrap().0);
         }
         if let Some((tag, n)) = wanted {
             if list.is_none() {
@@ -1373,7 +1370,7 @@ fn write_html(blocks: &[Block], pages: &Marks, max: usize) -> Reflowed {
                 Kind::Heading(rank) => ["h2", "h3", "h4"][rank.min(2)],
                 _ => "p",
             };
-            let _ = write!(html, "{}<{tag}>{text}</{tag}>\n", std::mem::take(&mut marks));
+            let _ = writeln!(html, "{}<{tag}>{text}</{tag}>", std::mem::take(&mut marks));
         }
         truncated = full;
         if full {
@@ -1381,7 +1378,7 @@ fn write_html(blocks: &[Block], pages: &Marks, max: usize) -> Reflowed {
         }
     }
     if let Some((tag, _)) = list {
-        let _ = write!(html, "</{tag}>\n");
+        let _ = writeln!(html, "</{tag}>");
     }
     // The pages after the end of a text that is cut have no mark of their own, only the last one.
     html.push_str(&if truncated { pages.html(pages.empty.len(), true) } else { marks });

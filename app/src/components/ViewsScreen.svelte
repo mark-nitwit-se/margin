@@ -87,7 +87,7 @@
           </button>
           {@render move('Move up', ArrowUp, view, app.views[i - 1], false)}
           {@render move('Move down', ArrowDown, view, app.views[i + 1], true)}
-          <button class="icon-btn" class:active={view.pinned} title="Show in the sidebar" onclick={() => app.updateView(view.id, { pinned: !view.pinned })}>
+          <button class={['icon-btn', view.pinned && 'active']} title="Show in the sidebar" onclick={() => app.updateView(view.id, { pinned: !view.pinned })}>
             <Pin size={15} />
           </button>
           <button class={['icon-btn', view.on_home && 'active']} title="Show on Home" onclick={() => app.showOnHome(view, !view.on_home)}>

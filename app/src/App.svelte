@@ -32,7 +32,7 @@
   import ImportView from './components/ImportView.svelte';
 
   let ready = $state(false);
-  let fileInput: HTMLInputElement;
+  let fileInput = $state<HTMLInputElement>();
   let dragging = $state(false);
 
   onMount(async () => {
@@ -88,7 +88,7 @@
         app.addOpen = true;
         break;
       case 'everywhere.upload':
-        fileInput.click();
+        fileInput?.click();
         break;
       case 'everywhere.search':
         app.navigate({ kind: 'search', q: '' });
@@ -172,7 +172,7 @@
     ondrop={onDrop}
   >
     <div class="drag" data-tauri-drag-region></div>
-    <Sidebar onupload={() => fileInput.click()} onclose={closeMenu} />
+    <Sidebar onupload={() => fileInput?.click()} onclose={closeMenu} />
     {#if drawerOpen}
       <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
       <div class="backdrop" onclick={closeMenu}></div>
@@ -209,7 +209,7 @@
   </div>
   <input bind:this={fileInput} type="file" accept="application/pdf" multiple hidden onchange={(e) => uploadFiles(e.currentTarget.files)} />
   {#if app.addOpen}<AddDialog />{/if}
-  {#if app.paletteOpen}<Palette onupload={() => fileInput.click()} />{/if}
+  {#if app.paletteOpen}<Palette onupload={() => fileInput?.click()} />{/if}
   {#if app.helpOpen}<Help />{/if}
   {#if app.editing}<MetadataDialog doc={app.editing} />{/if}
   {#if app.sharing}<ShareDialog doc={app.sharing} />{/if}

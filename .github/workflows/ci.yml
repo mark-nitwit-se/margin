@@ -41,23 +41,28 @@ jobs:
       # The tests make this database themselves.
       MARGIN_TEST_DATABASE_URL: postgres://margin:margin@127.0.0.1:5432/margin_test
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
+      - name: Check the shell scripts
+        run: shellcheck scripts/*.sh docker/entrypoint.sh
+
       # The app first: it takes less than a minute, so a mistake there shows early.
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
+          # The same version as in the Dockerfile. `app/tests/versions.test.mjs` compares them.
           node-version: 24
       - name: Install pnpm
-        # The same version as in the Dockerfile.
-        run: npm install -g pnpm@10.34.10
+        # The version is `packageManager` in app/package.json. The Dockerfile reads it too.
+        working-directory: app
+        run: npm install -g "$(node -p 'require("./package.json").packageManager')"
       - name: Install the packages of the app
         working-directory: app
         run: pnpm install --frozen-lockfile
       - name: Check the types
         working-directory: app
-        run: pnpm exec svelte-check --tsconfig ./tsconfig.json --threshold error
+        run: pnpm exec svelte-check --tsconfig ./tsconfig.json --fail-on-warnings
       - name: Test the app
         working-directory: app
         run: pnpm test
@@ -66,12 +71,16 @@ jobs:
         run: pnpm build
 
       - name: Install Rust
-        run: |
-          rustup toolchain install stable --profile minimal --no-self-update
-          rustup default stable
+        # Without a name, rustup takes the version and the components from rust-toolchain.toml.
+        run: rustup toolchain install --no-self-update
+      - name: Check the format of the Rust code
+        run: cargo fmt --all -- --check
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           # Pull requests read the cache of master and do not add their own.
           save-if: ${{ github.ref == 'refs/heads/master' }}
+      # Not `--workspace`: the desktop app needs the libraries of a desktop to build.
+      - name: Look for mistakes with clippy
+        run: cargo clippy -p margin-server -p margin-notebook -p margin-cli --all-targets --locked -- -D warnings
       - name: Test the server
         run: cargo test -p margin-server -p margin-notebook -p margin-cli --locked

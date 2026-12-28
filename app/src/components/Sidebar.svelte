@@ -40,10 +40,10 @@
 </script>
 
 {#snippet item(view: View, label: string, Icon: typeof Inbox, count?: number, accent = false)}
-  <button class="item" class:active={is(view)} onclick={() => app.navigate(view)}>
+  <button class={['item', is(view) && 'active']} onclick={() => app.navigate(view)}>
     <Icon size={15} />
     <span class="label">{label}</span>
-    {#if count}<span class="count" class:accent>{count}</span>{/if}
+    {#if count}<span class={['count', accent && 'accent']}>{count}</span>{/if}
   </button>
 {/snippet}
 
@@ -156,13 +156,13 @@
   <div class="status"><StatusLine /></div>
 
   <div class="foot">
-    <button class="icon-btn" class:active={!app.openDocId && app.view.kind === 'highlights'} title="Highlights" onclick={() => app.navigate({ kind: 'highlights' })}>
+    <button class={['icon-btn', !app.openDocId && app.view.kind === 'highlights' && 'active']} title="Highlights" onclick={() => app.navigate({ kind: 'highlights' })}>
       <Highlighter size={15} />
     </button>
-    <button class="icon-btn" class:active={is({ kind: 'trash' })} title="Trash" onclick={() => app.navigate({ kind: 'trash' })}>
+    <button class={['icon-btn', is({ kind: 'trash' }) && 'active']} title="Trash" onclick={() => app.navigate({ kind: 'trash' })}>
       <Trash2 size={15} />
     </button>
-    <button class="icon-btn" class:active={app.view.kind === 'settings' && !app.openDocId} title="Settings" onclick={() => app.navigate({ kind: 'settings' })}>
+    <button class={['icon-btn', app.view.kind === 'settings' && !app.openDocId && 'active']} title="Settings" onclick={() => app.navigate({ kind: 'settings' })}>
       <Settings size={15} />
     </button>
     <span class="spacer"></span>

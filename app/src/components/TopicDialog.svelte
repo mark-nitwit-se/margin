@@ -138,6 +138,7 @@
   onmousedown={(e) => (pressedBeside = e.target === e.currentTarget)}
   onclick={(e) => e.target === e.currentTarget && pressedBeside && cancel()}
 >
+  <!-- svelte-ignore a11y_no_noninteractive_element_to_interactive_role: the dialog is the form, so that Enter in a field sends it -->
   <form class="dialog" bind:this={formEl} onsubmit={submit} role="dialog" aria-modal="true" aria-labelledby="topic-heading">
     <h2 id="topic-heading">{topic ? 'Edit topic' : several ? 'Add several topics' : 'New topic'}</h2>
     {#if several}

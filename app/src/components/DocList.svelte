@@ -251,16 +251,16 @@
     {/if}
     <span class="spacer"></span>
     {#if saved}
-      <button class="icon-btn" class:active={saved.pinned} title="Show in the sidebar" onclick={() => app.updateView(saved.id, { pinned: !saved.pinned })}><Pin size={15} /></button>
-      <button class="icon-btn" class:active={saved.on_home} title="Show on Home" onclick={() => app.showOnHome(saved, !saved.on_home)}><House size={15} /></button>
-      <button class="icon-btn" class:active={saved.show_count} title="Show a count in the sidebar" onclick={() => app.updateView(saved.id, { show_count: !saved.show_count })}><Hash size={15} /></button>
+      <button class={['icon-btn', saved.pinned && 'active']} title="Show in the sidebar" onclick={() => app.updateView(saved.id, { pinned: !saved.pinned })}><Pin size={15} /></button>
+      <button class={['icon-btn', saved.on_home && 'active']} title="Show on Home" onclick={() => app.showOnHome(saved, !saved.on_home)}><House size={15} /></button>
+      <button class={['icon-btn', saved.show_count && 'active']} title="Show a count in the sidebar" onclick={() => app.updateView(saved.id, { show_count: !saved.show_count })}><Hash size={15} /></button>
       <button class="icon-btn" title="Delete this view" onclick={deleteView}><Trash2 size={15} /></button>
     {/if}
     {#if v.kind === 'library' || v.kind === 'tag' || v.kind === 'search' || v.kind === 'topic' || v.kind === 'problem'}
       <div class="seg scroll-x">
         {#each categories as c}
           <button
-            class:on={app.category === c.id}
+            class={{ on: app.category === c.id }}
             onclick={() => {
               app.category = c.id;
               app.loadDocs();
@@ -305,7 +305,7 @@
       <div class="tabs scroll-x">
         {#each splitTabs as [id, label]}
           <button
-            class:on={app.splitTab === id}
+            class={{ on: app.splitTab === id }}
             onclick={() => {
               app.splitTab = id;
               app.loadDocs();
@@ -344,7 +344,7 @@
               <button class="icon-btn" title="Restore" onclick={() => app.restore(doc)}><Undo2 size={15} /><span>Restore</span></button>
             {:else}
               {#each app.locations.filter((l) => l !== doc.location) as loc}
-                {@const Icon = moveIcons[loc]}
+                {const Icon = $derived(moveIcons[loc])}
                 <button class="icon-btn" title={app.moveTitle(loc, 'lists')} onclick={() => app.move(doc, loc)}><Icon size={15} /><span>{LOCATION_LABEL[loc]}</span></button>
               {/each}
               {#if actionsOf === doc.id}

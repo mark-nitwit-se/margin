@@ -1,0 +1,6 @@
+# The version of Rust for everyone who builds this. The Dockerfile has the same one, and `app/tests/versions.test.mjs`
+# compares them: change both together. CI reads this file.
+[toolchain]
+channel = "1.99.1"
+profile = "minimal"
+components = ["rustfmt", "clippy"]

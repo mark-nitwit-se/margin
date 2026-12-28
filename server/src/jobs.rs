@@ -657,7 +657,7 @@ impl Job {
     }
 
     /// If an API token sent the page of this `read_html` job.
-    fn from_token(&self) -> bool {
+    fn sent_by_token(&self) -> bool {
         self.payload.as_ref().is_some_and(|p| p["from_token"] == true)
     }
 
@@ -1120,7 +1120,7 @@ async fn read_html(state: &AppState, job: &Job) -> Outcome {
             return no_article();
         }
     };
-    stored_or_retry(store_article(state, job, &url, article, job.from_token()).await)
+    stored_or_retry(store_article(state, job, &url, article, job.sent_by_token()).await)
 }
 
 /// How a job ends after its page was stored, or not.
@@ -2446,7 +2446,7 @@ mod tests {
         let store = |html: Option<&'static str>, state: &'static str| {
             let db = &db;
             async move {
-                store_reflow(&mut *db.pool.acquire().await.unwrap(), &db.owner, "a", html, state).await.unwrap();
+                store_reflow(&mut db.pool.acquire().await.unwrap(), &db.owner, "a", html, state).await.unwrap();
             }
         };
         let older = || db.run("UPDATE documents SET pdf_text_version = 0 WHERE id = 'a'");
@@ -2491,7 +2491,7 @@ mod tests {
         store_pdf_text(&state, &job, "a", output("words", 1, 0)).await.unwrap();
         assert_eq!(row().await.0, "<p>two</p>");
         // An article has none.
-        store_reflow(&mut *db.pool.acquire().await.unwrap(), &db.owner, "b", Some("<p>x</p>"), "done").await.unwrap();
+        store_reflow(&mut db.pool.acquire().await.unwrap(), &db.owner, "b", Some("<p>x</p>"), "done").await.unwrap();
         assert_eq!(db.count("SELECT count(*) FROM documents WHERE id = 'b' AND pdf_text IS NULL AND content_html = ''").await, 1);
         let _ = std::fs::remove_dir_all(&state.data_dir);
     }
@@ -2505,7 +2505,7 @@ mod tests {
             let db = &db;
             async move {
                 db.run("UPDATE documents SET category = 'pdf', content_html = '<p>0123456789</p>', pdf_text = 'done', pdf_text_version = 1, pdf_search_version = 1 WHERE id = 'a'").await;
-                let stored = store_reflow(&mut *db.pool.acquire().await.unwrap(), &db.owner, "a", Some(html), "done").await.unwrap();
+                let stored = store_reflow(&mut db.pool.acquire().await.unwrap(), &db.owner, "a", Some(html), "done").await.unwrap();
                 let row: (String, i32, i32) =
                     sqlx::query_as("SELECT content_html, pdf_text_version, pdf_search_version FROM documents WHERE id = 'a'")
                         .fetch_one(&db.pool)
@@ -2534,12 +2534,12 @@ mod tests {
             async move {
                 sqlx::query("UPDATE documents SET category = 'pdf', status = 'ready', file_path = 'x', title = 'Mine', author = 'Quokka', excerpt = $1, edited_fields = string_to_array($2, ','), word_count = 1, content_html = '<p>x</p>', pdf_text = 'done', pdf_text_version = 1, pdf_search_version = NULL WHERE id = 'a'")
                     .bind(excerpt).bind(edited).execute(&db.pool).await.unwrap();
-                db::index_doc(&mut *db.pool.acquire().await.unwrap(), "a", "Mine", Some("Quokka"), old).await.unwrap();
+                db::index_doc(&mut db.pool.acquire().await.unwrap(), "a", "Mine", Some("Quokka"), old).await.unwrap();
             }
         };
         let store = |text: &'static str| {
             let db = &db;
-            async move { store_search_text(&mut *db.pool.acquire().await.unwrap(), &db.owner, "a", text).await.unwrap() }
+            async move { store_search_text(&mut db.pool.acquire().await.unwrap(), &db.owner, "a", text).await.unwrap() }
         };
         let row = || async {
             sqlx::query_as::<_, (String, Option<String>, i64)>("SELECT title, excerpt, word_count FROM documents WHERE id = 'a'")
@@ -2563,7 +2563,7 @@ mod tests {
         }
         assert_eq!((db.count(found).await, db.count("SELECT rev FROM documents WHERE id = 'a'").await), (1, rev));
         // Not the document of another user.
-        store_search_text(&mut *db.pool.acquire().await.unwrap(), &UserId::from("nobody"), "a", "other words that are long enough")
+        store_search_text(&mut db.pool.acquire().await.unwrap(), &UserId::from("nobody"), "a", "other words that are long enough")
             .await
             .unwrap();
         assert_eq!(db.count(found).await, 1);
@@ -2574,7 +2574,7 @@ mod tests {
         assert_eq!(enqueue_old_pdfs(&state, t0()).await.unwrap().queued, 1);
         db.run("DELETE FROM jobs").await;
         assert_eq!(
-            store_reflow(&mut *db.pool.acquire().await.unwrap(), &db.owner, "a", Some("<p>new</p>"), "done").await.unwrap(),
+            store_reflow(&mut db.pool.acquire().await.unwrap(), &db.owner, "a", Some("<p>new</p>"), "done").await.unwrap(),
             Stored::Old
         );
         assert_eq!(enqueue_old_pdfs(&state, t0()).await.unwrap().queued, 0);
@@ -2667,12 +2667,9 @@ mod tests {
                 std::fs::write(state.data_dir.join(format!("f{i}")), "x").unwrap();
             }
             // Somebody asks before the next start.
-            assert_eq!(
-                hurry_pdf_text(&state, &mut *db.pool.acquire().await.unwrap(), &db.owner, "p1", t0()).await.unwrap(),
-                TextJob::Waits
-            );
+            assert_eq!(hurry_pdf_text(&state, &mut db.pool.acquire().await.unwrap(), &db.owner, "p1", t0()).await.unwrap(), TextJob::Waits);
             assert_eq!(enqueue_old_pdfs(&state, t0()).await.unwrap(), OldPdfs { queued: count - 1, ..Default::default() });
-            store_reflow(&mut *db.pool.acquire().await.unwrap(), &db.owner, "p1", Some("<p>y</p>"), "done").await.unwrap();
+            store_reflow(&mut db.pool.acquire().await.unwrap(), &db.owner, "p1", Some("<p>y</p>"), "done").await.unwrap();
             assert_eq!(db.count("SELECT count(*) FROM documents WHERE id = 'p1' AND pdf_text = 'done' AND pdf_text_version = 2").await, 1);
             let _ = std::fs::remove_dir_all(&state.data_dir);
         }
@@ -2688,7 +2685,7 @@ mod tests {
         db.run("INSERT INTO documents (user_id, id, title, category, file_path, saved_at, updated_at) VALUES (owner(), 'p', '', 'pdf', 'f', now(), now())").await;
         assert_eq!(enqueue_old_pdfs(&state, t0()).await.unwrap().queued, 1);
         std::fs::remove_file(state.data_dir.join("f")).unwrap();
-        let job = claim_next(&mut *db.pool.acquire().await.unwrap(), t0(), &[]).await.unwrap().unwrap();
+        let job = claim_next(&mut db.pool.acquire().await.unwrap(), t0(), &[]).await.unwrap().unwrap();
         let outcome = run_job(&state, &Config::from_env(), &job).await;
         assert!(matches!(&outcome, Outcome::Fail(why) if why.contains("missing")));
         record(&state, &job, &outcome, 0).await.unwrap();
@@ -2853,7 +2850,7 @@ mod tests {
                 let pool = db.pool.clone();
                 tokio::spawn(async move {
                     let mut mine = vec![];
-                    while let Some(job) = claim_next(&mut *pool.acquire().await.unwrap(), t0(), &[]).await.unwrap() {
+                    while let Some(job) = claim_next(&mut pool.acquire().await.unwrap(), t0(), &[]).await.unwrap() {
                         mine.push(job.id);
                     }
                     mine
@@ -2874,8 +2871,8 @@ mod tests {
     async fn a_claim_does_not_wait_for_a_job_that_is_locked() {
         let db = db().await;
         let mut one = db.pool.begin().await.unwrap();
-        let a = enqueue(&mut *db.pool.acquire().await.unwrap(), &db.owner, FETCH_ARTICLE, "a", None, t0()).await.unwrap();
-        let b = enqueue(&mut *db.pool.acquire().await.unwrap(), &db.owner, FETCH_ARTICLE, "b", None, t0()).await.unwrap();
+        let a = enqueue(&mut db.pool.acquire().await.unwrap(), &db.owner, FETCH_ARTICLE, "a", None, t0()).await.unwrap();
+        let b = enqueue(&mut db.pool.acquire().await.unwrap(), &db.owner, FETCH_ARTICLE, "b", None, t0()).await.unwrap();
         assert_eq!(claim_next(&mut one, t0(), &[]).await.unwrap().unwrap().id, a);
         // The first claim is not committed yet.
         let mut two = db.pool.acquire().await.unwrap();

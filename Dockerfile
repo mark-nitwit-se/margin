@@ -2,17 +2,18 @@
 
 # ---- the web app
 FROM node:24-trixie-slim AS web
-RUN npm install -g pnpm@10.34.10
 WORKDIR /build
 COPY app/package.json app/pnpm-lock.yaml ./
-RUN pnpm install --frozen-lockfile
+# The version of pnpm is `packageManager` in package.json.
+RUN npm install -g "$(node -p 'require("./package.json").packageManager')" && pnpm install --frozen-lockfile
 COPY app/index.html app/tsconfig.json app/svelte.config.js app/vite.config.ts ./
 COPY app/public ./public
 COPY app/src ./src
 RUN pnpm build
 
 # ---- the server
-FROM rust:1-slim-trixie AS server
+# The same version as in rust-toolchain.toml. `app/tests/versions.test.mjs` compares them.
+FROM rust:1.99.1-slim-trixie AS server
 WORKDIR /build
 # Each compiler process can need 1 GB. Two fit in the 4 GB that Docker Desktop has by default.
 ARG CARGO_BUILD_JOBS=2

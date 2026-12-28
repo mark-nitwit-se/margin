@@ -42,12 +42,12 @@ check_own_database() {
 # that is cut off passes. Writing the dump out as SQL reads all the data too.
 check_backup() {
     local list
-    [ -s "$1/database.dump" ] && [ -s "$1/files.tar.gz" ] || fail "$1 is not a complete backup: database.dump or files.tar.gz is missing"
+    { [ -s "$1/database.dump" ] && [ -s "$1/files.tar.gz" ]; } || fail "$1 is not a complete backup: database.dump or files.tar.gz is missing"
     list=$(compose exec -T postgres pg_restore --list <"$1/database.dump") || fail "the database in the backup cannot be read"
     case $list in
         *" TABLE DATA public documents "*) ;;
         *) fail "the database in the backup is not a library of Margin" ;;
     esac
     compose exec -T postgres pg_restore -f /dev/null <"$1/database.dump" || fail "the database in the backup is damaged"
-    gzip -t "$1/files.tar.gz" && tar -tzf "$1/files.tar.gz" >/dev/null || fail "the files in the backup are damaged"
+    { gzip -t "$1/files.tar.gz" && tar -tzf "$1/files.tar.gz" >/dev/null; } || fail "the files in the backup are damaged"
 }

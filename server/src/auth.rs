@@ -335,7 +335,8 @@ async fn authenticate_api_token(state: &AppState, headers: &HeaderMap, needed: O
     let token = bearer(headers).ok_or_else(bad_token)?;
     let now = db::now();
     let mut conn = state.db.acquire().await?;
-    let row: Option<(String, String, String, Option<DateTime<Utc>>, UserId)> = sqlx::query_as(
+    type Row = (String, String, String, Option<DateTime<Utc>>, UserId);
+    let row: Option<Row> = sqlx::query_as(
         "SELECT t.id, t.name, t.scope, t.last_used_at, u.id FROM api_tokens t JOIN users u ON u.id = t.user_id
          WHERE t.token_hash = $1 AND u.disabled_at IS NULL AND u.email IS NOT NULL",
     )

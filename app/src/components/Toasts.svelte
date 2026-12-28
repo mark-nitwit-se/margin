@@ -4,7 +4,7 @@
 
 <div class="toasts">
   {#each app.toasts as t (t.id)}
-    <div class="toast" class:error={t.kind === 'error'}>
+    <div class={['toast', t.kind === 'error' && 'error']}>
       <span>{t.text}</span>
       {#if t.undo}
         <button onclick={t.undo}>Undo {#if app.keyOf('everywhere.undo')}<kbd>{app.keyOf('everywhere.undo')}</kbd>{/if}</button>

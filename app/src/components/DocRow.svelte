@@ -14,8 +14,8 @@
   });
 </script>
 
-<div bind:this={el} class="row" class:focused role="button" tabindex="-1" onclick={(e) => (e.target as Element).closest('.topic') || onopen()} onkeydown={() => {}} onmousemove={onfocus}>
-  <span class="unseen" class:on={!doc.seen}></span>
+<div bind:this={el} class={['row', focused && 'focused']} role="button" tabindex="-1" onclick={(e) => (e.target as Element).closest('.topic') || onopen()} onkeydown={() => {}} onmousemove={onfocus}>
+  <span class={['unseen', !doc.seen && 'on']}></span>
   <Cover {doc} />
   <div class="body">
     <div class="title">{doc.title}</div>

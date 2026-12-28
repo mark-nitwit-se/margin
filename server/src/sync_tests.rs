@@ -1910,7 +1910,7 @@ async fn random_step(s: &TestServer, user: &str, token: &str, dice: &mut Dice, s
         11 => bulk(dice, json!({ "add_tag": tag })),
         12 => bulk(dice, json!({ "remove_tag": tag })),
         13 => bulk(dice, json!({ "move": place })),
-        14 => bulk(dice, json!({ "seen": step % 2 == 0 })),
+        14 => bulk(dice, json!({ "seen": step.is_multiple_of(2) })),
         15 => ("POST", "/api/documents/bulk".into(), json!({ "select": { "ids": some }, "action": { "delete": true } })),
         16 => {
             ("POST", "/api/documents/bulk".into(), json!({ "select": { "list": { "location": "trash" } }, "action": { "restore": true } }))
@@ -1918,7 +1918,7 @@ async fn random_step(s: &TestServer, user: &str, token: &str, dice: &mut Dice, s
         17 => ("DELETE", path, json!(null)),
         18 => ("POST", format!("{path}/restore"), json!(null)),
         19 => ("DELETE", format!("{path}?permanent=true"), json!(null)),
-        20 if step % 3 == 0 => ("POST", "/api/trash/empty".into(), json!(null)),
+        20 if step.is_multiple_of(3) => ("POST", "/api/trash/empty".into(), json!(null)),
         20 | 21 => {
             let id = format!("{user}-{step}-");
             documents(s, user, &id, 5, place, None).await;
@@ -1946,7 +1946,7 @@ async fn random_step(s: &TestServer, user: &str, token: &str, dice: &mut Dice, s
             match dice.roll(3) {
                 0 => ("DELETE", format!("/api/views/{v}"), json!(null)),
                 1 => ("POST", "/api/views/order".into(), json!({ "ids": [v] })),
-                _ => ("PATCH", format!("/api/views/{v}"), json!({ "pinned": step % 2 == 0, "sort": "saved" })),
+                _ => ("PATCH", format!("/api/views/{v}"), json!({ "pinned": step.is_multiple_of(2), "sort": "saved" })),
             }
         }
         27 => ("POST", format!("{path}/share"), json!(null)),

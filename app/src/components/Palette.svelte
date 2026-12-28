@@ -41,7 +41,7 @@
 
   const commands: Command[] = [
     { label: 'Add a link', keys: app.keyOf('everywhere.add'), run: () => (app.addOpen = true) },
-    { label: 'Upload a PDF', keys: app.keyOf('everywhere.upload'), run: onupload },
+    { label: 'Upload a PDF', keys: app.keyOf('everywhere.upload'), run: () => onupload() },
     ...(app.canEditMetadata(current) ? [{ label: 'Edit metadata', keys: app.keyOf(app.openDocId ? 'reading.metadata' : 'lists.metadata'), run: () => app.editMetadata(current) }] : []),
     ...(app.openDocId && app.reader?.canFind ? [{ label: 'Find in document', keys: app.keyOf('reading.find') || FIND_KEY, run: () => app.reader?.find() }] : []),
     ...listenCommands(),
@@ -145,21 +145,21 @@
     </div>
     <div class="results">
       {#each matches as c, i}
-        <button class:on={i === index} onmousemove={() => (index = i)} onclick={() => choose(i)}>
+        <button class={{ on: i === index }} onmousemove={() => (index = i)} onclick={() => choose(i)}>
           <Zap size={14} /> <span>{c.label}</span>
           {#if c.keys}<kbd>{c.keys}</kbd>{/if}
         </button>
       {/each}
       {#each docs as d, j}
-        {@const i = matches.length + j}
-        <button class:on={i === index} onmousemove={() => (index = i)} onclick={() => choose(i)}>
+        {const i = $derived(matches.length + j)}
+        <button class={{ on: i === index }} onmousemove={() => (index = i)} onclick={() => choose(i)}>
           <FileText size={14} /> <span>{d.title}</span>
           <em>{d.site_name ?? ''}</em>
         </button>
       {/each}
       {#if q.trim()}
-        {@const i = matches.length + docs.length}
-        <button class:on={i === index} onmousemove={() => (index = i)} onclick={() => choose(i)}>
+        {const i = $derived(matches.length + docs.length)}
+        <button class={{ on: i === index }} onmousemove={() => (index = i)} onclick={() => choose(i)}>
           <Search size={14} /> <span>Search for “{q.trim()}”</span>
         </button>
       {/if}

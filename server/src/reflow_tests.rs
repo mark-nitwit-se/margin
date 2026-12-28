@@ -87,7 +87,7 @@ fn a_footnote_does_not_divide_a_sentence() {
 #[test]
 fn headers_footers_and_page_numbers_go() {
     let page = |n: usize, body: &str| {
-        let mut p = vec![piece(50.0, 30.0, 9.0, if n % 2 == 0 { "The Title of the Book" } else { "A Chapter" })];
+        let mut p = vec![piece(50.0, 30.0, 9.0, if n.is_multiple_of(2) { "The Title of the Book" } else { "A Chapter" })];
         p.extend(lines(50.0, 80.0 + 5.0 * n as f64, &[body, FULL, "home."]));
         p.push(piece(300.0, 780.0, 9.0, &n.to_string()));
         p.push(piece(400.0, 780.0, 9.0, "Draft 7"));
@@ -105,7 +105,8 @@ fn headers_footers_and_page_numbers_go() {
     // The name of the chapter changes, and the number of the page beside it does not say so.
     let named = |n: usize| {
         let name = format!("Part {}", ["A", "B", "C", "D", "E", "F"][n / 2]);
-        let mut p = vec![piece(50.0, 30.0, 9.0, &if n % 2 == 0 { format!("{} {name}", n + 2) } else { format!("{name} {}", n + 2) })];
+        let mut p =
+            vec![piece(50.0, 30.0, 9.0, &if n.is_multiple_of(2) { format!("{} {name}", n + 2) } else { format!("{name} {}", n + 2) })];
         p.extend(lines(50.0, 80.0 + 5.0 * n as f64, &[&FULL.replace("the", "The"), "home."]));
         p
     };

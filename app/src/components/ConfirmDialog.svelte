@@ -56,6 +56,7 @@
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 <div class="overlay" onclick={(e) => e.target === e.currentTarget && cancel()}>
+  <!-- svelte-ignore a11y_no_noninteractive_element_to_interactive_role: the dialog is the form, so that Enter in a field sends it -->
   <form class="dialog" bind:this={form} onsubmit={submit} role="dialog" aria-modal="true" aria-label={title}>
     <h2>{title}</h2>
     {@render children()}

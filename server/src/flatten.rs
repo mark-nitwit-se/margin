@@ -443,7 +443,7 @@ impl<'a> Flat<'a> {
             if self.steps > self.budget.steps {
                 return Err(self.too_much());
             }
-            if self.steps % 256 == 0 {
+            if self.steps.is_multiple_of(256) {
                 self.check_time()?;
             }
             let name = op.operator.as_str();

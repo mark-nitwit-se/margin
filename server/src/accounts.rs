@@ -509,13 +509,16 @@ pub async fn delete_me(State(state): State<AppState>, user: User, Json(body): Js
 
 /// The API tokens of the user, without the tokens themselves: nobody can see those again.
 pub async fn list_tokens(State(state): State<AppState>, user: User) -> ApiResult<Json<Vec<Value>>> {
-    let rows: Vec<(String, String, String, String, DateTime<Utc>, Option<DateTime<Utc>>)> = sqlx::query_as(
+    type Row = (String, String, String, String, DateTime<Utc>, Option<DateTime<Utc>>);
+    let rows: Vec<Row> = sqlx::query_as(
         "SELECT id, name, scope, hint, created_at, last_used_at FROM api_tokens WHERE user_id = $1 ORDER BY created_at DESC, id",
     )
     .bind(&user.id)
     .fetch_all(&state.db)
     .await?;
-    let row = |(id, name, scope, hint, created, used): (String, String, String, String, DateTime<Utc>, Option<DateTime<Utc>>)| json!({ "id": id, "name": name, "scope": scope, "hint": hint, "created_at": db::ts(created), "last_used_at": used.map(db::ts) });
+    let row = |(id, name, scope, hint, created, used): Row| -> Value {
+        json!({ "id": id, "name": name, "scope": scope, "hint": hint, "created_at": db::ts(created), "last_used_at": used.map(db::ts) })
+    };
     Ok(Json(rows.into_iter().map(row).collect()))
 }
 
@@ -837,14 +840,15 @@ pub async fn create_invite(State(state): State<AppState>, admin: Admin, Json(bod
 
 /// The invitations that were not used yet.
 pub async fn list_invites(State(state): State<AppState>, _: Admin) -> ApiResult<Json<Vec<Value>>> {
-    let rows: Vec<(String, Option<String>, String, DateTime<Utc>, DateTime<Utc>, String)> = sqlx::query_as(
+    type Row = (String, Option<String>, String, DateTime<Utc>, DateTime<Utc>, String);
+    let rows: Vec<Row> = sqlx::query_as(
         "SELECT l.id, l.email, l.role, l.created_at, l.expires_at, u.name FROM account_links l JOIN users u ON u.id = l.created_by
          WHERE l.kind = 'invite' AND l.expires_at > $1 ORDER BY l.created_at DESC, l.id",
     )
     .bind(db::now())
     .fetch_all(&state.db)
     .await?;
-    let row = |(id, email, role, created, expires, by)| -> Value {
+    let row = |(id, email, role, created, expires, by): Row| -> Value {
         json!({ "id": id, "email": email, "role": role, "created_at": db::ts(created), "expires_at": db::ts(expires), "created_by": by })
     };
     Ok(Json(rows.into_iter().map(row).collect()))

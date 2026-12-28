@@ -385,7 +385,7 @@ impl Cols {
     }
 }
 
-fn get<'a>(rec: &'a csv::StringRecord, i: Option<usize>) -> &'a str {
+fn get(rec: &csv::StringRecord, i: Option<usize>) -> &str {
     i.and_then(|i| rec.get(i)).map(str::trim).unwrap_or("")
 }
 

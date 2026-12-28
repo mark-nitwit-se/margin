@@ -12,7 +12,7 @@
   import { player } from '../lib/player.svelte';
   import { followTop, offsetOf, sentenceAt, startsAtPicked, type Utterance } from '../lib/speech';
   import { firstSentence, markSpoken, readAloud, spokenRange, type Spoken } from '../lib/spoken';
-  import { between, clickEdge, edgeAt, fits, LAYOUTS, linesOf, nextLayout, pageAt, pageAtMiddle, pageCount, pageTops, perPage, pressEdge, reachesLast, sheetOf, swipeOf, TWO_COLUMNS, unread, wheelPixels, wheelTurn, type Clicks, type Lines, type Sheet, type Wheel } from '../lib/pages';
+  import { between, clickEdge, edgeAt, fits, LAYOUTS, linesOf, nextLayout, pageAt, pageAtMiddle, pageCount, pageTops, pressEdge, reachesLast, sheetOf, swipeOf, TWO_COLUMNS, unread, wheelPixels, wheelTurn, type Clicks, type Lines, type Sheet, type Wheel } from '../lib/pages';
   import { atTheEnd, FAR, farOf, heardPlace, isSummary, spokenPlace, placeAfterAnswer, placeOf, placeToSave, readPage, readUpTo, renew, runFrom, SAME_PLACE, screenOf, STAY, topOf, visit, type Gap, type Run, type Visits } from '../lib/place';
   import { mapOf, mostlyEmpty, screenInPages, toPages, toText, type PlaceMap } from '../lib/textplace';
   import { applyTags, FREQUENCIES, markRange, mergedReview, newId, tagChange, type MarkRange, type NewHighlight } from '../lib/queue';
@@ -1589,7 +1589,7 @@
   }
 
   /** A sentence can go on on the next page. A voice that does not say its words turns there with the next sentence. */
-  function onWord(u: Utterance, char: number) {
+  function onWord(_u: Utterance, char: number) {
     if (current) current.char = char;
     if (!sheet || !following || busy() || !pagesFit()) return;
     const to = pageOfVoice();
@@ -1605,7 +1605,7 @@
     return range && pageOf(range);
   }
 
-  function onHeard(u: Utterance, last: boolean, ms: number) {
+  function onHeard(_u: Utterance, last: boolean, ms: number) {
     const lines = current?.range && linesInText(current.range);
     if (!run || !lines) return;
     run.ms += ms;
@@ -2773,7 +2773,7 @@
       {/key}
       <div class="pop-row">
         {#each COLORS as c}
-          <button class="dot hl-{c}" class:on={active.color === c} aria-label={c} onclick={() => setColor(active!, c)}></button>
+          <button class={[`dot hl-${c}`, active.color === c && 'on']} aria-label={c} onclick={() => setColor(active!, c)}></button>
         {/each}
         <span class="pop-tools">
           <button class="icon-btn" title={app.withKey('Tags', 'reading.highlightTags')} onclick={() => tagHighlight(active!.id)}><Tag size={14} /></button>
@@ -2852,7 +2852,7 @@
         {/if}
         <div class="seg">
           {#each ['serif', 'sans', 'mono'] as const as f}
-            <button class:on={s.font === f} onclick={() => app.updateSettings({ font: f })}>{f === 'serif' ? 'Serif' : f === 'sans' ? 'Sans' : 'Mono'}</button>
+            <button class={{ on: s.font === f }} onclick={() => app.updateSettings({ font: f })}>{f === 'serif' ? 'Serif' : f === 'sans' ? 'Sans' : 'Mono'}</button>
           {/each}
         </div>
         {#snippet stepper(label: string, value: string, key: 'fontSize' | 'lineHeight' | 'width', d: number, min: number, max: number)}
@@ -2879,7 +2879,7 @@
   </div>
 {/snippet}
 
-<div class="reader" class:with-panel={panel} style:--bar="{barHeight}px">
+<div class={['reader', panel && 'with-panel']} style:--bar="{barHeight}px">
   <div class="main card">
     <div class="bar" bind:offsetHeight={barHeight}>
       <button class="icon-btn" title={app.withKey('Back', 'reading.back')} onclick={() => app.closeDoc()}><ArrowLeft size={16} /></button>
@@ -2893,8 +2893,8 @@
         {#if !doc.deleted_at}
           <div class="moves">
             {#each app.locations as loc}
-              {@const Icon = moveIcons[loc]}
-              <button class="icon-btn" class:active={doc.location === loc} title={app.moveTitle(loc, 'reading')} onclick={() => move(loc)}>
+              {const Icon = $derived(moveIcons[loc])}
+              <button class={['icon-btn', doc.location === loc && 'active']} title={app.moveTitle(loc, 'reading')} onclick={() => move(loc)}>
                 <Icon size={15} />
               </button>
             {/each}
@@ -2907,7 +2907,7 @@
           <button class="icon-btn retry" title={app.withKey('Retry', 'reading.retry')} onclick={retry}><RotateCw size={15} /></button>
         {/if}
         {#if !shortBar.current}
-          <button class="icon-btn" class:fav={doc.tags.includes('favorite')} title={app.withKey('Favorite', 'reading.favorite')} onclick={favorite}><Heart size={15} /></button>
+          <button class={['icon-btn', doc.tags.includes('favorite') && 'fav']} title={app.withKey('Favorite', 'reading.favorite')} onclick={favorite}><Heart size={15} /></button>
           {#if doc.url}
             <button class="icon-btn" title={app.withKey('Open the original', 'reading.original')} onclick={() => openExternal(doc!.url!)}><ExternalLink size={15} /></button>
           {/if}
@@ -2937,8 +2937,8 @@
           <span class="sep"></span>
         {/if}
         {#if !shortBar.current}{@render appearance()}{/if}
-        <button class="icon-btn" class:active={panel === 'info'} title="Info" onclick={() => setPanel(panel === 'info' ? null : 'info')}><Info size={15} /></button>
-        <button class="icon-btn" class:active={panel === 'notebook'} title="Notebook" onclick={() => setPanel(panel === 'notebook' ? null : 'notebook')}>
+        <button class={['icon-btn', panel === 'info' && 'active']} title="Info" onclick={() => setPanel(panel === 'info' ? null : 'info')}><Info size={15} /></button>
+        <button class={['icon-btn', panel === 'notebook' && 'active']} title="Notebook" onclick={() => setPanel(panel === 'notebook' ? null : 'notebook')}>
           <NotebookPen size={15} />
           {#if highlights.length}<span class="badge">{highlights.length}</span>{/if}
         </button>
@@ -3121,8 +3121,8 @@
   {#if panel && doc}
     <aside class="card">
       <div class="tabs">
-        <button class:on={panel === 'info'} onclick={() => setPanel('info')}>Info</button>
-        <button class:on={panel === 'notebook'} onclick={() => setPanel('notebook')}>Notebook {highlights.length || ''}</button>
+        <button class={{ on: panel === 'info' }} onclick={() => setPanel('info')}>Info</button>
+        <button class={{ on: panel === 'notebook' }} onclick={() => setPanel('notebook')}>Notebook {highlights.length || ''}</button>
         {#if narrow.current}<button class="icon-btn close" aria-label="Close the panel" onclick={() => setPanel(null)}><X size={17} /></button>{/if}
       </div>
       {#if panel === 'info'}

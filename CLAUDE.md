@@ -126,16 +126,18 @@ docker compose -f docker-compose.dev.yml up -d --wait   # Postgres for developme
 cargo run -p margin-server                       # server on 127.0.0.1:7878, uploaded files in ./data/blobs
 cargo test -p margin-server                      # server tests, need the Postgres above
 cargo test -p margin-notebook -p margin-cli      # the shared Markdown and the command line tool, no database
+cargo fmt --all                                  # format, 140 columns (rustfmt.toml)
+cargo clippy --workspace --all-targets -- -D warnings   # lints, 0 warnings expected
 cargo run -p margin-cli -- help                  # the tool, target/debug/margin. Set MARGIN_CONFIG_DIR in tests
 cd app && pnpm dev                               # UI in a browser on :5173
-cd app && pnpm exec svelte-check --tsconfig ./tsconfig.json   # type check (0 errors expected)
+cd app && pnpm exec svelte-check --tsconfig ./tsconfig.json --fail-on-warnings   # type check (0 errors and 0 warnings expected)
 cd app && pnpm test                              # tests of pure functions in app/src/lib (Node 22.18 or later)
 cd app && pnpm tauri build --bundles app         # target/release/bundle/macos/Margin.app
 ```
 
 `.claude/launch.json` defines `margin-server` and `margin-app` for the preview tools, and `scratch-server` and `scratch-site` for tests (see "How to test"). Restart the server after a Rust change; Vite reloads the UI by itself. With no `DATABASE_URL` and no `POSTGRES_*` variable, the server uses the development database (`docker-compose.dev.yml`).
 
-GitHub runs the Rust tests of the server, the shared Markdown and the tool, `svelte-check`, `pnpm test` and `pnpm build` on each push (`.github/workflows/ci.yml`). `image.yml` builds the image for amd64 and arm64, only by hand or for a tag `v*`. Never push such a tag or start that workflow without the owner: it can publish the image. The versions of pnpm, Node and Postgres are in these files too: change them together with `Dockerfile` and the Compose files.
+GitHub runs shellcheck, `svelte-check`, `pnpm test`, `pnpm build`, `cargo fmt --check`, clippy and the Rust tests of the server, the shared Markdown and the tool on each push (`.github/workflows/ci.yml`). `image.yml` builds the image for amd64 and arm64, only by hand or for a tag `v*`. Never push such a tag or start that workflow without the owner: it can publish the image. The version of pnpm is `packageManager` in `app/package.json`, that of Rust is in `rust-toolchain.toml` and the `Dockerfile`, and Node and Postgres are in `ci.yml`, the `Dockerfile` and the Compose files. `app/tests/versions.test.mjs` fails if they differ.
 
 On this machine a hook blocks type checks, tests and builds unless the Bash timeout is 600000. Run them one at a time, never in parallel.
 
@@ -245,14 +247,15 @@ A developer can have their own library and a real installation on the same machi
 
 ## Conventions
 
-- Svelte 5 runes (`$state`, `$derived`, `$props`). The compiler warns that `class:` and `{@const}` are deprecated. Existing code uses them; avoid them in new code, and do not mass-migrate.
+- Svelte 5 runes (`$state`, `$derived`, `$props`). A class with a condition is `class={['row', focused && 'focused']}` or `class={{ on: chosen }}`, never `class:`. A constant in the markup is `{const x = $derived(…)}`, never `{@const}`. A warning of the compiler fails CI: a `svelte-ignore` or an `#[allow]` needs a reason beside it.
+- `app/tests/rules.test.mjs` checks which file may use `fetch`, `window.open`, `indexedDB`, `speechSynthesis` and the history, and that no component has a colour of its own. A new exception goes in its list with a reason.
 - Server errors that the user can fix return 400 with `{ "error": "..." }` in plain words. The UI shows the text as it is. An `anyhow` error that becomes an `AppError` is logged, and the user sees only a general sentence. A message for the user is an `AppError` from the start (`AppError::disk` for a failed write). A text that can be empty goes through `db::clean_or_none`.
 - UI text is short and plain. No exclamation marks.
 - Do not use `window.prompt`. It does not work in the Tauri webview.
 
 ## Before you say a change is done
 
-1. `cargo test -p margin-server -p margin-notebook -p margin-cli` passes, and `svelte-check` reports 0 errors.
+1. `cargo test -p margin-server -p margin-notebook -p margin-cli` passes, `cargo fmt --all -- --check` and clippy are clean, and `svelte-check` reports 0 errors and 0 warnings.
 2. You used the feature in a browser against the running server, not only compiled it.
 3. You say plainly what you did not test. The packaged app window cannot be seen by an agent, so say so.
 

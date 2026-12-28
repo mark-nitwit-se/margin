@@ -306,7 +306,6 @@ mod tests {
             tags: list(&v["tags"]),
             published_at: text(&v["published_at"]),
             saved_at: time(&v["saved_at"]),
-            ..Document::default()
         }
     }
 
@@ -319,7 +318,6 @@ mod tests {
             color: text(&v["color"]).unwrap_or_else(|| "yellow".into()),
             image: text(&v["image"]),
             created_at: time(&v["created_at"]),
-            ..Highlight::default()
         }
     }
 
