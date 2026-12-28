@@ -27,7 +27,7 @@ test('the first account, out and in again', async ({ page, empty }) => {
   await expect(sidebar(page, 'Home')).toBeVisible();
 });
 
-/** The place of some words on the screen. `nth` counts from 0. */
+/** Where some words begin and end on the screen. They can be on two lines, as the fonts of a machine decide. `nth` counts from 0. */
 const placeOf = (article, words, nth) =>
   article.evaluate(
     (root, [words, nth]) => {
@@ -38,8 +38,9 @@ const placeOf = (article, words, nth) =>
         const range = document.createRange();
         range.setStart(node, at);
         range.setEnd(node, at + words.length);
-        const { left, right, top, height } = range.getBoundingClientRect();
-        return { left, right, y: top + height / 2 };
+        const rects = [...range.getClientRects()];
+        const [first, last] = [rects[0], rects[rects.length - 1]];
+        return { left: first.left, y: first.top + first.height / 2, right: last.right, endY: last.top + last.height / 2 };
       }
     },
     [words, nth],
@@ -60,10 +61,10 @@ test('a saved page, a highlight and its note', async ({ app: page, margin, site 
   const [words, nth] = ['quiet harbour', 2];
   const article = page.locator('.article');
   await expect(article).toContainText('Paragraph 40');
-  const { left, right, y } = await placeOf(article, words, nth);
+  const { left, right, y, endY } = await placeOf(article, words, nth);
   await page.mouse.move(left + 1, y);
   await page.mouse.down();
-  await page.mouse.move(right - 1, y, { steps: 5 });
+  await page.mouse.move(right - 1, endY, { steps: 5 });
   await page.mouse.up();
 
   const marks = article.locator('mark');
