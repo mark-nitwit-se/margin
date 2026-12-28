@@ -40,6 +40,9 @@
     ready = true;
   });
 
+  // Whatever changes the place, the address follows.
+  $effect(() => app.writeAddress());
+
   const drawerOpen = $derived(phone.current && app.menuOpen);
 
   // The sidebar is always there in a wide window, so there is no menu that could stay open.
@@ -140,6 +143,7 @@
   onkeydowncapture={onKeyFirst}
   onkeydown={onKey}
   onhashchange={() => app.openLinkInAddress()}
+  onpopstate={() => app.readAddress()}
   onclick={() => {
     // Buttons do not keep the focus, so that single-key shortcuts always go to the list or the document.
     const el = document.activeElement as HTMLElement | null;

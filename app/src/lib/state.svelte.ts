@@ -1,7 +1,9 @@
-import { api, ApiError, configure, defaultServer, dropChanges, isSessionError, OfflineError, servedByServer, whenSessionEnds, type BulkAction, type BulkAnswer, type ListParams } from './api';
+import { addressOf, insteadOfGone, type Place } from './address';
+import { api, ApiError, configure, defaultServer, dropChanges, isSessionError, isTauri, OfflineError, servedByServer, whenSessionEnds, type BulkAction, type BulkAnswer, type ListParams } from './api';
 import { connection, NEEDS_CONNECTION } from './connection.svelte';
 import { copy } from './copy';
 import { NeedsServer } from './filter';
+import { AddressBar } from './history';
 import { hideSection, homeSections, moveSection, putViewLast, readLayout, type HomeSection } from './home';
 import { readLayoutSetting } from './pages';
 import { player } from './player.svelte';
@@ -274,6 +276,8 @@ class AppState {
   openDocId = $state<string | null>(null);
   /** The open document was opened from `docs`, so it has a next and a previous one. */
   private fromList = $state(false);
+  /** The open document came from the address. The next load of its list says if it is in there. */
+  private findInList = false;
   /** Where the open document was in `docs`, for when it is not in there any more: the row that took its place. */
   private place = $state(0);
 
@@ -304,6 +308,10 @@ class AppState {
   readonly feedsWithoutFolder = $derived(this.feeds.filter((f) => !f.folder));
   /** The views as the server gave them last. Null until the first answer. */
   private savedViews = $state<SavedView[] | null>(null);
+  /** They come from the copy on this device, which can be without a new one. */
+  viewsLocal = $state(false);
+  /** Why the last load of the views failed. */
+  viewsError = $state('');
   /** An order that the user made and the server has not confirmed yet. */
   private newOrder = $state.raw<string[] | null>(null);
   /** By the id of a view: that it comes to Home or leaves it, when the server has not confirmed it yet. */
@@ -409,6 +417,9 @@ class AppState {
   /** When the user last typed in a field. */
   private typedAt = 0;
   private reloads = new Reloads(() => this.connected && this.refreshQuietly(), () => this.inUse);
+
+  /** The desktop app has no address, no reload and no Back. */
+  private readonly bar = isTauri ? null : new AddressBar(window);
 
   constructor() {
     window.addEventListener('input', () => (this.typedAt = Date.now()), true);
@@ -633,7 +644,10 @@ class AppState {
     this.remember();
     connection.start();
     sync.start(this.server, user);
+    // Before the screen, so that Home does not load for nothing.
+    this.show(this.placeInAddress(), true);
     this.screen = 'app';
+    this.writeAddress(true);
     // The server can have answered while the copy was read, and `back` had no screen to load then.
     if (local && !connection.away) this.back();
     else await this.refreshMeta();
@@ -674,6 +688,8 @@ class AppState {
       this.held = null;
       this.user = user;
       this.takeSettings(settings);
+      const view = this.allowed(this.view);
+      if (view !== this.view && !this.openDocId) this.leaveFor(view);
       if (held && Object.keys(held).length) this.updateSettings(held, 0);
       if (this.rateHere !== null) this.setSpeechRate(this.rateHere);
     } catch {
@@ -775,6 +791,8 @@ class AppState {
   }
 
   private sessionEnded(notice = 'Your session has ended. Sign in again.') {
+    // Not if the app never opened: then the address is where the user wants to go after the sign-in.
+    if (this.connected) this.bar?.clear();
     // In the meantime somebody can have signed in with another tab. That session stays, and so does its copy.
     const { token } = this.stored();
     const mine = !token || token === this.token;
@@ -838,7 +856,7 @@ class AppState {
     this.view = { kind: 'home' };
     this.category = this.splitTab = this.listError = '';
     this.docs = [];
-    this.loading = this.more = this.loadingMore = this.fromList = false;
+    this.loading = this.more = this.loadingMore = this.fromList = this.findInList = false;
     this.moreError = this.loadError = '';
     this.needsServer = false;
     this.nextPage = null;
@@ -855,6 +873,8 @@ class AppState {
     this.findText = '';
     this.feeds = [];
     this.savedViews = null;
+    this.viewsLocal = false;
+    this.viewsError = '';
     this.newOrder = null;
     this.newOnHome = {};
     this.viewChanges = Promise.resolve();
@@ -868,25 +888,91 @@ class AppState {
     this.digest = this.reviewAt = this.askedHighlight = null;
     this.digestSeq++;
     this.reviews.reset();
-    this.menuOpen = this.addOpen = this.paletteOpen = this.helpOpen = this.problemsOpen = false;
-    this.editing = this.sharing = this.describing = this.logOf = this.topicEditing = this.reader = this.bulkList = this.leaving = null;
+    this.closeDialogs();
+    this.reader = null;
     this.toasts = [];
     return deleted;
+  }
+
+  private closeDialogs() {
+    this.menuOpen = this.addOpen = this.paletteOpen = this.helpOpen = this.problemsOpen = false;
+    this.editing = this.sharing = this.describing = this.logOf = this.topicEditing = this.bulkList = this.leaving = null;
+  }
+
+  // ------------------------------------------------------------ address
+
+  /** Where the address says to go. Home, if it means nothing here. */
+  private placeInAddress(): Place {
+    const place = this.bar?.read();
+    return place ? { view: this.allowed(place.view), doc: place.doc } : { view: { kind: 'home' }, doc: null };
+  }
+
+  /** The view, or another one if the settings do not have it. Settings from the copy can be old, so then every view may show. */
+  private allowed(view: View): View {
+    if (this.held) return view;
+    if (view.kind === 'review' && !this.settings.dailyReview) return { kind: 'home' };
+    if (view.kind === 'library' && !this.locations.includes(view.location)) return { kind: 'library', location: this.saveLocation };
+    return view;
+  }
+
+  /** Puts the place of the app in the address. The effect in `App.svelte` calls it for every change of the place. */
+  writeAddress(instead = false) {
+    const place = { view: this.view, doc: this.openDocId };
+    if (this.connected) this.bar?.write(place, instead);
+  }
+
+  /** The user went back or forward in the history of the browser. */
+  readAddress() {
+    if (!this.bar) return;
+    // `openLinkInAddress` takes an invitation.
+    if (parseAccountLink(location.href)) return this.bar.forget();
+    if (this.bar.arrived() || !this.connected) return;
+    // Some fields save when the user leaves them, and need their view for that.
+    (document.activeElement as HTMLElement | null)?.blur();
+    // They belong to the screen that goes away.
+    this.closeDialogs();
+    this.show(this.placeInAddress());
+    // For an address that means nothing.
+    this.writeAddress(true);
+  }
+
+  /** Goes to a place without a new entry in the history. */
+  private show({ view, doc }: Place, starting = false) {
+    const sameList = addressOf(view) === addressOf(this.view);
+    if (!sameList) {
+      // A start loads the counts by itself.
+      if (starting) this.goTo(view);
+      else this.navigate(view);
+    } else if (this.openDocId && !doc) return this.closeDoc();
+    if (!doc || doc === this.openDocId) return;
+    const row = sameList && this.docs.find((d) => d.id === doc);
+    if (row) return this.open(row);
+    this.fromList = false;
+    this.findInList = true;
+    this.openDocId = doc;
+  }
+
+  /** The view on the screen is gone, for example deleted on another device. */
+  private leaveFor(view: View) {
+    this.navigate(view);
+    this.writeAddress(true);
   }
 
   // ------------------------------------------------------------ data
 
   /** `withLists`: they load at the same time, so what the counts say is no reason to load them again. */
   async refreshMeta(withLists = false) {
-    const { epoch } = this;
+    const { epoch, view } = this;
     try {
-      const [counts, tags, feeds] = await Promise.all([api.counts(), api.tags(), api.feeds(), this.loadViews()]);
+      const [counts, tags, { rows: feeds, local }, viewsLocal] = await Promise.all([api.counts(), api.tags(), api.feeds(), this.loadViews()]);
       if (epoch !== this.epoch) return;
       [this.counts, this.tags, this.feeds] = [counts, tags, feeds];
       this.noteProcessing(this.counts, withLists);
-      // The folder of the list can be gone, for example after a rename on another device. An open document stays open.
-      const v = this.view;
-      if (v.kind === 'feed' && v.folder && !this.openDocId && !this.hasFolder(v.folder)) this.navigate({ kind: 'feed', unseenOnly: false });
+      // The folder of the list can be gone, for example after a rename on another device, and so can a feed or a view. An open document stays open.
+      // These lists say nothing about a view that opened after the request: it can be newer than they are.
+      if (this.openDocId || view !== this.view) return;
+      const instead = insteadOfGone(view, { views: this.views, feeds, local: local || viewsLocal });
+      if (instead) this.leaveFor(instead);
     } catch (e) {
       if (epoch === this.epoch) this.error(e);
     }
@@ -944,7 +1030,7 @@ class AppState {
     this.processing = n;
     this.feedsPending = feeds;
     if (dropped && !withLists) this.reloads.ask();
-    if (feedsDone) api.feeds().then((f) => (this.feeds = f), () => {});
+    if (feedsDone) api.feeds().then(({ rows }) => (this.feeds = rows), () => {});
     if ((dropped || feedsDone) && this.view.kind === 'import' && !this.openDocId) this.loadImports();
     // A large backlog, such as an import, is polled less often.
     if ((n > 0 || feeds > 0) && !this.pollTimer) this.pollTimer = setTimeout(() => this.poll(), n > 100 ? 5000 : 2000);
@@ -1049,17 +1135,17 @@ class AppState {
       const { docs, more } = await this.fetchRows(params, 0, same ? Math.max(PAGE, this.docs.length) : PAGE);
       if (seq !== this.loadSeq) return;
       // What is open and what has the focus can have changed since the request.
-      const open = this.fromList ? this.openDocId : null;
+      const open = this.fromList || this.findInList ? this.openDocId : null;
       let focus = same ? this.focusIndex : 0;
       if (open) {
-        focus = same ? this.placeIn(docs, open) : docs.findIndex((d) => d.id === open);
-        this.fromList = focus >= 0;
-        this.place = focus = Math.max(0, focus);
+        const at = same && !this.findInList ? this.placeIn(docs, open) : docs.findIndex((d) => d.id === open);
+        this.fromList = at >= 0;
+        if (at >= 0) this.place = focus = at;
       } else if (same && this.justClosed && this.focused) {
         // The rows before it can be gone, for example items of "Unseen" that were read. The focus stays on its document.
         focus = this.placeIn(docs, this.focused.id);
       }
-      this.justClosed = false;
+      this.justClosed = this.findInList = false;
       this.docs = same ? reuseUnchanged(this.docs, docs) : docs;
       this.more = more;
       this.loaded = params;
@@ -1152,19 +1238,24 @@ class AppState {
   }
 
   navigate(view: View) {
+    this.goTo(view);
+    this.refreshMeta();
+  }
+
+  private goTo(view: View) {
     this.view = view;
     this.openDocId = null;
-    this.fromList = this.justClosed = false;
+    this.fromList = this.findInList = this.justClosed = false;
     this.menuOpen = false;
     this.category = '';
     this.splitTab = '';
     this.loadDocs();
-    this.refreshMeta();
   }
 
   open(doc: Doc) {
     const i = this.docs.findIndex((d) => d.id === doc.id);
     this.fromList = i >= 0;
+    this.findInList = false;
     if (i >= 0) {
       this.focusIndex = this.place = i;
       this.docs[i].seen = true;
@@ -1175,7 +1266,7 @@ class AppState {
   /** Opens a document at one of its highlights. */
   openAt(h: Pick<Highlight, 'id' | 'doc_id'>) {
     this.askedHighlight = h.id;
-    this.fromList = false;
+    this.fromList = this.findInList = false;
     this.openDocId = h.doc_id;
   }
 
@@ -1188,6 +1279,7 @@ class AppState {
 
   closeDoc() {
     this.openDocId = null;
+    this.findInList = false;
     this.justClosed = true;
     this.revision++;
     this.loadDocs(true);
@@ -1583,14 +1675,22 @@ class AppState {
     return this.savedViews !== null;
   }
 
-  private async loadViews() {
+  /** True if the copy on this device answered. */
+  private async loadViews(): Promise<boolean> {
     const seq = this.viewsSeq;
-    const views = await api.views();
-    // The answer to a change that ended in the meantime is newer.
-    if (seq !== this.viewsSeq) return;
-    this.savedViews = views;
+    const { rows, local } = await api.views().catch((e) => {
+      if (seq === this.viewsSeq && !isSessionError(e)) this.viewsError = (e as Error).message;
+      throw e;
+    });
+    // The answer to a change that ended in the meantime is newer, and from the server.
+    if (seq !== this.viewsSeq) return false;
+    // The view on the screen can be so new that the copy does not have it. It stays until the server says something else.
+    const { view } = this;
+    const open = local && view.kind === 'view' && !rows.some((v) => v.id === view.id) && this.savedViews?.find((v) => v.id === view.id);
+    [this.savedViews, this.viewsLocal, this.viewsError] = [open ? [...rows, open] : rows, local, ''];
     // Another device can have changed the query or the sort of the open view.
     if (this.view.kind === 'view' && !sameList(this.asked, this.listParams())) this.loadDocs(true);
+    return local;
   }
 
   /** Sends one change at a time, so that the last one wins on the server and here. Null means that there is nothing to send. */
@@ -1610,7 +1710,7 @@ class AppState {
       });
       checkUser();
       this.viewsSeq++;
-      this.savedViews = views;
+      [this.savedViews, this.viewsLocal, this.viewsError] = [views, false, ''];
     });
     this.viewChanges = change.catch(() => {});
     return change;
@@ -1670,7 +1770,7 @@ class AppState {
   async removeView(id: string) {
     try {
       await this.changeViews(() => api.removeView(id));
-      if (this.view.kind === 'view' && this.view.id === id) this.navigate({ kind: 'views' });
+      if (this.view.kind === 'view' && this.view.id === id) this.leaveFor({ kind: 'views' });
     } catch (e) {
       this.error(e);
     }

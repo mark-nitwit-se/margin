@@ -386,6 +386,20 @@
           <span>{app.loadError}</span>
           <button class="btn" onclick={() => app.loadDocs()}>Try again</button>
         </div>
+      {:else if v.kind === 'view' && !saved}
+        <!-- Nothing while the views load. -->
+        {#if app.viewsError}
+          <div class="empty" role="status">
+            <strong>Margin could not load this view</strong>
+            <span>{app.viewsError}</span>
+            <button class="btn" onclick={() => app.refreshMeta()}>Try again</button>
+          </div>
+        {:else if app.viewsLocal}
+          <div class="empty" role="status">
+            <strong>This view is not on this device yet</strong>
+            <span>It shows when Margin has it from the server.</span>
+          </div>
+        {/if}
       {:else if !app.loading}
         <div class="empty">
           {#if v.kind === 'view'}

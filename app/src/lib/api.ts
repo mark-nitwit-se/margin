@@ -70,6 +70,17 @@ export const settled = (id: string) => order.settledFor(id);
 
 type Params = Record<string, string | number | boolean | undefined>;
 
+/** The answer of `readLibrary`, and if it is from the copy on this device. That one can be without what is new on the server. */
+async function withSource<T>(path: string, ask: () => Promise<T>): Promise<{ rows: T; local: boolean }> {
+  let local = false;
+  const rows = await readLibrary<T>(path, async () => {
+    const rows = await ask();
+    local = true;
+    return rows;
+  });
+  return { rows, local };
+}
+
 /** The parameters that have a value. An empty text is the same as none. */
 const given = (params: Params) => Object.entries(params).filter(([, v]) => v !== undefined && v !== '');
 
@@ -391,12 +402,12 @@ export const api = {
   organizeUndo: async (doc: string, entry: number) => withRow(await after({ kinds: ['metadata'], ids: [doc] }, () => change<OrganizeDone>('POST', '/organize/undo', { log_id: entry }))),
   /** Removes all that tokens wrote, in the whole library. */
   removeOrganized: () => after({ kinds: ['metadata'] }, () => change<{ documents: number; topics: number }>('DELETE', '/organize')),
-  views: () => readLibrary<SavedView[]>('/views', copy.views),
+  views: () => withSource<SavedView[]>('/views', copy.views),
   createView: (v: Partial<SavedView>) => change<{ id: string; views: SavedView[] }>('POST', '/views', v),
   orderViews: (ids: string[]) => change<SavedView[]>('POST', '/views/order', { ids }),
   updateView: (id: string, patch: Partial<SavedView>) => change<SavedView[]>('PATCH', `/views/${id}`, patch),
   removeView: (id: string) => change<SavedView[]>('DELETE', `/views/${id}`),
-  feeds: () => readLibrary<Feed[]>('/feeds', copy.feeds),
+  feeds: () => withSource<Feed[]>('/feeds', copy.feeds),
   addFeed: (url: string) => change<Feed[]>('POST', '/feeds', { url }),
   /** An empty folder name takes the feed out of its folder. */
   updateFeed: (id: string, patch: { folder: string }) => change<Feed[]>('PATCH', `/feeds/${id}`, patch),

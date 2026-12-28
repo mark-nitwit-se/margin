@@ -113,6 +113,7 @@ No agent has heard a voice: the browser of an agent has voices, but no sound. Al
 
 No agent can see the app window, so a person must check these.
 
+- [ ] The app starts, and goes to lists, documents and Settings as before: the web app has the place in the address now, and the desktop app must not use it.
 - [ ] The app works with a server from before `/api/v1` (it asks there once, then uses `/api`) and with a new one. An agent tested this only in a browser, with a small proxy that answered 404 for `/api/v1`.
 - [ ] "Share highlights…" in the Info panel: the link starts with the address of the server, and "Copy" works.
 - [ ] The app connects to a server, signs in and loads the library (requests go through the Tauri HTTP plugin). An invitation link works in the server address field.
@@ -173,6 +174,7 @@ No agent has loaded the extension in a real Chrome. Its popup was tested in a no
 
 The phone layout was only seen in a browser pane of 375 and 320 px that emulates a phone. Check it in Safari on an iPhone and in Chrome on an Android phone.
 
+- [ ] Back and Forward with a swipe from the edge, and the Back button of Android: from a document to its list, and with the menu open. Also Back in Safari and Firefox on a computer. Only Chromium was tested.
 - [ ] Select text in an article and in a PDF by a long press, move the ends, and tap "Highlight". The menu of the system must not cover the button, and the tap must not lose the selection.
 - [ ] The on-screen keyboard with a dialog open (Add a link, the palette, Edit metadata): the field and the buttons stay in reach. Safari must not zoom in on a field.
 - [ ] The notch and the home indicator: the top bar, the menu, the reader bar and the toasts stay clear of them, also when the bars of Safari come and go.
@@ -276,6 +278,9 @@ The phone layout was only seen in a browser pane of 375 and 320 px that emulates
 
 ### UI
 
+- [ ] After a reload of a document that was opened from "Unseen", next and previous are off until it closes: the document is seen now, so it is not in that list.
+- [ ] Back of the browser closes a dialog also while its save runs. If that save then fails, nobody sees the error.
+- [ ] The address of a very long search (thousands of characters) can be more than a proxy takes, and then a reload shows the error of the proxy.
 - [ ] A handle of a highlight does not turn the page at the edge of a page, and does not scroll the text at the edge of the view. The keys (`Shift+←/→`, `Alt+Shift+←/→`) go on to the next page.
 - [ ] A highlight that is longer than the screen shows only the handle that is in view, because a scroll closes the popover. The keys move the other end too.
 - [ ] In a figure with several images, the keyboard reaches only the first one. A click works on each.
