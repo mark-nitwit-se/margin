@@ -16,7 +16,7 @@ reqwest = { version = "0.12", default-features = false, features = ["blocking", 
 serde_json = "1"
 chrono = { version = "0.4", default-features = false, features = ["now"] }
 # Reads the token without showing it, on every system.
-rpassword = "7"
+rpassword = "8"
 # Ends `margin export --watch` between two files.
 ctrlc = { version = "3", features = ["termination"] }
 
