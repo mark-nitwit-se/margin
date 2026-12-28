@@ -1,7 +1,7 @@
 # One image: the server and the web app. See docker-compose.yml.
 
 # ---- the web app
-FROM node:24-trixie-slim AS web
+FROM node:26-trixie-slim AS web
 WORKDIR /build
 COPY app/package.json app/pnpm-lock.yaml ./
 # The version of pnpm is `packageManager` in package.json.
