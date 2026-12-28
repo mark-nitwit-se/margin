@@ -11,7 +11,7 @@ A self-hosted read-later app in the style of Readwise Reader: save links, PDFs a
 
 ## Direction
 
-`docs/DECISIONS.md` has each decision with its reason and what was rejected. Read it before you propose a change to the architecture. `docs/readwise-reader-analysis.md` is the product reference. `docs/API.md` is the public API for tokens: what is in it must not change in a way that breaks a client. `TODO.md` has the work that is left.
+`docs/DECISIONS.md` has each decision with its reason and what was rejected. Read it before you propose a change to the architecture. `docs/readwise-reader-analysis.md` is the product reference. `docs/API.md` is the public API for tokens: what is in it must not change in a way that breaks a client. `TODO.md` has the work that is left, and `docs/KNOWN-LIMITS.md` what stays as it is.
 
 - **BookOrbit is the model**, for the look and also for packaging, setup, accounts and settings. When such a question comes up, check how BookOrbit does it first (`github.com/bookorbit/bookorbit`).
 - **PostgreSQL is the only database.** SQLite stays in `convert.rs` only, to bring in an old library.
@@ -107,7 +107,7 @@ A developer can have their own library and a real installation on the same machi
 - **Browser tests** (`pnpm e2e`) have the main ways through the app and no more: a rule of a pure function belongs in `app/tests`.
 - **By hand:** never on the dev library. Use `scratch-server` (port 7879) with the database `margin_scratch`, and `scratch-site` for pages to save. Remove both afterwards.
 - **A container test** never uses the tag `margin:local` or the project `margin`.
-- **The desktop app window** cannot be seen by an agent. Build it, say that it is not checked, and add what a person must check to `TODO.md`.
+- **The desktop app window** cannot be seen by an agent. Build it, say that it is not checked, and add what a person must check to `docs/MANUAL-CHECKS.md`.
 
 ## How things work: the rules for every change
 
@@ -168,7 +168,11 @@ When the report comes back, do not trust it alone: run the tests, read the risky
 
 ## TODO.md
 
-`TODO.md` holds what we want to build (Features) and the known gaps (Fixes and improvements). When you finish an item, delete it. When you find a gap that you do not fix, or leave a part untested, add it.
+Three files hold what is not done. When you find a gap that you do not fix, or leave a part untested, add it to the right one.
+
+- `TODO.md`: work that somebody can pick up, fixes and features, the most important first. When you finish an item, delete it.
+- `docs/KNOWN-LIMITS.md`: what is as it is, and why, for users and contributors. A limit that somebody wants to remove moves to `TODO.md`.
+- `docs/MANUAL-CHECKS.md`: what a person must check because an agent cannot, by device. Delete a line when it was checked and works.
 
 ## How the owner works
 

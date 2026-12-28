@@ -26,7 +26,7 @@ Covers how to run and write each kind of test, how to try a change by hand, and 
 - **The UI** is checked in the Browser pane: against the Vite dev server on 5173, or against the built UI that the server serves (build the UI in `app/`, then open the server's own port).
 - **Offline** needs the built UI: `pnpm build` in `app/`, then `http://localhost:7879` of `scratch-server`. Stop `scratch-server` to take the connection away, and start it again to bring it back. Use a tab of your own, because the start reloads the tab of the server. The service worker does not install in the Browser pane on a port that no preview server has.
 - **A container test**: `node docker/test-image.mjs <image> <port>` tries an image from the start to a restored backup, in a project of its own (`margin-image-test-<random>`, printed at the start) and a folder `margin-image-…` in the temp folder, and removes both, also after Ctrl-C. After a hard kill, or if it says that the clean-up is not complete: `docker compose -p margin-image-test-<random> down --volumes`, then delete the folder (on Linux with `sudo`). Build the image with a tag of your own. A test by hand uses its own project and image: `docker compose -p margin-test`, the image tag `margin:test`, a `.env` and a data folder in the scratchpad, and a free port. Never the tag `margin:local` or the project `margin`.
-- **The desktop app window** cannot be seen by an agent. Build it, say that it is not checked, and add what a person must check to `TODO.md`.
+- **The desktop app window** cannot be seen by an agent. Build it, say that it is not checked, and add what a person must check to `docs/MANUAL-CHECKS.md`.
 
 ## What GitHub runs
 
