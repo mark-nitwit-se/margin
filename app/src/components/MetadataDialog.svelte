@@ -3,6 +3,7 @@
   import { app } from '../lib/state.svelte';
   import type { Doc, Metadata } from '../lib/types';
   import { publishedDay } from '../lib/util';
+  import Dialog, { dialogLife } from './Dialog.svelte';
 
   let { doc }: { doc: Doc } = $props();
 
@@ -18,8 +19,8 @@
   let values = $state({ ...before });
   let busy = $state(false);
   let error = $state('');
-  let pressedBeside = false;
-  let form: HTMLFormElement;
+  let box = $state<HTMLElement>();
+  const life = dialogLife((e) => (error = e.message));
   let titleInput: HTMLInputElement;
 
   const changes = $derived.by(() => {
@@ -34,13 +35,7 @@
   });
 
   function close() {
-    // Not a dialog that opened after this one.
-    if (app.editing === doc) app.editing = null;
-  }
-
-  /** Closes without saving. Not while a save runs: its answer can be an error. */
-  function cancel() {
-    if (!busy) close();
+    if (!life.gone) app.editing = null;
   }
 
   async function submit(e: Event) {
@@ -53,79 +48,60 @@
       await app.saveMetadata(doc, changes);
       close();
     } catch (err) {
-      error = (err as Error).message;
+      life.failed(err);
     } finally {
       busy = false;
     }
   }
 
-  function onKey(e: KeyboardEvent) {
-    if (e.isComposing) return;
-    if (e.key === 'Escape') cancel();
-    else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+  function onkey(e: KeyboardEvent) {
+    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
       e.preventDefault();
-      form.requestSubmit();
+      (box as HTMLFormElement).requestSubmit();
     }
   }
 </script>
 
-<svelte:window onkeydown={onKey} />
-
-<!-- A click beside the dialog is the same as Escape. A drag that starts in a field and ends here is not a click. -->
-<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-<div
-  class="overlay"
-  onmousedown={(e) => (pressedBeside = e.target === e.currentTarget)}
-  onclick={(e) => e.target === e.currentTarget && pressedBeside && cancel()}
->
-  <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="metadata-heading">
-    <form bind:this={form} onsubmit={submit}>
-      <h2 id="metadata-heading">Edit metadata</h2>
-      <label>
-        <span class="eyebrow">Title</span>
-        <input class="input" bind:this={titleInput} bind:value={values.title} autocomplete="off" />
-      </label>
-      <label>
-        <span class="eyebrow">Author</span>
-        <input class="input" bind:value={values.author} placeholder="Unknown" autocomplete="off" />
-      </label>
-      <div class="pair">
-        <label>
-          <span class="eyebrow">Source</span>
-          <input class="input" bind:value={values.site_name} placeholder="The name of the site" autocomplete="off" />
-        </label>
-        <label>
-          <span class="eyebrow">Published</span>
-          <input class="input" type="date" max="9999-12-31" bind:value={values.published_at} />
-        </label>
-      </div>
-      <label>
-        <!-- Not the summary of a job, which is in `OrganizeDialog.svelte`. -->
-        <span class="eyebrow">Summary from the page</span>
-        <textarea class="input" rows="4" bind:value={values.excerpt}></textarea>
-      </label>
-      <label>
-        <span class="eyebrow">Cover image</span>
-        <input class="input" inputmode="url" bind:value={values.image_url} placeholder="https://…" autocomplete="off" autocapitalize="off" spellcheck="false" />
-      </label>
-      {#if error}<div class="err" role="alert">{error}</div>{/if}
-      <div class="row">
-        <button type="button" class="btn" disabled={busy} onclick={cancel}>Cancel</button>
-        <button class="btn primary" disabled={busy}>{busy ? 'Saving…' : 'Save'}</button>
-      </div>
-    </form>
+<Dialog label="Edit metadata" name="metadata" top="9vh" {busy} onclose={close} {onkey} onsubmit={submit} bind:box>
+  <h2>Edit metadata</h2>
+  <label>
+    <span class="eyebrow">Title</span>
+    <input class="input" bind:this={titleInput} bind:value={values.title} autocomplete="off" />
+  </label>
+  <label>
+    <span class="eyebrow">Author</span>
+    <input class="input" bind:value={values.author} placeholder="Unknown" autocomplete="off" />
+  </label>
+  <div class="pair">
+    <label>
+      <span class="eyebrow">Source</span>
+      <input class="input" bind:value={values.site_name} placeholder="The name of the site" autocomplete="off" />
+    </label>
+    <label>
+      <span class="eyebrow">Published</span>
+      <input class="input" type="date" max="9999-12-31" bind:value={values.published_at} />
+    </label>
   </div>
-</div>
+  <label>
+    <!-- Not the summary of a job, which is in `OrganizeDialog.svelte`. -->
+    <span class="eyebrow">Summary from the page</span>
+    <textarea class="input" rows="4" bind:value={values.excerpt}></textarea>
+  </label>
+  <label>
+    <span class="eyebrow">Cover image</span>
+    <input class="input" inputmode="url" bind:value={values.image_url} placeholder="https://…" autocomplete="off" autocapitalize="off" spellcheck="false" />
+  </label>
+  {#if error}<div class="err" role="alert">{error}</div>{/if}
+  <div class="dialog-buttons">
+    <button type="button" class="btn" disabled={busy} onclick={close}>Cancel</button>
+    <button class="btn primary" disabled={busy}>{busy ? 'Saving…' : 'Save'}</button>
+  </div>
+</Dialog>
 
 <style>
-  .overlay {
-    padding-top: 9vh;
-  }
-  .dialog {
+  :global(.dialog.metadata) {
     max-height: 86vh;
     overflow-y: auto;
-  }
-  form {
     display: grid;
     gap: 14px;
     padding: 20px;
@@ -144,16 +120,8 @@
     grid-template-columns: minmax(0, 1fr) 170px;
     gap: 12px;
   }
-  .err {
-    color: var(--danger);
-  }
-  .row {
-    display: flex;
-    justify-content: flex-end;
-    gap: 8px;
-  }
   @media (max-width: 760px) {
-    form {
+    :global(.dialog.metadata) {
       padding: 16px 14px;
     }
     .pair {

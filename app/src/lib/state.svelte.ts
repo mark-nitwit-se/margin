@@ -6,6 +6,7 @@ import { NeedsServer } from './filter';
 import { AddressBar } from './history';
 import { hideSection, homeSections, moveSection, putViewLast, readLayout, type HomeSection } from './home';
 import { readLayoutSetting } from './pages';
+import { Modals, type Modal } from './modals';
 import { player } from './player.svelte';
 import type { MarkRange } from './queue';
 import { problemName, undoSays } from './organize';
@@ -371,6 +372,12 @@ class AppState {
 
   /** The sidebar is open over the screen. Only the phone layout has this. */
   menuOpen = $state(false);
+  /** The dialogs that are on the screen, the top one last. Those of the fields below, and the questions that a screen asks by itself. */
+  modals = $state.raw<readonly Modal[]>([]);
+  private readonly stack = new Modals({
+    show: (open) => (this.modals = open),
+    isFree: () => !document.activeElement || document.activeElement === document.body,
+  });
   addOpen = $state(false);
   paletteOpen = $state(false);
   helpOpen = $state(false);
@@ -524,7 +531,16 @@ class AppState {
 
   /** A dialog or the menu is open, so the keys of the screen behind it do nothing. */
   get dialogOpen(): boolean {
-    return this.menuOpen || this.addOpen || this.paletteOpen || this.helpOpen || !!this.editing || !!this.sharing || !!this.describing || !!this.logOf || !!this.topicEditing || !!this.bulkList || !!this.leaving || this.problemsOpen;
+    return this.menuOpen || this.modals.length > 0;
+  }
+
+  /** Only for `Dialog.svelte`. `from`: what gets the focus back at the end. */
+  openModal(modal: Modal, from: HTMLElement | null) {
+    this.stack.enter(modal, from);
+  }
+
+  closeModal(modal: Modal) {
+    this.stack.leave(modal);
   }
 
   // ------------------------------------------------------------ connection
@@ -903,6 +919,8 @@ class AppState {
   private closeDialogs() {
     this.menuOpen = this.addOpen = this.paletteOpen = this.helpOpen = this.problemsOpen = false;
     this.editing = this.sharing = this.describing = this.logOf = this.topicEditing = this.bulkList = this.leaving = null;
+    // The questions of a screen are not in these fields.
+    this.stack.closeAll();
   }
 
   // ------------------------------------------------------------ address
@@ -2034,9 +2052,8 @@ class AppState {
     this.toast(text, 'error', undefined, { label: 'Show', run: () => this.showProblems() });
   }
 
-  /** Opens the list of what is not sent. It takes the place of a dialog that is open. */
+  /** Opens the list of what is not sent, on top of a dialog that is open. */
   showProblems() {
-    this.bulkList = this.logOf = null;
     this.problemsOpen = true;
   }
 

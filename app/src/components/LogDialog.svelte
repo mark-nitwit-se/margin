@@ -1,11 +1,12 @@
 <script lang="ts">
-  import { onMount, untrack } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import { api, LOG_ROWS } from '../lib/api';
   import { connection } from '../lib/connection.svelte';
   import { StuckError } from '../lib/order';
   import { entryBy, entryChanges } from '../lib/organize';
   import { app } from '../lib/state.svelte';
   import type { Doc, LogEntry } from '../lib/types';
+  import Dialog, { dialogLife } from './Dialog.svelte';
 
   let props: { doc: Doc } = $props();
   // The property follows the state of the app, so it is null as soon as the dialog closes.
@@ -22,8 +23,11 @@
   let stuck = $state(false);
   /** What the last undo did. */
   let done = $state('');
-  let pressedBeside = false;
   let closeButton: HTMLButtonElement;
+  const life = dialogLife((e) => {
+    error = e.message;
+    stuck = e instanceof StuckError;
+  });
 
   onMount(() => {
     closeButton.focus();
@@ -53,7 +57,7 @@
   }
 
   function close() {
-    if (!undoing && app.logOf === doc) app.logOf = null;
+    app.logOf = null;
   }
 
   async function undo(entry: LogEntry) {
@@ -67,10 +71,10 @@
       await load();
       done = says;
     } catch (e) {
-      error = (e as Error).message;
-      stuck = e instanceof StuckError;
+      life.failed(e);
     } finally {
       busy = undoing = false;
+      await tick();
       closeButton?.focus();
     }
   }
@@ -78,58 +82,46 @@
   const when = (at: string) => new Date(at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 </script>
 
-<svelte:window onkeydown={(e) => e.key === 'Escape' && close()} />
-
 <!-- The values are from a job or from the page, so each one is in a box of its own, apart from what Margin says. -->
 {#snippet value(label: string, text: string)}
   <dt>{label}</dt>
   <dd>{#if text}<span class="value" dir="auto">{text}</span>{:else}<span class="none">Nothing</span>{/if}</dd>
 {/snippet}
 
-<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-<div
-  class="overlay"
-  onmousedown={(e) => (pressedBeside = e.target === e.currentTarget)}
-  onclick={(e) => e.target === e.currentTarget && pressedBeside && close()}
->
-  <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="log-heading">
-    <div class="head">
-      <h2 id="log-heading">What the job changed</h2>
-      <p class="title" dir="auto">{title}</p>
-      {#if done}<p class="done" role="status">{done}</p>{/if}
-      {#if error}<div class="err" role="alert">{error}{#if stuck} <button class="show" onclick={() => app.showProblems()}>Show</button>{/if}</div>{/if}
-    </div>
-    <div class="entries">
-      {#each log as entry (entry.id)}
-        <article>
-          <div class="who">
-            <span>{when(entry.at)} · <b>{entryBy(entry)}</b></span>
-            <button class="btn" disabled={busy} aria-label={`Undo the change of ${when(entry.at)}`} onclick={() => undo(entry)}>Undo</button>
-          </div>
-          {#each entryChanges(entry) as change (change.field)}
-            <div class="change">
-              <span class="eyebrow">{change.name}</span>
-              <dl>
-                {@render value('Before', change.before)}
-                {@render value('After', change.after)}
-              </dl>
-            </div>
-          {/each}
-        </article>
-      {:else}
-        {#if loaded}<p>Nothing was changed yet.</p>{:else if !error}<p role="status">Loading…</p>{/if}
-      {/each}
-      {#if more}<div><button class="btn" disabled={busy} onclick={() => load(true)}>Show older changes</button></div>{/if}
-    </div>
-    <div class="row"><button class="btn" bind:this={closeButton} disabled={undoing} onclick={close}>Close</button></div>
+<Dialog label="What the job changed" name="log" top="9vh" busy={undoing} onclose={close}>
+  <div class="head">
+    <h2>What the job changed</h2>
+    <p class="title" dir="auto">{title}</p>
+    {#if done}<p class="done" role="status">{done}</p>{/if}
+    {#if error}<div class="err" role="alert">{error}{#if stuck} <button class="show" onclick={() => app.showProblems()}>Show</button>{/if}</div>{/if}
   </div>
-</div>
+  <div class="entries">
+    {#each log as entry (entry.id)}
+      <article>
+        <div class="who">
+          <span>{when(entry.at)} · <b>{entryBy(entry)}</b></span>
+          <button class="btn" disabled={busy} aria-label={`Undo the change of ${when(entry.at)}`} onclick={() => undo(entry)}>Undo</button>
+        </div>
+        {#each entryChanges(entry) as change (change.field)}
+          <div class="change">
+            <span class="eyebrow">{change.name}</span>
+            <dl>
+              {@render value('Before', change.before)}
+              {@render value('After', change.after)}
+            </dl>
+          </div>
+        {/each}
+      </article>
+    {:else}
+      {#if loaded}<p>Nothing was changed yet.</p>{:else if !error}<p role="status">Loading…</p>{/if}
+    {/each}
+    {#if more}<div><button class="btn" disabled={busy} onclick={() => load(true)}>Show older changes</button></div>{/if}
+  </div>
+  <div class="dialog-buttons"><button class="btn" bind:this={closeButton} disabled={undoing} onclick={close}>Close</button></div>
+</Dialog>
 
 <style>
-  .overlay {
-    padding-top: 9vh;
-  }
-  .dialog {
+  :global(.dialog.log) {
     display: flex;
     flex-direction: column;
     max-height: 84vh;
@@ -159,9 +151,6 @@
   }
   .done {
     color: var(--text);
-  }
-  .err {
-    color: var(--danger);
   }
   .show {
     padding: 2px 6px;
@@ -242,16 +231,14 @@
     color: var(--muted);
     font-style: italic;
   }
-  .row {
-    display: flex;
-    justify-content: flex-end;
+  .dialog-buttons {
     padding: 12px 20px;
     border-top: 1px solid var(--border);
   }
   @media (max-width: 760px) {
     .head,
     .entries,
-    .row {
+    .dialog-buttons {
       padding-left: 14px;
       padding-right: 14px;
     }

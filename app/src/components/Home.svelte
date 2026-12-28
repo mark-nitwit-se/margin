@@ -110,10 +110,9 @@
   /** The name for the buttons of a section. New users have views with the same names as built-in sections. */
   const nameOf = (section: HomeSection) => (section.view ? `${section.name} (view)` : section.name);
 
-  // Escape closes a dialog first. The dialog can be gone when the key comes back up to the window, so look on its way down.
-  let escapeIsForDialog = false;
+  // An open dialog takes the key before this (`onKeyFirst` in `App.svelte`), but not one that ends the composing of a word there.
   function onKeyDown(e: KeyboardEvent) {
-    if (e.key === 'Escape' && !escapeIsForDialog) app.editingHome = false;
+    if (e.key === 'Escape' && !app.dialogOpen) app.editingHome = false;
   }
 
   const current = $derived(continuing[ci]);
@@ -214,7 +213,7 @@
   </button>
 {/snippet}
 
-<svelte:window onkeydowncapture={() => (escapeIsForDialog = !!document.querySelector('.overlay'))} onkeydown={onKeyDown} />
+<svelte:window onkeydown={onKeyDown} />
 
 <div class="home" bind:this={root}>
   <header>

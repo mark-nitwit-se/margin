@@ -5,6 +5,7 @@
   import type { SharePreview } from '../lib/shares';
   import type { Doc } from '../lib/types';
   import { longDay } from '../lib/util';
+  import Dialog, { dialogLife } from './Dialog.svelte';
   import ShareLink from './ShareLink.svelte';
 
   let { doc }: { doc: Doc } = $props();
@@ -16,8 +17,8 @@
   let asking = $state<'new' | 'off' | null>(null);
   let busy = $state(false);
   let error = $state('');
-  let pressedBeside = false;
-  let dialog: HTMLElement;
+  let box = $state<HTMLElement>();
+  const life = dialogLife((e) => (error = e.message));
 
   /** What the page shows of the title and the address, from the server. No link is made before the user can see it. */
   let preview = $state<SharePreview | null>(null);
@@ -41,11 +42,11 @@
   /** The control that had the focus can be gone. */
   async function focus(what: string) {
     await tick();
-    dialog?.querySelector<HTMLElement>(what)?.focus();
+    box?.querySelector<HTMLElement>(what)?.focus();
   }
 
   function close() {
-    if (!busy && app.sharing === doc) app.sharing = null;
+    app.sharing = null;
   }
 
   function ask(what: typeof asking) {
@@ -62,7 +63,7 @@
       await what();
       asking = null;
     } catch (e) {
-      error = (e as Error).message;
+      life.failed(e);
     } finally {
       busy = false;
     }
@@ -80,72 +81,57 @@
       await app.unshare(doc);
       [link, sharedAt] = ['', null];
     });
-
-  function onKey(e: KeyboardEvent) {
-    if (e.key !== 'Escape' || e.isComposing) return;
-    if (asking && !busy) ask(null);
-    else close();
-  }
 </script>
 
-<svelte:window onkeydown={onKey} />
-
-<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-<div
-  class="overlay"
-  onmousedown={(e) => (pressedBeside = e.target === e.currentTarget)}
-  onclick={(e) => e.target === e.currentTarget && pressedBeside && close()}
->
-  <div class="dialog" bind:this={dialog} role="dialog" aria-modal="true" aria-labelledby="share-heading">
-    <h2 id="share-heading">Share highlights</h2>
-    {#if asking}
-      <p class="title">{doc.title}</p>
-      <p>
-        {asking === 'new' ? 'The link that is there now stops working for everyone who has it.' : 'The link stops working for everyone who has it. You can make another one later, but not the same.'}
-      </p>
-    {:else}
-      <p>Anyone with the link can read your highlights, notes and tags of this document, with its author, source and date. The text of the article is not shown. New highlights and notes show there too.</p>
-      <div class="preview">
-        {#if preview}
-          <p>{preview.link ? 'The title and the address of the original are shown.' : 'The title is shown.'}</p>
-          <p class="shown name" dir="auto">{preview.title}</p>
-          {#if preview.link}
-            <p class="shown">{preview.link}</p>
-          {:else if /^\s*https?:/i.test(doc.url ?? '')}
-            <p>The address is not shown, because it may hold a key.</p>
-          {/if}
-        {:else}
-          <p role="status">{error ? 'Margin cannot say now what the page shows of the title and the address.' : 'Loading…'}</p>
-          {#if error}<button class="btn" onclick={look}>Try again</button>{/if}
-        {/if}
-      </div>
-      {#if link}<ShareLink {link} hint="Copy it now. Margin does not show this link again." />{/if}
-      {#if sharedAt}<p role="status">Link made on {longDay(sharedAt)}.</p>{/if}
-    {/if}
-    {#if error}<div class="err" role="alert">{error}</div>{/if}
-    <div class="row">
-      {#if asking}
-        <button class="btn main" disabled={busy} onclick={() => ask(null)}>Cancel</button>
-        {#if asking === 'new'}
-          <button class="btn primary" disabled={busy} onclick={make}>Make a new link</button>
-        {:else}
-          <button class="btn destroy" disabled={busy} onclick={turnOff}>Turn off</button>
+<Dialog label="Share highlights" name="share" {busy} onclose={close} onback={() => (asking ? ask(null) : close())} bind:box>
+  <h2>Share highlights</h2>
+  {#if asking}
+    <p class="title">{doc.title}</p>
+    <p>
+      {asking === 'new' ? 'The link that is there now stops working for everyone who has it.' : 'The link stops working for everyone who has it. You can make another one later, but not the same.'}
+    </p>
+  {:else}
+    <p>Anyone with the link can read your highlights, notes and tags of this document, with its author, source and date. The text of the article is not shown. New highlights and notes show there too.</p>
+    <div class="preview">
+      {#if preview}
+        <p>{preview.link ? 'The title and the address of the original are shown.' : 'The title is shown.'}</p>
+        <p class="shown name" dir="auto">{preview.title}</p>
+        {#if preview.link}
+          <p class="shown">{preview.link}</p>
+        {:else if /^\s*https?:/i.test(doc.url ?? '')}
+          <p>The address is not shown, because it may hold a key.</p>
         {/if}
       {:else}
-        <button class="btn main" disabled={busy} onclick={close}>Close</button>
-        {#if sharedAt}
-          <button class="btn" disabled={busy} onclick={() => ask('off')}>Turn off</button>
-          <button class="btn" disabled={busy || !preview} onclick={() => ask('new')}>Make a new link</button>
-        {:else}
-          <button class="btn primary" disabled={busy || !preview} onclick={make}>Make a link</button>
-        {/if}
+        <p role="status">{error ? 'Margin cannot say now what the page shows of the title and the address.' : 'Loading…'}</p>
+        {#if error}<button class="btn" onclick={look}>Try again</button>{/if}
       {/if}
     </div>
+    {#if link}<ShareLink {link} hint="Copy it now. Margin does not show this link again." />{/if}
+    {#if sharedAt}<p role="status">Link made on {longDay(sharedAt)}.</p>{/if}
+  {/if}
+  {#if error}<div class="err" role="alert">{error}</div>{/if}
+  <div class="dialog-buttons">
+    {#if asking}
+      <button class="btn main" disabled={busy} onclick={() => ask(null)}>Cancel</button>
+      {#if asking === 'new'}
+        <button class="btn primary" disabled={busy} onclick={make}>Make a new link</button>
+      {:else}
+        <button class="btn destroy" disabled={busy} onclick={turnOff}>Turn off</button>
+      {/if}
+    {:else}
+      <button class="btn main" disabled={busy} onclick={close}>Close</button>
+      {#if sharedAt}
+        <button class="btn" disabled={busy} onclick={() => ask('off')}>Turn off</button>
+        <button class="btn" disabled={busy || !preview} onclick={() => ask('new')}>Make a new link</button>
+      {:else}
+        <button class="btn primary" disabled={busy || !preview} onclick={make}>Make a link</button>
+      {/if}
+    {/if}
   </div>
-</div>
+</Dialog>
 
 <style>
-  .dialog {
+  :global(.dialog.share) {
     width: min(480px, calc(100vw - 40px));
     display: grid;
     grid-template-columns: minmax(0, 1fr);
@@ -186,22 +172,5 @@
   }
   .name {
     font-weight: 600;
-  }
-  .err {
-    color: var(--danger);
-  }
-  .row {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: flex-end;
-    gap: 8px;
-  }
-  .destroy {
-    background: var(--danger);
-    border-color: var(--danger);
-    color: var(--danger-ink);
-  }
-  .destroy:hover:enabled {
-    background: var(--danger-hover);
   }
 </style>

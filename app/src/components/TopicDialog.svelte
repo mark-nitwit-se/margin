@@ -3,6 +3,7 @@
   import { api } from '../lib/api';
   import { addedSays, MOST_LINES, readTopics, topicName, topicProblem } from '../lib/organize';
   import { app, type TopicEditing } from '../lib/state.svelte';
+  import Dialog, { dialogLife } from './Dialog.svelte';
   import TopicFields from './TopicFields.svelte';
 
   let { edit }: { edit: TopicEditing } = $props();
@@ -23,8 +24,9 @@
   let error = $state('');
   /** The server has something new, also if a later line failed. */
   let changed = false;
-  let pressedBeside = false;
-  let formEl: HTMLFormElement;
+  let box = $state<HTMLElement>();
+  const heading = $derived(topic ? 'Edit topic' : several ? 'Add several topics' : 'New topic');
+  const life = dialogLife((e) => (error = e.message));
 
   function close(saved?: string) {
     // Not a dialog that opened after this one.
@@ -33,9 +35,6 @@
     opened.onclose(changed, saved);
   }
 
-  /** Closes without saving. Not while a save runs: its answer can be an error. */
-  const cancel = () => busy || close();
-
   async function toggleSeveral() {
     several = !several;
     error = done = '';
@@ -43,7 +42,7 @@
     // What is there already goes along.
     if (!text && name.trim()) text = [topicName(name), description.trim()].filter(Boolean).join(' — ');
     await tick();
-    formEl.querySelector('textarea')?.focus();
+    box?.querySelector('textarea')?.focus();
   }
 
   async function submit(e: Event) {
@@ -68,7 +67,7 @@
       }
       close(name);
     } catch (err) {
-      error = (err as Error).message;
+      life.failed(err);
     } finally {
       busy = false;
     }
@@ -111,58 +110,46 @@
       done = `${addedSays(added, there)}.`;
       text = '';
     } catch (err) {
-      error = (err as Error).message;
+      life.failed(err);
     } finally {
       busy = false;
       at = '';
     }
     await tick();
-    formEl?.querySelector<HTMLElement>(done ? '.cancel' : 'textarea')?.focus();
+    box?.querySelector<HTMLElement>(done ? '.cancel' : 'textarea')?.focus();
   }
 
-  function onKey(e: KeyboardEvent) {
-    if (e.isComposing) return;
-    if (e.key === 'Escape') cancel();
-    else if (several && e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+  function onkey(e: KeyboardEvent) {
+    if (several && e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
       e.preventDefault();
-      formEl.requestSubmit();
+      (box as HTMLFormElement).requestSubmit();
     }
   }
 </script>
 
-<svelte:window onkeydown={onKey} />
-
-<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-<div
-  class="overlay"
-  onmousedown={(e) => (pressedBeside = e.target === e.currentTarget)}
-  onclick={(e) => e.target === e.currentTarget && pressedBeside && cancel()}
->
-  <!-- svelte-ignore a11y_no_noninteractive_element_to_interactive_role: the dialog is the form, so that Enter in a field sends it -->
-  <form class="dialog" bind:this={formEl} onsubmit={submit} role="dialog" aria-modal="true" aria-labelledby="topic-heading">
-    <h2 id="topic-heading">{topic ? 'Edit topic' : several ? 'Add several topics' : 'New topic'}</h2>
-    {#if several}
-      <label>
-        <span class="eyebrow">One topic on each line</span>
-        <textarea class="input" rows="9" bind:value={text} disabled={busy} placeholder={'software — Programming, tools and how to build programs\nhome — Food, repairs, garden and family'} autocapitalize="off" spellcheck="false"></textarea>
-      </label>
-      <p>The name, a dash with a space on both sides, and what belongs in the topic. At most {MOST_LINES} lines.</p>
-      {#if at || done}<p class="done" role="status">{at || done}</p>{/if}
-    {:else}
-      <TopicFields bind:name bind:description {first} />
-    {/if}
-    {#if topic && inside}<p>The {inside === 1 ? 'topic' : `${inside} topics`} inside it {inside === 1 ? 'keeps its' : 'keep their'} name.</p>{/if}
-    {#if error}<div class="err" role="alert">{error}</div>{/if}
-    <div class="row">
-      {#if !topic}<button type="button" class="btn other" disabled={busy} onclick={toggleSeveral}>{several ? 'Add one' : 'Add several'}</button>{/if}
-      <button type="button" class="btn cancel" disabled={busy} onclick={cancel}>{done ? 'Close' : 'Cancel'}</button>
-      <button class="btn primary" disabled={busy || !(several ? text : name).trim()}>{busy ? 'Saving…' : several ? 'Add' : 'Save'}</button>
-    </div>
-  </form>
-</div>
+<Dialog label={heading} name="topic" {busy} onclose={() => close()} {onkey} onsubmit={submit} bind:box>
+  <h2>{heading}</h2>
+  {#if several}
+    <label>
+      <span class="eyebrow">One topic on each line</span>
+      <textarea class="input" rows="9" bind:value={text} disabled={busy} placeholder={'software — Programming, tools and how to build programs\nhome — Food, repairs, garden and family'} autocapitalize="off" spellcheck="false"></textarea>
+    </label>
+    <p>The name, a dash with a space on both sides, and what belongs in the topic. At most {MOST_LINES} lines.</p>
+    {#if at || done}<p class="done" role="status">{at || done}</p>{/if}
+  {:else}
+    <TopicFields bind:name bind:description {first} />
+  {/if}
+  {#if topic && inside}<p>The {inside === 1 ? 'topic' : `${inside} topics`} inside it {inside === 1 ? 'keeps its' : 'keep their'} name.</p>{/if}
+  {#if error}<div class="err" role="alert">{error}</div>{/if}
+  <div class="dialog-buttons">
+    {#if !topic}<button type="button" class="btn other" disabled={busy} onclick={toggleSeveral}>{several ? 'Add one' : 'Add several'}</button>{/if}
+    <button type="button" class="btn cancel" disabled={busy} onclick={() => close()}>{done ? 'Close' : 'Cancel'}</button>
+    <button class="btn primary" disabled={busy || !(several ? text : name).trim()}>{busy ? 'Saving…' : several ? 'Add' : 'Save'}</button>
+  </div>
+</Dialog>
 
 <style>
-  .dialog {
+  :global(.dialog.topic) {
     width: min(460px, calc(100vw - 40px));
     display: grid;
     grid-template-columns: minmax(0, 1fr);
@@ -187,16 +174,7 @@
   .done {
     color: var(--text);
   }
-  .err {
-    color: var(--danger);
-    overflow-wrap: anywhere;
-  }
   .other {
     margin-right: auto;
-  }
-  .row {
-    display: flex;
-    justify-content: flex-end;
-    gap: 8px;
   }
 </style>

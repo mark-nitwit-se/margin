@@ -145,9 +145,7 @@
     color: var(--muted);
   }
   .err {
-    color: var(--danger);
     line-height: 1.45;
-    overflow-wrap: anywhere;
   }
   #template-problem:empty {
     display: none;

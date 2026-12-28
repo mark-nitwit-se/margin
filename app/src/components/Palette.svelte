@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { flushSync, onMount } from 'svelte';
   import { api } from '../lib/api';
   import { app, LOCATION_LABEL, MODES } from '../lib/state.svelte';
   import { THEMES } from '../lib/theme';
@@ -7,6 +7,7 @@
   import { faster, slower } from '../lib/speech';
   import { FIND_KEY, PRINT_KEY } from '../lib/util';
   import { LAYOUTS, nextLayout } from '../lib/pages';
+  import Dialog from './Dialog.svelte';
   import type { Doc, Layout, LibraryMode, Theme } from '../lib/types';
   import { FileText, Search, Zap } from '@lucide/svelte';
 
@@ -114,58 +115,58 @@
   }
 
   function choose(i: number) {
-    close();
-    if (i < matches.length) matches[i].run();
-    else if (i < matches.length + docs.length) app.open(docs[i - matches.length]);
-    else app.navigate({ kind: 'search', q: q.trim() });
+    // They belong to the palette, which is gone in the next step.
+    const [command, doc, words] = [matches[i], docs[i - matches.length], q.trim()];
+    // The page behind is inert until the palette is gone, and then nothing there can get the focus.
+    flushSync(close);
+    if (command) command.run();
+    else if (doc) app.open(doc);
+    else app.navigate({ kind: 'search', q: words });
   }
 
-  function onKey(e: KeyboardEvent) {
-    if (e.key === 'Escape') close();
-    else if (e.key === 'ArrowDown') {
+  function onkey(e: KeyboardEvent) {
+    if (e.key === 'ArrowDown') {
       e.preventDefault();
       index = (index + 1) % Math.max(1, total);
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
       index = (index - 1 + total) % Math.max(1, total);
-    } else if (e.key === 'Enter' && total) {
+    } else if (e.key === 'Enter' && total && !(e.target as HTMLElement).closest('button')) {
+      // A button with the focus does its own work.
       e.preventDefault();
       choose(index);
     }
   }
 </script>
 
-<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-<div class="overlay" onclick={(e) => e.target === e.currentTarget && close()}>
-  <div class="dialog">
-    <div class="top">
-      <Search size={16} />
-      <input bind:this={input} bind:value={q} oninput={onInput} onkeydown={onKey} placeholder="Type a command or search your library…" spellcheck="false" />
-      <kbd>esc</kbd>
-    </div>
-    <div class="results">
-      {#each matches as c, i}
-        <button class={{ on: i === index }} onmousemove={() => (index = i)} onclick={() => choose(i)}>
-          <Zap size={14} /> <span>{c.label}</span>
-          {#if c.keys}<kbd>{c.keys}</kbd>{/if}
-        </button>
-      {/each}
-      {#each docs as d, j}
-        {const i = $derived(matches.length + j)}
-        <button class={{ on: i === index }} onmousemove={() => (index = i)} onclick={() => choose(i)}>
-          <FileText size={14} /> <span>{d.title}</span>
-          <em>{d.site_name ?? ''}</em>
-        </button>
-      {/each}
-      {#if q.trim()}
-        {const i = $derived(matches.length + docs.length)}
-        <button class={{ on: i === index }} onmousemove={() => (index = i)} onclick={() => choose(i)}>
-          <Search size={14} /> <span>Search for “{q.trim()}”</span>
-        </button>
-      {/if}
-    </div>
+<Dialog label="Command palette" name="palette" onclose={close} {onkey}>
+  <div class="top">
+    <Search size={16} />
+    <input bind:this={input} bind:value={q} oninput={onInput} placeholder="Type a command or search your library…" spellcheck="false" />
+    <kbd>esc</kbd>
   </div>
-</div>
+  <div class="results">
+    {#each matches as c, i}
+      <button class={{ on: i === index }} onmousemove={() => (index = i)} onclick={() => choose(i)}>
+        <Zap size={14} /> <span>{c.label}</span>
+        {#if c.keys}<kbd>{c.keys}</kbd>{/if}
+      </button>
+    {/each}
+    {#each docs as d, j}
+      {const i = $derived(matches.length + j)}
+      <button class={{ on: i === index }} onmousemove={() => (index = i)} onclick={() => choose(i)}>
+        <FileText size={14} /> <span>{d.title}</span>
+        <em>{d.site_name ?? ''}</em>
+      </button>
+    {/each}
+    {#if q.trim()}
+      {const i = $derived(matches.length + docs.length)}
+      <button class={{ on: i === index }} onmousemove={() => (index = i)} onclick={() => choose(i)}>
+        <Search size={14} /> <span>Search for “{q.trim()}”</span>
+      </button>
+    {/if}
+  </div>
+</Dialog>
 
 <style>
   .top {

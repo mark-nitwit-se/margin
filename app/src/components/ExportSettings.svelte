@@ -149,7 +149,6 @@
     gap: 8px 12px;
     margin-bottom: 12px;
   }
-  .err,
   .about .err {
     color: var(--danger);
   }

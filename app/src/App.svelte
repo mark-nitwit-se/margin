@@ -62,24 +62,27 @@
 
   const closeMenu = () => (app.menuOpen = false);
 
-  /** Escape closes the menu before the screen behind it sees the key. */
+  /** Escape is for the dialog on top, or else for the menu. The screen behind them must not see the key: it would act on it too. */
   function onKeyFirst(e: KeyboardEvent) {
-    if (e.key !== 'Escape' || !drawerOpen || document.querySelector('.overlay')) return;
+    if (e.key !== 'Escape' || e.isComposing) return;
+    const modal = app.modals.at(-1);
+    if (!modal && !drawerOpen) return;
     e.stopImmediatePropagation();
-    closeMenu();
+    if (!modal) return closeMenu();
+    e.preventDefault();
+    // A key that is held down must not close one dialog after the other.
+    if (!e.repeat) modal.escape();
   }
-
-  const modalOpen = () => app.dialogOpen || !!document.querySelector('.overlay');
 
   function onKey(e: KeyboardEvent) {
     if (!app.connected) return;
     if (isPaletteKey(e)) {
       e.preventDefault();
-      // The palette on top of one of these dialogs could close it, and lose what the user typed.
-      if (!app.editing && !app.sharing && !app.describing && !app.logOf && !app.topicEditing && !app.bulkList) app.paletteOpen = !app.paletteOpen;
+      // A command of the palette on top of a dialog could take its screen away, and lose what the user typed.
+      if (app.paletteOpen || !app.modals.length) app.paletteOpen = !app.paletteOpen;
       return;
     }
-    if (isTyping(e) || modalOpen()) return;
+    if (isTyping(e) || app.dialogOpen) return;
     const action = app.actionFor(e, 'everywhere');
     if (!action) return;
     e.preventDefault();
@@ -145,7 +148,8 @@
   onhashchange={() => app.openLinkInAddress()}
   onpopstate={() => app.readAddress()}
   onclick={() => {
-    // Buttons do not keep the focus, so that single-key shortcuts always go to the list or the document.
+    // Buttons do not keep the focus, so that single-key shortcuts always go to the list or the document. In a dialog there is neither.
+    if (app.modals.length) return;
     const el = document.activeElement as HTMLElement | null;
     if (el?.tagName === 'BUTTON') el.blur();
   }}
@@ -163,7 +167,7 @@
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
     class="shell"
-    inert={!!app.editing || !!app.sharing || !!app.describing || !!app.logOf || !!app.topicEditing || !!app.bulkList}
+    inert={app.modals.length > 0}
     ondragover={(e) => {
       e.preventDefault();
       dragging = true;
@@ -223,6 +227,8 @@
     </ConfirmDialog>
   {/if}
   {#if app.problemsOpen}<Problems />{/if}
+  <!-- `Dialog.svelte` puts every dialog here, also one of a screen, because the shell is inert under it. -->
+  <div id="modals"></div>
   <Toasts />
 {/if}
 

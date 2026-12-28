@@ -73,6 +73,23 @@ const RULES = [
     samples: ["window.prompt('Name')", "prompt('Name')"],
     fine: ['this.prompt(x)'],
   },
+  {
+    rule: 'every dialog is a `Dialog.svelte`, and `app.modals` says which are open, not the elements of the page',
+    pattern: /role="dialog"|<dialog\b|\bclass(="([^"]*\s)?|=\{[^}>]*['"`]([^'"`]*\s)?|:)(overlay|dialog)(?![\w-])|querySelector(All)?(<\w+>)?\(['"`][^'"`]*\.(overlay|dialog)(?![\w-])/,
+    allowed: { 'components/Dialog.svelte': 2 }, // the layer and the box
+    samples: [
+      '<div class="overlay">',
+      '<div class="card overlay">',
+      '<form class="dialog" onsubmit={submit}>',
+      "<div class={['dialog', name]}>",
+      "<div class={['card', wide && 'wide dialog']}>",
+      '<div role="dialog">',
+      '<dialog open>',
+      "document.querySelector('.overlay')",
+      "document.querySelector('.shell .dialog')",
+    ],
+    fine: ['<div class="dialog-buttons">', "<div class={['row', 'dialog-buttons']}>", "box?.querySelector('.cancel')", '<Dialog label="Help">'],
+  },
 ];
 
 for (const { rule, pattern, allowed, samples, fine } of RULES) {
@@ -104,4 +121,16 @@ test('no component has a colour of its own, only tokens of app.css', () => {
     sources.filter((s) => s.name.endsWith('.svelte')).flatMap((s) => findIn(markup(s), COLOUR)),
     [],
   );
+});
+
+test('Back closes every dialog that a field of `app` opens', () => {
+  const textOf = (name) => sources.find((s) => s.name === name).text;
+  const main = textOf('App.svelte');
+  const isDialog = (component) => textOf(`components/${component}.svelte`).includes('<Dialog ');
+  const shown = [...main.matchAll(/<([A-Z]\w+)/g)].map((m) => m[1]).filter((c) => sources.some((s) => s.name === `components/${c}.svelte`) && isDialog(c));
+  const fields = [...main.matchAll(/\{#if app\.(\w+)\}\s*<([A-Z]\w+)/g)].filter((m) => isDialog(m[2])).map((m) => m[1]);
+  assert.ok(fields.length > 5);
+  assert.equal(fields.length, shown.length, 'each dialog in App.svelte is right inside an `{#if app.<field>}`');
+  const body = /private closeDialogs\(\) \{([\s\S]*?)\n  \}/.exec(textOf('lib/state.svelte.ts'))[1];
+  assert.deepEqual(fields.filter((f) => !new RegExp(`\\bthis\\.${f} = `).test(body)), []);
 });

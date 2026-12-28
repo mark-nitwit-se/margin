@@ -75,7 +75,6 @@
     height: 36px;
   }
   form :global(.err) {
-    color: var(--danger);
     line-height: 1.45;
   }
   form :global(.notice) {

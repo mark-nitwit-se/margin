@@ -4,6 +4,7 @@
   import { FIND_KEY, PRINT_KEY } from '../lib/util';
   import { phone } from '../lib/layout.svelte';
   import { X } from '@lucide/svelte';
+  import Dialog from './Dialog.svelte';
 
   /** What is not a single key of an action. */
   const others: Record<Scope, [string, string][]> = {
@@ -21,42 +22,36 @@
     ...others[scope],
   ];
 
+  const close = () => (app.helpOpen = false);
+
   function openSettings() {
-    app.helpOpen = false;
+    close();
     app.navigate({ kind: 'settings', tab: 'keyboard' });
   }
 </script>
 
-<svelte:window onkeydown={(e) => e.key === 'Escape' && (app.helpOpen = false)} />
-
-<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-<div class="overlay" onclick={(e) => e.target === e.currentTarget && (app.helpOpen = false)}>
-  <div class="dialog">
-    {#if phone.current}<button class="icon-btn close" aria-label="Close" onclick={() => (app.helpOpen = false)}><X size={18} /></button>{/if}
-    <h2>Keyboard shortcuts</h2>
-    <div class="cols">
-      {#each COLUMNS as scopes (scopes[0])}
-        <div>
-          {#each scopes as scope (scope)}
-            <div class="part">
-              <div class="eyebrow">{nameOf(scope)}</div>
-              {#each keysIn(scope) as [keys, label] (label)}
-                <div class="row"><span>{label}</span>{#if keys}<kbd>{keys}</kbd>{:else}<span class="none">No key</span>{/if}</div>
-              {/each}
-            </div>
-          {/each}
-        </div>
-      {/each}
-    </div>
-    <p>You can change the keys in <button onclick={openSettings}>Settings</button>.</p>
+<Dialog label="Keyboard shortcuts" name="help" top="9vh" onclose={close}>
+  {#if phone.current}<button class="icon-btn close" aria-label="Close" onclick={close}><X size={18} /></button>{/if}
+  <h2>Keyboard shortcuts</h2>
+  <div class="cols">
+    {#each COLUMNS as scopes (scopes[0])}
+      <div>
+        {#each scopes as scope (scope)}
+          <div class="part">
+            <div class="eyebrow">{nameOf(scope)}</div>
+            {#each keysIn(scope) as [keys, label] (label)}
+              <div class="row"><span>{label}</span>{#if keys}<kbd>{keys}</kbd>{:else}<span class="none">No key</span>{/if}</div>
+            {/each}
+          </div>
+        {/each}
+      </div>
+    {/each}
   </div>
-</div>
+  <p>You can change the keys in <button onclick={openSettings}>Settings</button>.</p>
+</Dialog>
 
 <style>
-  .overlay {
-    padding-top: 9vh;
-  }
-  .dialog {
+  :global(.dialog.help) {
     width: min(860px, calc(100vw - 40px));
     padding: 22px;
     max-height: 82vh;
@@ -106,7 +101,7 @@
     margin: -8px -8px 0 0;
   }
   @media (max-width: 760px) {
-    .dialog {
+    :global(.dialog.help) {
       padding: 18px 14px;
     }
     .cols {

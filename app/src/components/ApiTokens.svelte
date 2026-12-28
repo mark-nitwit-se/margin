@@ -222,9 +222,6 @@
     margin: 0;
     color: var(--text);
   }
-  .err {
-    color: var(--danger);
-  }
   ul {
     list-style: none;
     margin: 0;

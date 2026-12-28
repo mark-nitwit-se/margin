@@ -5,6 +5,7 @@
   import { characters, formOf, KIND_NAMES, languageName, MOST_SUMMARY, MOST_TOPICS, offeredTopics, organizeChanges, organizeProblem, PROBLEM_NAMES, topicName, topicProblem } from '../lib/organize';
   import { app } from '../lib/state.svelte';
   import type { Doc } from '../lib/types';
+  import Dialog, { dialogLife } from './Dialog.svelte';
   import TopicFields from './TopicFields.svelte';
 
   let { doc }: { doc: Doc } = $props();
@@ -19,8 +20,9 @@
   let error = $state('');
   let topicError = $state('');
   let listError = $state('');
-  let pressedBeside = false;
-  let formEl: HTMLFormElement;
+  let box = $state<HTMLElement>();
+  const life = dialogLife((e) => (error = e.message));
+  const topicLife = dialogLife((e) => (topicError = e.message));
   let summary: HTMLTextAreaElement;
   let findField = $state<HTMLInputElement>();
 
@@ -36,13 +38,7 @@
   });
 
   function close() {
-    // Not a dialog that opened after this one.
-    if (app.describing === doc) app.describing = null;
-  }
-
-  /** Closes without saving. Not while a save runs: its answer can be an error. */
-  function cancel() {
-    if (!busy) close();
+    if (!life.gone) app.describing = null;
   }
 
   async function submit(e: Event) {
@@ -57,7 +53,7 @@
       await app.organize(doc, changes);
       close();
     } catch (err) {
-      error = (err as Error).message;
+      life.failed(err);
     } finally {
       busy = false;
     }
@@ -69,7 +65,7 @@
     find = '';
     // The button that was pressed is gone.
     await tick();
-    if (full) formEl.querySelector<HTMLElement>('.chosen button')?.focus();
+    if (full) box?.querySelector<HTMLElement>('.chosen button')?.focus();
     else findField?.focus();
   }
 
@@ -99,18 +95,16 @@
       fresh = null;
       await pick(name);
     } catch (err) {
-      topicError = (err as Error).message;
+      topicLife.failed(err);
     } finally {
       busy = false;
     }
   }
 
-  function onKey(e: KeyboardEvent) {
-    if (e.isComposing) return;
-    if (e.key === 'Escape') fresh && !busy ? closeFresh() : cancel();
-    else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+  function onkey(e: KeyboardEvent) {
+    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
       e.preventDefault();
-      formEl.requestSubmit();
+      (box as HTMLFormElement).requestSubmit();
     }
   }
 
@@ -122,97 +116,80 @@
   }
 </script>
 
-<svelte:window onkeydown={onKey} />
-
-<!-- A click beside the dialog is the same as Escape. A drag that starts in a field and ends here is not a click. -->
-<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-<div
-  class="overlay"
-  onmousedown={(e) => (pressedBeside = e.target === e.currentTarget)}
-  onclick={(e) => e.target === e.currentTarget && pressedBeside && cancel()}
->
-  <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="organize-heading">
-    <form bind:this={formEl} onsubmit={submit}>
-      <h2 id="organize-heading">Edit summary and topics</h2>
-      <p>What you change here stays yours: the job never changes it again.</p>
-      <label>
-        <span class="top"><span class="eyebrow">Summary</span><span class={['count', characters(form.summary.trim()) > MOST_SUMMARY && 'over']}>{characters(form.summary.trim()).toLocaleString('en')} of 2,000</span></span>
-        <textarea class="input" rows="6" dir="auto" bind:this={summary} bind:value={form.summary}></textarea>
-      </label>
-      <div class="three">
-        <label>
-          <span class="eyebrow">Kind</span>
-          <select class="input" bind:value={form.kind}>
-            <option value="">None</option>
-            {#each KIND_NAMES as [id, name] (id)}<option value={id}>{name}</option>{/each}
-          </select>
-        </label>
-        <label>
-          <span class="eyebrow">Problem</span>
-          <select class="input" bind:value={form.problem}>
-            <option value="">None</option>
-            {#each PROBLEM_NAMES as [id, name] (id)}<option value={id}>{name}</option>{/each}
-          </select>
-        </label>
-        <label>
-          <span class="top"><span class="eyebrow">Language</span><span class="count">{language}</span></span>
-          <input class="input" bind:value={form.language} maxlength="2" placeholder="en" autocomplete="off" autocapitalize="off" spellcheck="false" />
-        </label>
-      </div>
-      <div class="topics" role="group" aria-label="Topics">
-        <span class="top"><span class="eyebrow">Topics</span><span class="count">{form.topics.length} of {MOST_TOPICS}</span></span>
-        {#if form.topics.length}
-          <div class="chosen">
-            {#each form.topics as name (name)}
-              <button type="button" aria-label={`Remove the topic ${name}`} onclick={() => drop(name)}><span>{name}</span><X size={12} /></button>
-            {/each}
-          </div>
-        {/if}
-        {#if fresh}
-          <div class="fresh">
-            <TopicFields bind:name={fresh.name} bind:description={fresh.description} onenter={addTopic} />
-            {#if topicError}<div class="err" role="alert">{topicError}</div>{/if}
-            <div class="row">
-              <button type="button" class="btn" disabled={busy} onclick={closeFresh}>Cancel</button>
-              <button type="button" class="btn" disabled={busy || !fresh.name.trim()} onclick={addTopic}>Add the topic</button>
-            </div>
-          </div>
-        {:else if !full}
-          <div class="find">
-            <input class="input" bind:this={findField} bind:value={find} onkeydown={onFindKey} placeholder="Find a topic" aria-label="Find a topic" autocomplete="off" autocapitalize="off" spellcheck="false" />
-            <button type="button" class="btn" onclick={() => (fresh = { name: offered.some((t) => t.name === topicName(find)) ? '' : topicName(find), description: '' })}>New topic</button>
-          </div>
-          {#if offered.length}
-            <div class="offered">
-              {#each offered as t (t.name)}
-                <button type="button" onclick={() => pick(t.name)}><b>{t.name}</b><span>{t.description}</span></button>
-              {/each}
-            </div>
-          {:else if app.topics}
-            <p>{find.trim() ? 'No topic fits.' : 'There are no other topics.'}</p>
-          {:else if listError}
-            <p role="status">Margin could not load the topics. {listError}</p>
-          {/if}
-        {/if}
-      </div>
-      {#if error}<div class="err" role="alert">{error}</div>{/if}
-      <div class="row">
-        <button type="button" class="btn" disabled={busy} onclick={cancel}>Cancel</button>
-        <button class="btn primary" disabled={busy || !!fresh}>{busy && !fresh ? 'Saving…' : 'Save'}</button>
-      </div>
-    </form>
+<Dialog label="Edit summary and topics" name="organize" top="7vh" {busy} onclose={close} onback={() => (fresh ? closeFresh() : close())} {onkey} onsubmit={submit} bind:box>
+  <h2>Edit summary and topics</h2>
+  <p>What you change here stays yours: the job never changes it again.</p>
+  <label>
+    <span class="top"><span class="eyebrow">Summary</span><span class={['count', characters(form.summary.trim()) > MOST_SUMMARY && 'over']}>{characters(form.summary.trim()).toLocaleString('en')} of 2,000</span></span>
+    <textarea class="input" rows="6" dir="auto" bind:this={summary} bind:value={form.summary}></textarea>
+  </label>
+  <div class="three">
+    <label>
+      <span class="eyebrow">Kind</span>
+      <select class="input" bind:value={form.kind}>
+        <option value="">None</option>
+        {#each KIND_NAMES as [id, name] (id)}<option value={id}>{name}</option>{/each}
+      </select>
+    </label>
+    <label>
+      <span class="eyebrow">Problem</span>
+      <select class="input" bind:value={form.problem}>
+        <option value="">None</option>
+        {#each PROBLEM_NAMES as [id, name] (id)}<option value={id}>{name}</option>{/each}
+      </select>
+    </label>
+    <label>
+      <span class="top"><span class="eyebrow">Language</span><span class="count">{language}</span></span>
+      <input class="input" bind:value={form.language} maxlength="2" placeholder="en" autocomplete="off" autocapitalize="off" spellcheck="false" />
+    </label>
   </div>
-</div>
+  <div class="topics" role="group" aria-label="Topics">
+    <span class="top"><span class="eyebrow">Topics</span><span class="count">{form.topics.length} of {MOST_TOPICS}</span></span>
+    {#if form.topics.length}
+      <div class="chosen">
+        {#each form.topics as name (name)}
+          <button type="button" aria-label={`Remove the topic ${name}`} onclick={() => drop(name)}><span>{name}</span><X size={12} /></button>
+        {/each}
+      </div>
+    {/if}
+    {#if fresh}
+      <div class="fresh">
+        <TopicFields bind:name={fresh.name} bind:description={fresh.description} onenter={addTopic} />
+        {#if topicError}<div class="err" role="alert">{topicError}</div>{/if}
+        <div class="dialog-buttons">
+          <button type="button" class="btn" disabled={busy} onclick={closeFresh}>Cancel</button>
+          <button type="button" class="btn" disabled={busy || !fresh.name.trim()} onclick={addTopic}>Add the topic</button>
+        </div>
+      </div>
+    {:else if !full}
+      <div class="find">
+        <input class="input" bind:this={findField} bind:value={find} onkeydown={onFindKey} placeholder="Find a topic" aria-label="Find a topic" autocomplete="off" autocapitalize="off" spellcheck="false" />
+        <button type="button" class="btn" onclick={() => (fresh = { name: offered.some((t) => t.name === topicName(find)) ? '' : topicName(find), description: '' })}>New topic</button>
+      </div>
+      {#if offered.length}
+        <div class="offered">
+          {#each offered as t (t.name)}
+            <button type="button" onclick={() => pick(t.name)}><b>{t.name}</b><span>{t.description}</span></button>
+          {/each}
+        </div>
+      {:else if app.topics}
+        <p>{find.trim() ? 'No topic fits.' : 'There are no other topics.'}</p>
+      {:else if listError}
+        <p role="status">Margin could not load the topics. {listError}</p>
+      {/if}
+    {/if}
+  </div>
+  {#if error}<div class="err" role="alert">{error}</div>{/if}
+  <div class="dialog-buttons">
+    <button type="button" class="btn" disabled={busy} onclick={close}>Cancel</button>
+    <button class="btn primary" disabled={busy || !!fresh}>{busy && !fresh ? 'Saving…' : 'Save'}</button>
+  </div>
+</Dialog>
 
 <style>
-  .overlay {
-    padding-top: 7vh;
-  }
-  .dialog {
+  :global(.dialog.organize) {
     max-height: 88vh;
     overflow-y: auto;
-  }
-  form {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
     gap: 14px;
@@ -252,8 +229,7 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .over,
-  .err {
+  .over {
     color: var(--danger);
   }
   .three {
@@ -336,13 +312,8 @@
     color: var(--muted);
     font-size: 12px;
   }
-  .row {
-    display: flex;
-    justify-content: flex-end;
-    gap: 8px;
-  }
   @media (max-width: 760px) {
-    form {
+    :global(.dialog.organize) {
       padding: 16px 14px;
     }
     .three {

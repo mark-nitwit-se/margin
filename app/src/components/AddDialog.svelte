@@ -1,10 +1,13 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { app } from '../lib/state.svelte';
+  import Dialog, { dialogLife } from './Dialog.svelte';
 
   let url = $state('');
   let busy = $state(false);
   let input: HTMLInputElement;
+  // A page that Margin cannot save is said in a toast, also while the dialog is open.
+  const life = dialogLife(app.error.bind(app));
 
   onMount(async () => {
     input.focus();
@@ -23,36 +26,26 @@
     busy = true;
     try {
       await app.save(url.trim());
-      app.addOpen = false;
+      if (!life.gone) app.addOpen = false;
     } catch (err) {
-      app.error(err);
+      life.failed(err);
     } finally {
       busy = false;
     }
   }
 </script>
 
-<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-<div class="overlay" onclick={(e) => e.target === e.currentTarget && (app.addOpen = false)}>
-  <form class="dialog" onsubmit={submit}>
-    <div class="eyebrow">Save a link</div>
-    <input
-      bind:this={input}
-      bind:value={url}
-      class="input"
-      placeholder="https://…"
-      spellcheck="false"
-      onkeydown={(e) => e.key === 'Escape' && (app.addOpen = false)}
-    />
-    <div class="row">
-      <span>Margin saves a clean copy of the page to read later.</span>
-      <button class="btn primary" disabled={busy || !url.trim()}>{busy ? 'Saving…' : 'Save'} <kbd>↵</kbd></button>
-    </div>
-  </form>
-</div>
+<Dialog label="Save a link" name="add" onclose={() => (app.addOpen = false)} onsubmit={submit}>
+  <div class="eyebrow">Save a link</div>
+  <input bind:this={input} bind:value={url} class="input" placeholder="https://…" spellcheck="false" />
+  <div class="row">
+    <span>Margin saves a clean copy of the page to read later.</span>
+    <button class="btn primary" disabled={busy || !url.trim()}>{busy ? 'Saving…' : 'Save'} <kbd>↵</kbd></button>
+  </div>
+</Dialog>
 
 <style>
-  form {
+  :global(.dialog.add) {
     padding: 18px;
     display: grid;
     gap: 12px;

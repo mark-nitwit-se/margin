@@ -131,7 +131,8 @@ No agent can see the app window, so a person must check these.
 - [ ] A pinned view can be dragged to a new place in the sidebar, Escape cancels the drag, and a click still opens the view.
 - [ ] The Daily Digest card shows on Home, and an item is marked done after reading it in the app.
 - [ ] `Shift+M` opens "Edit metadata" in a list and in the reader, the date field has a usable date picker, Enter saves from each field, and the keys work again after the dialog closes.
-- [ ] In "Edit metadata", Escape in the open date picker closes only the picker, not the dialog. (The browser of an agent cannot open the picker.)
+- [ ] In a dialog, Escape in an open list or picker closes only that, not the dialog: the date in "Edit metadata", the kind in "Edit summary and topics", the suggested tags in "Bulk actions". (The browser of an agent does not show them.)
+- [ ] The dialogs in the macOS WebKit engine: Escape and Tab in each, the focus goes back to a field after `⌘K` and Escape, the text of a field is still selected when "Edit metadata" opens, Escape does not end the full screen of the window, and a file that is dropped on a dialog does not open in place of the app.
 - [ ] `#` with Shift now deletes in a list and in the reader (on a US keyboard it did nothing before), and Undo (`Z`) brings the document back.
 - [ ] The single-key shortcuts work in the macOS WebKit engine, also `?`. In Settings, Keyboard, a changed key works at once and after a restart, and `⌘K` during "Press a key" does not open the palette.
 - [ ] `Shift+B` opens "Bulk actions" in a list. The arrow keys, Enter and Escape work in each step, the tag field suggests tags, Enter held down does not also confirm, and Undo (`Z`) brings everything back.
@@ -177,6 +178,7 @@ The phone layout was only seen in a browser pane of 375 and 320 px that emulates
 - [ ] Back and Forward with a swipe from the edge, and the Back button of Android: from a document to its list, and with the menu open. Also Back in Safari and Firefox on a computer. Only Chromium was tested.
 - [ ] Select text in an article and in a PDF by a long press, move the ends, and tap "Highlight". The menu of the system must not cover the button, and the tap must not lose the selection.
 - [ ] The on-screen keyboard with a dialog open (Add a link, the palette, Edit metadata): the field and the buttons stay in reach. Safari must not zoom in on a field.
+- [ ] A tap beside a dialog closes it, and the list of a dialog scrolls with a finger while the page behind it stays.
 - [ ] The notch and the home indicator: the top bar, the menu, the reader bar and the toasts stay clear of them, also when the bars of Safari come and go.
 - [ ] The bars of Safari take the colour of the theme, also after a change of the theme and in the automatic mode.
 - [ ] The menu: open it, scroll it, and close it with a tap beside it. The screen behind it must not scroll.
@@ -280,8 +282,8 @@ The phone layout was only seen in a browser pane of 375 and 320 px that emulates
 
 ### UI
 
+- [ ] In a list, Enter on a button that got the focus by Tab ("Add link", the sidebar, the header) opens the selected document and does not press the button. `onKey` in `DocList.svelte` has only a few places where Enter stays with the button. The space bar works.
 - [ ] After a reload of a document that was opened from "Unseen", next and previous are off until it closes: the document is seen now, so it is not in that list.
-- [ ] Back of the browser closes a dialog also while its save runs. If that save then fails, nobody sees the error.
 - [ ] The address of a very long search (thousands of characters) can be more than a proxy takes, and then a reload shows the error of the proxy.
 - [ ] A handle of a highlight does not turn the page at the edge of a page, and does not scroll the text at the edge of the view. The keys (`Shift+←/→`, `Alt+Shift+←/→`) go on to the next page.
 - [ ] A highlight that is longer than the screen shows only the handle that is in view, because a scroll closes the popover. The keys move the other end too.

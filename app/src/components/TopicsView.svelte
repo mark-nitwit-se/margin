@@ -97,9 +97,12 @@
       await load();
     }
     await tick();
+    if (!view?.isConnected || app.dialogOpen) return;
     const at = document.activeElement;
-    if (!view?.isConnected || app.dialogOpen || deleting || (at && at !== document.body)) return;
-    ((name && find('.more', name)) || view.querySelector<HTMLElement>('.new'))?.focus();
+    const button = view.querySelector<HTMLElement>('.new');
+    // The dialog gives the focus back to the button that opened it, and that is no place where the user went.
+    if (at && at !== document.body && at !== button) return;
+    ((name && find('.more', name)) || button)?.focus();
   }
 
   /** By Escape. The key can have been pressed in the strip that goes away now. */
@@ -125,7 +128,7 @@
   }
 </script>
 
-<svelte:window onkeydown={(e) => e.key === 'Escape' && actionsOf && !app.dialogOpen && !deleting && closeActions()} />
+<svelte:window onkeydown={(e) => e.key === 'Escape' && actionsOf && !app.dialogOpen && closeActions()} />
 
 {#snippet row(topic: Topic, label: string, count: number | null)}
   <div class="topic" data-topic={topic.name}>

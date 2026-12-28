@@ -431,7 +431,6 @@
     color: var(--muted);
   }
   .err {
-    color: var(--danger);
     line-height: 1.5;
   }
   .stats {

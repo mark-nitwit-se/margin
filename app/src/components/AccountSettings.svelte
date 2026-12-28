@@ -189,9 +189,6 @@
     font-size: 12px;
     color: var(--faint);
   }
-  .err {
-    color: var(--danger);
-  }
   ul {
     list-style: none;
     margin: 0;

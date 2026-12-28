@@ -83,7 +83,7 @@
   function onKey(e: KeyboardEvent) {
     // The other keys work again, and the note is sent. In the tags, Escape ends the edit by itself.
     if (e.key === 'Escape' && !e.isComposing && noteEl && e.target === noteEl) return noteEl.blur();
-    if (!h || isTyping(e) || app.dialogOpen || document.querySelector('.overlay')) return;
+    if (!h || isTyping(e) || app.dialogOpen) return;
     const action = app.actionFor(e, 'review');
     if (!action) return;
     e.preventDefault();
