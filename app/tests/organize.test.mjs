@@ -1,7 +1,14 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { KINDS, PROBLEMS } from '../src/lib/filter.ts';
 import * as o from '../src/lib/organize.ts';
+
+test('the kinds and problems are those of the server', () => {
+  // The tests of the server and of the command line tool read the same lists.
+  const { kinds, problems } = JSON.parse(readFileSync(new URL('../../server/src/organize_cases.json', import.meta.url), 'utf8'));
+  assert.deepEqual({ kinds: KINDS, problems: PROBLEMS }, { kinds, problems });
+});
 
 test('kinds and problems have a name, also those of a newer server', () => {
   assert.equal(o.kindName('how-to'), 'How-to');

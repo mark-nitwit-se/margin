@@ -1,0 +1,6 @@
+{
+  "about": "The kinds and problems of `organize.rs`. `organize_tests.rs`, `app/tests/organize.test.mjs` and the tests of `cli/src/organize_run.rs` compare their own lists with these, in this order. `not_for_the_job`: problems that `margin organize run` never gives, because its model sees one document.",
+  "kinds": ["essay", "how-to", "reference", "paper", "book", "news", "project", "digest", "story", "recipe", "discussion", "other"],
+  "problems": ["captcha", "paywall", "not-found", "empty", "wrong-format", "duplicate"],
+  "not_for_the_job": ["duplicate"]
+}

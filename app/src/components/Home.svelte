@@ -258,9 +258,9 @@
                 <BookOpen size={14} /> <b>Continue reading</b>
                 <span class="spacer"></span>
                 {#if continuing.length > 1}
-                  <button class="icon-btn sm" onclick={() => (ci = (ci - 1 + continuing.length) % continuing.length)}><ChevronLeft size={14} /></button>
+                  <button class="icon-btn sm" title="Previous document" aria-label="Previous document" onclick={() => (ci = (ci - 1 + continuing.length) % continuing.length)}><ChevronLeft size={14} /></button>
                   <span class="of">{ci + 1} of {continuing.length}</span>
-                  <button class="icon-btn sm" onclick={() => (ci = (ci + 1) % continuing.length)}><ChevronRight size={14} /></button>
+                  <button class="icon-btn sm" title="Next document" aria-label="Next document" onclick={() => (ci = (ci + 1) % continuing.length)}><ChevronRight size={14} /></button>
                 {/if}
               </div>
               {#if current}

@@ -38,7 +38,7 @@ pub struct StoredZip {
 }
 
 fn disk_error(e: io::Error) -> AppError {
-    anyhow::anyhow!("The server could not store the ZIP file ({e}).").into()
+    AppError::disk("the ZIP file", e)
 }
 
 impl StoredZip {

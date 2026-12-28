@@ -14,6 +14,9 @@ use tokio::time::{timeout_at, Instant};
 
 /// The largest page. Compressed answers count with their real size.
 pub const MAX_PAGE: usize = 20 * 1024 * 1024;
+/// The largest feed, with the same way to count. Feeds with full articles or years of episodes have a few MB. Many feeds are read one
+/// after the other, and the parser needs several times the size in memory, so this is less than for a page.
+pub const MAX_FEED: usize = 10 * 1024 * 1024;
 /// The time for a page.
 const PAGE_TIME: Duration = Duration::from_secs(30);
 /// The largest PDF from a link. An upload can be larger: there the user has the file, and sees how long it takes.
@@ -36,6 +39,7 @@ const LEAST_SPACE: u64 = 2 * 1024 * 1024 * 1024;
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Unusable {
     PageTooLarge,
+    FeedTooLarge,
     PdfTooLarge,
     /// Neither a page nor a PDF, such as an image or a ZIP file.
     NoPage,
@@ -52,6 +56,7 @@ impl std::fmt::Display for Unusable {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Unusable::PageTooLarge => write!(f, "This page is too large. Margin reads pages up to {} MB.", MAX_PAGE / (1024 * 1024)),
+            Unusable::FeedTooLarge => write!(f, "What is at this address is too large for a feed. Margin reads feeds up to {} MB.", MAX_FEED / (1024 * 1024)),
             Unusable::PdfTooLarge => write!(f, "This PDF is larger than {} MB, so Margin does not fetch it. Download it yourself and upload the file.", MAX_PDF / (1024 * 1024)),
             Unusable::NoPage => f.write_str("This address is a file that Margin cannot read. It reads web pages and PDFs."),
             Unusable::TooSlow => f.write_str("The site took too long to answer."),

@@ -158,9 +158,11 @@
 {:else if app.screen !== 'app'}
   {#key app.screen}<SignIn />{/key}
 {:else}
+  <!-- No role: it is only the place where a file can be dropped, and the sidebar has a button for the same. With the role `application`,
+       a screen reader turns off its keys for reading, also in an article. -->
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
     class="shell"
-    role="application"
     inert={!!app.editing || !!app.sharing || !!app.describing || !!app.logOf || !!app.topicEditing || !!app.bulkList}
     ondragover={(e) => {
       e.preventDefault();

@@ -22,7 +22,7 @@ use sha2::{Digest, Sha256};
 use sqlx::PgConnection;
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::Instant;
 use unicode_normalization::UnicodeNormalization;
 
@@ -481,10 +481,15 @@ impl Auth {
 
     // ------------------------------------------------------------ limits
 
+    /// Also after a panic under the lock: it must not stop every later sign-in.
+    fn limits(&self) -> MutexGuard<'_, HashMap<String, (u32, Instant)>> {
+        self.limits.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// Counts an attempt, and refuses it if there were too many.
     pub fn attempt(&self, limit: &Limit, who: &str) -> Result<(), AppError> {
         let now = Instant::now();
-        let mut limits = self.limits.lock().unwrap();
+        let mut limits = self.limits();
         if limits.len() > 10_000 {
             limits.retain(|_, (_, until)| *until > now);
         }
@@ -503,14 +508,14 @@ impl Auth {
 
     /// Takes one attempt back, because it was good.
     pub fn good_attempt(&self, limit: &Limit, who: &str) {
-        if let Some((count, _)) = self.limits.lock().unwrap().get_mut(&limit.key(who)) {
+        if let Some((count, _)) = self.limits().get_mut(&limit.key(who)) {
             *count = count.saturating_sub(1);
         }
     }
 
     /// Forgets the attempts of an account after a good one.
     pub fn forget_attempts(&self, limit: &Limit, who: &str) {
-        self.limits.lock().unwrap().remove(&limit.key(who));
+        self.limits().remove(&limit.key(who));
     }
 
     /// The address that limits count for. One client can have a whole IPv6 network of 64 bits.

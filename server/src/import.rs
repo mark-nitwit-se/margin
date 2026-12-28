@@ -37,6 +37,24 @@ pub enum Format {
 }
 
 impl Format {
+    /// In the order of the enum.
+    const ALL: [Format; 9] = [
+        Format::Opml,
+        Format::Pocket,
+        Format::Instapaper,
+        Format::Raindrop,
+        Format::Readwise,
+        Format::Margin,
+        Format::Csv,
+        Format::Bookmarks,
+        Format::Text,
+    ];
+
+    /// The format with this `id`, as an import has it in the database.
+    pub fn of(id: &str) -> Option<Format> {
+        Self::ALL.into_iter().find(|f| f.id() == id)
+    }
+
     pub fn id(self) -> &'static str {
         match self {
             Format::Opml => "opml",
@@ -847,6 +865,16 @@ mod tests {
 
     fn urls(p: &Parsed) -> Vec<&str> {
         p.items.iter().map(|i| i.url.as_str()).collect()
+    }
+
+    #[test]
+    fn every_format_is_found_by_its_id() {
+        for (i, f) in Format::ALL.into_iter().enumerate() {
+            assert_eq!((f as usize, Format::of(f.id())), (i, Some(f)));
+        }
+        // `Text` is the last one of the enum.
+        assert_eq!(Format::ALL.len(), Format::Text as usize + 1);
+        assert_eq!(Format::of("other"), None);
     }
 
     #[test]

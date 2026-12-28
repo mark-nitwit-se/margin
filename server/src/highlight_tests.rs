@@ -49,6 +49,18 @@ fn range(text: &str, start: i64, end: i64) -> Value {
 }
 
 #[tokio::test]
+async fn a_note_of_spaces_is_no_note() {
+    let t = setup().await;
+    let with = |note: Value| json!({ "text": "two", "start_offset": 4, "end_offset": 7, "note": note });
+    for (note, stored) in [(json!(""), json!(null)), (json!(" \n\0 "), json!(null)), (json!(null), json!(null)), (json!(" n\n"), json!("n"))] {
+        let h = t.make("art", with(note.clone())).await;
+        assert_eq!((&h["note"], &t.row(h["id"].as_str().unwrap()).await["note"]), (&stored, &stored), "{note}");
+        // An edit does the same.
+        assert_eq!(t.call("PATCH", &path(&h), json!({ "note": note })).await.1["note"], stored, "{note}");
+    }
+}
+
+#[tokio::test]
 async fn a_new_range() {
     let t = setup().await;
     let h = t.make("art", json!({ "text": "two", "start_offset": 4, "end_offset": 7, "note": "n", "color": "blue", "tags": ["x"] })).await;

@@ -91,6 +91,8 @@ async function sessionEnded(e) {
 function showDoc(state) {
   $('state').textContent = state;
   say('title', doc.title);
+  // The app has this address (`address.ts`). A server from before it shows its start page there.
+  $('open').href = `${session.server}/read/${encodeURIComponent(doc.id)}`;
   $('move').hidden = false;
   for (const b of placeButtons) b.setAttribute('aria-pressed', String(b.dataset.location === doc.location));
 }

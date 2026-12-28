@@ -108,6 +108,11 @@ pub fn clean(s: impl Into<String>) -> String {
     if s.contains('\0') { s.replace('\0', "") } else { s }
 }
 
+/// A text that the user can leave empty, such as a note, as it is stored: no spaces around it, and nothing if that is all.
+pub fn clean_or_none(s: impl Into<String>) -> Option<String> {
+    Some(clean(s).trim().to_string()).filter(|s| !s.is_empty())
+}
+
 /// For the `SET` of an `UPDATE documents`: gives a column the value of this SQL expression, unless the user edited the column.
 /// Every write that is not an edit by the user needs it, for the columns in `edited_fields`.
 pub fn unless_edited(column: &'static str, value: &'static str) -> String {
@@ -574,6 +579,33 @@ pub async fn seed_views(conn: &mut PgConnection, user: &UserId) -> sqlx::Result<
 mod tests {
     use super::*;
     use crate::testdb::TestDb;
+
+    /// Every other test starts with an empty schema and would not notice.
+    #[test]
+    fn a_committed_migration_stays_as_it_is() {
+        let mut lock: HashMap<i64, (&str, &str)> = HashMap::new();
+        for line in include_str!("../migrations.lock").lines() {
+            let (checksum, file) = line.split_once("  ").expect("a checksum, two spaces and the name of the file");
+            lock.insert(file.split_once('_').unwrap().0.parse().unwrap(), (checksum, file));
+        }
+        for m in MIGRATOR.iter() {
+            let Some((checksum, file)) = lock.remove(&m.version) else {
+                panic!(
+                    "Migration {0} is not in server/migrations.lock. Add its line, and commit both together:\n\
+                     cd server/migrations && shasum -a 384 {0:04}_*.sql >> ../migrations.lock",
+                    m.version
+                );
+            };
+            let now: String = m.checksum.iter().map(|b| format!("{b:02x}")).collect();
+            assert_eq!(
+                now, checksum,
+                "{file} is not the file of server/migrations.lock. A committed migration must never change: a server that has a library \
+                 already then refuses to start. Take the change back, and put it in a new migration. Only if this file was never committed, \
+                 delete its line and make it again: cd server/migrations && shasum -a 384 {file} >> ../migrations.lock"
+            );
+        }
+        assert!(lock.is_empty(), "A committed migration must stay, but these are gone: {lock:?}");
+    }
 
     #[tokio::test]
     async fn migrations_apply_to_an_empty_database() {

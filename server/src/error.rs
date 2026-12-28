@@ -25,6 +25,12 @@ impl AppError {
     pub fn forbidden(msg: impl Into<String>) -> Self {
         AppError(StatusCode::FORBIDDEN, msg.into())
     }
+    /// The server could not write `what` to its disk. The answer has the reason, such as a full disk: the user can tell the person who
+    /// runs the server, or is that person.
+    pub fn disk(what: &str, e: std::io::Error) -> Self {
+        tracing::error!("could not store {what}: {e}");
+        AppError(StatusCode::INTERNAL_SERVER_ERROR, format!("The server could not store {what} ({e})."))
+    }
 }
 
 impl IntoResponse for AppError {
@@ -33,11 +39,15 @@ impl IntoResponse for AppError {
     }
 }
 
+/// For errors that nobody expects. Their text is for the log only, so a message for the user must be an `AppError` from the start.
 impl From<anyhow::Error> for AppError {
     fn from(e: anyhow::Error) -> Self {
         match e.downcast::<sqlx::Error>() {
             Ok(e) => e.into(),
-            Err(e) => AppError(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+            Err(e) => {
+                tracing::error!("{e:#}");
+                AppError(StatusCode::INTERNAL_SERVER_ERROR, "The server had a problem with this request. Its log has the reason.".into())
+            }
         }
     }
 }
@@ -68,5 +78,22 @@ impl From<sqlx::Error> for AppError {
             }
             _ => AppError(StatusCode::INTERNAL_SERVER_ERROR, "The server had a problem with its database.".into()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use anyhow::{anyhow, Context};
+
+    #[test]
+    fn an_unexpected_error_keeps_its_text_for_the_log() {
+        let e = AppError::from(anyhow!("/srv/margin/blobs is gone").context("the work stopped"));
+        assert_eq!((e.0, e.1.as_str()), (StatusCode::INTERNAL_SERVER_ERROR, "The server had a problem with this request. Its log has the reason."));
+        // One of the database is still known behind a context.
+        let gone = Err::<(), _>(sqlx::Error::RowNotFound).context("a lookup").unwrap_err();
+        assert_eq!(AppError::from(gone).0, StatusCode::NOT_FOUND);
+        let full = AppError::disk("the ZIP file", std::io::Error::other("no space left"));
+        assert_eq!((full.0, full.1.as_str()), (StatusCode::INTERNAL_SERVER_ERROR, "The server could not store the ZIP file (no space left)."));
     }
 }

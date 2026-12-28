@@ -342,6 +342,13 @@ async fn the_row_has_the_title_from_before() {
     assert_eq!((&t.doc().await["found_title"], &t.doc().await["title"]), (&json!(null), &json!("Found 1")));
 }
 
+/// The app and the command line tool have copies of these lists, and their tests read the same file.
+#[test]
+fn kinds_and_problems() {
+    let cases: Value = serde_json::from_str(include_str!("organize_cases.json")).unwrap();
+    assert_eq!((json!(crate::organize::KINDS), json!(crate::organize::PROBLEMS)), (cases["kinds"].clone(), cases["problems"].clone()));
+}
+
 /// `topic_cases.json` is also read by the test of the app, so both sides have the same rule.
 #[test]
 fn names_of_topics() {

@@ -9,19 +9,29 @@ use feed_rs::model::Feed;
 use sqlx::{AssertSqlSafe, PgConnection};
 use std::collections::HashSet;
 
+/// The address that answered, and what is there, up to `fetch::MAX_FEED`.
+async fn read(http: &Fetcher, url: &str) -> Result<(String, Vec<u8>)> {
+    let mut resp = http.get(url)?.send().await.context("request failed")?.error_for_status()?;
+    let mut bytes = vec![];
+    // The size in the header can be wrong, and a compressed answer grows. So this counts what arrives.
+    while let Some(chunk) = resp.chunk().await? {
+        if bytes.len() + chunk.len() > fetch::MAX_FEED {
+            return Err(fetch::Unusable::FeedTooLarge.into());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok((resp.url().to_string(), bytes))
+}
+
 /// Fetches a feed. If the URL is an HTML page, tries the feed link that the page declares.
 pub async fn fetch_feed(http: &Fetcher, url: &str) -> Result<(String, Feed)> {
-    let resp = http.get(url)?.send().await.context("request failed")?.error_for_status()?;
-    let final_url = resp.url().to_string();
-    let bytes = resp.bytes().await?;
+    let (final_url, bytes) = read(http, url).await?;
     if let Ok(feed) = feed_rs::parser::parse(&bytes[..]) {
         return Ok((final_url, feed));
     }
     let html = String::from_utf8_lossy(&bytes).to_string();
     let discovered = parser::discover_feed(&html, &final_url).ok_or_else(|| anyhow!("no feed found at this address"))?;
-    let resp = http.get(&discovered)?.send().await?.error_for_status()?;
-    let final_url = resp.url().to_string();
-    let bytes = resp.bytes().await?;
+    let (final_url, bytes) = read(http, &discovered).await?;
     let feed = feed_rs::parser::parse(&bytes[..]).map_err(|e| anyhow!("could not parse the feed: {e}"))?;
     Ok((final_url, feed))
 }
@@ -245,4 +255,40 @@ pub async fn refresh(state: &AppState, user: Option<&UserId>) -> usize {
         }
     }
     total
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::{Body, Bytes};
+    use axum::routing::get;
+    use axum::Router;
+
+    #[tokio::test]
+    async fn a_feed_has_a_limit() {
+        // Valid, and as long as it says.
+        let feed = |size: usize| {
+            let (start, end) = ("<rss version=\"2.0\"><channel><title>Long</title><!--", "--></channel></rss>");
+            format!("{start}{}{end}", "x".repeat(size - start.len() - end.len()))
+        };
+        // Without a length and without an end: only a reader that stops gives an answer.
+        let endless = || async { Body::from_stream(futures_util::stream::repeat_with(|| Ok::<_, std::io::Error>(Bytes::from_static(&[b'x'; 64 * 1024])))) };
+        let site = Router::new()
+            .route("/fits", get(move || async move { feed(fetch::MAX_FEED) }))
+            .route("/over", get(move || async move { feed(fetch::MAX_FEED + 1) }))
+            .route("/endless", get(endless))
+            .route("/page", get(|| async { r#"<html><head><link rel="alternate" type="application/rss+xml" href="/endless"></head></html>"# }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, site).await });
+
+        let http = Fetcher::new(true).unwrap();
+        assert_eq!(feed_title(&fetch_feed(&http, &format!("{address}/fits")).await.unwrap().1, "x"), "Long");
+        for path in ["over", "endless", "page"] {
+            let e = fetch_feed(&http, &format!("{address}/{path}")).await.expect_err(path);
+            assert_eq!(error_text(&e), "What is at this address is too large for a feed. Margin reads feeds up to 10 MB.", "{path}");
+            // A job says the same, and does not try again.
+            assert_eq!(jobs::classify_fetch_error(&e), (error_text(&e), false));
+        }
+    }
 }

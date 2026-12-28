@@ -107,9 +107,15 @@ export function isFilterQuery(q: string): boolean {
   return /(^|[\s(])[a-z_]+:/i.test(q);
 }
 
-/** The fields of a document that its row shows. What a job writes leaves `updated_at` as it is. */
+/**
+ * What says that a row is another one. Each change on the server moves `rev`, also those that leave `updated_at` as it is: a job, a
+ * public link. A change that waits on this device does not, so the fields that such a change can have are here too.
+ */
 const rowKey = (d: Doc) =>
-  [d.updated_at, d.status, d.title, d.location, d.seen, d.reading_progress, d.highlight_count, d.tags.join(','), d.deleted_at, d.saved_at, d.image_url, d.word_count, d.summary, d.kind, d.problem, d.topics?.join(',')].join('\u001f');
+  JSON.stringify([
+    d.rev, d.updated_at, d.shared_at, d.status, d.error, d.title, d.found_title, d.author, d.site_name, d.excerpt, d.image_url, d.published_at, d.edited_fields,
+    d.location, d.seen, d.reading_progress, d.furthest_progress, d.highlight_count, d.note, d.tags, d.deleted_at, d.saved_at, d.word_count, d.summary, d.kind, d.problem, d.topics,
+  ]);
 
 /**
  * Keeps the objects of documents that did not change, so that a reload while documents are processing

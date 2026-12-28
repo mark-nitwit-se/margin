@@ -77,8 +77,8 @@ BookOrbit is the model for how the project is packaged and run, as well as for t
 ### Sharing and integrations
 
 - [ ] **Ready programs of the command line tool** (`margin`, `docs/CLI.md`) for macOS, Linux and Windows, and a Homebrew formula. Today it needs `cargo install --locked --path cli`. Completions for shells too.
-- [ ] **An address for each document in the web app.** It has none today: every document is at the address of the app. With one, the tool can get `margin open <id>`, and links to a document can go in notes.
-- [ ] **The command line tool on Windows and Linux.** It is only tried on macOS. Its tests must run in CI on Linux at least: hidden typing of the token, the place of the settings, the names of files.
+- [ ] **`margin open <id>` in the command line tool.** Each document has an address in the web app (`/read/<id>`). Links to a document in notes are not built either.
+- [ ] **The command line tool on Windows and Linux.** Its tests run in CI on Linux, but nobody has used it there or on Windows: hidden typing of the token, the place of the settings, the names of files.
 - [ ] **Exports with an API token.** The exports by ticket stay closed to tokens, because a ticket is a second key. `GET /api/v1/notebooks` gives a token what the Markdown export has. Left: `margin export` cannot read the template in the settings, so it has `--template <file>`.
 - [ ] **Highlights to note services** (Notion, or an endpoint that speaks the API of Readwise). Not built: they need the account and the key of the owner. Tools that read Markdown files, such as Obsidian and Logseq, have `margin export` (`docs/CLI.md`), which asks only for what changed and can run by itself.
 - [ ] **More of `margin export`.** The `launchd` and `systemd` files in `docs/CLI.md` were not tried on a real login, and `--watch` was not tried on Windows. A document that only moved to another place or lost its tag keeps its file in an export with `--in` or `--tag`, and the tool does not say so.
@@ -95,7 +95,7 @@ BookOrbit is the model for how the project is packaged and run, as well as for t
 
 Small things: bugs, gaps and polish. Most are a few lines to a few hours.
 
-- An excerpt can be very long (one document of an import has 179,000 characters), and every list row carries it. Cut the excerpt of a row to the 2,000 characters that an edit allows, in a migration and at the import.
+- [ ] An excerpt can be very long (one document of an import has 179,000 characters), and every list row carries it. Cut the excerpt of a row to the 2,000 characters that an edit allows, in a migration and at the import.
 - [ ] A large import holds the counter of its user until it is stored, and the other changes of that user wait for it. Store it in parts if somebody notices.
 - [ ] The time of the last fetch of a feed is old in a local copy: it does not count as a change, or every poll would wake every client.
 
@@ -161,7 +161,7 @@ No agent has loaded the extension in a real Chrome. Its popup was tested in a no
 - [ ] A page behind a login is saved with its full text.
 - [ ] `Alt+Shift+S` opens the popup and saves the page.
 - [ ] A very large page (some MB) is saved, and one over 10 MB gets the plain message. So do a `chrome://` page, the Web Store and a PDF.
-- [ ] "Open in Margin" opens a tab.
+- [ ] "Open in Margin" opens a tab with the saved document.
 
 - [ ] The sign-in page of a proxy in front of Margin (Cloudflare Access, for example) after its session has ended: the status line says "Server not reached", and Reload shows that page. Only a simulated 403 page was tested.
 - [ ] Offline in Firefox and Safari: only the Browser pane (Chromium) was tested. Also a private window, where Settings must say why there is no copy.
@@ -253,9 +253,8 @@ The phone layout was only seen in a browser pane of 375 and 320 px that emulates
 - [ ] Registration and invitations say when an email address has an account already. That cannot change without email.
 - [ ] Ten wrong passwords block new sign-ins to that account for 15 minutes, so a stranger can keep someone from signing in. Sessions that exist still work.
 - [ ] The limits on wrong passwords are in memory. A restart clears them, and they do not work across several servers.
-- [ ] No limit on the size of a fetched page or feed.
 - [ ] The address of a feed item is stored without a check that it is http or https (`feeds::entry_key`). No attack is known; the safety is in the clients.
-- [ ] `/api/highlights` returns at most 500 highlights and has no paging.
+- [ ] The Highlights screen shows at most 500 highlights. `/api/highlights` has `limit` and `offset`, but the app does not use them.
 - [ ] Filtered views cannot use the tags of highlights. `filter.rs` needs a field for it (an `EXISTS` on `highlights`), a test and a row in the reference table.
 - [ ] Two pages of a site that differ only after the `#` count as one address, except when that part starts with `/` or `!` (the pages of a single-page app), and except for the items of a feed. A single-page app with another form, such as `#page=2`, can have only one document.
 - [ ] An import with two rows for one page (also with other tracking parameters or another fragment) keeps the first row only. The tags and the note of the second row are lost.
@@ -323,7 +322,6 @@ The phone layout was only seen in a browser pane of 375 and 320 px that emulates
 - [ ] Feed folders whose names differ only in capitals are two folders. Nothing warns about it.
 - [ ] A slow answer to a feed list request can put an older list back for a moment (no sequence counter for `feeds`).
 - [ ] A new subscription starts without a folder. Its folder is chosen in the list after that.
-- [ ] A document has no address in the web UI, so "Open in Margin" in the extension opens the start page.
 - [ ] A proxy in front of the server that refuses a large upload gives "Request failed (413)". Say that the limit is in the proxy, and write the guide for a reverse proxy.
 - [ ] The desktop app has no content security policy (`tauri.conf.json`), and its HTTP plugin allows every host. This matters only if the HTML sanitiser fails.
 - [ ] Svelte compiler warnings: `class:` and `{@const}` are deprecated. About 40 warnings. Migrate in one pass.
@@ -377,7 +375,6 @@ The phone layout was only seen in a browser pane of 375 and 320 px that emulates
 
 - [ ] Choose the final name. "Margin" is a working name.
 - [ ] Confirm the licence. The Cargo files say `AGPL-3.0-or-later`; there is no LICENSE file yet.
-- [ ] UI tests. The server has unit tests; the UI has none.
-- [ ] `app/src/lib/home.ts` (the ordering rules of Home) and `app/src/lib/shortcuts.ts` (the keys) are pure functions without tests. They are the first candidates when the UI gets a test runner.
+- [ ] Tests of the components and screens of the UI. Only the modules without browser code in `app/src/lib` have tests (`app/tests`).
 - [ ] Publish the image for real, so that nobody has to build it. `.github/workflows/image.yml` builds it for amd64 and arm64, by hand or for a tag `v*`, and has not run yet. Left: a first run, the visibility of the package (public cannot be undone), `docker-compose.yml` with the published image as its default, a signature, and a release process (version numbers, notes, and tests that passed before a tag publishes).
 - [ ] An administrator can still take over another administrator in two steps: make them a member, then make a reset link. The other one sees it (signed out, no longer an administrator). To close it, a reset would have to start with the user, or the next sign-in should say that an administrator reset the password.

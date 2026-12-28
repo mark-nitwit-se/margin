@@ -501,29 +501,54 @@ async fn a_highlight_while_a_newer_version_makes_the_text_again() {
     let t = setup().await;
     let doc = t.upload(&t.a, ONE).await["id"].as_str().unwrap().to_string();
     let list = format!("/api/documents/{doc}/highlights");
-    let mut won = [0, 0];
-    for round in 0..20 {
+    let begin = || async {
         t.s.db.run("DELETE FROM highlights").await;
         t.s.db.run("UPDATE documents SET status = 'ready', pdf_text = 'done', pdf_text_version = 0, content_html = '<p>old text</p>'").await;
-        let highlight = async {
-            tokio::time::sleep(Duration::from_micros(if round % 2 == 0 { 0 } else { 3000 })).await;
-            t.s.json(Some(&t.a), "POST", &list, json!({ "text": "old", "start_offset": 0, "end_offset": 3 })).await.0
-        };
-        let store = async {
-            tokio::time::sleep(Duration::from_micros(if round % 2 == 0 { 3000 } else { 0 })).await;
-            jobs::store_view_for_test(&t.s.state, "a", &doc, "<p>new text</p>").await;
-        };
-        let (status, ()) = tokio::join!(highlight, store);
-        let html: String = sqlx::query_scalar("SELECT content_html FROM documents WHERE id = $1").bind(&doc).fetch_one(&t.s.db.pool).await.unwrap();
-        let count = t.s.db.count("SELECT count(*) FROM highlights").await;
-        match status {
-            200 => assert_eq!((html.as_str(), count), ("<p>old text</p>", 1)),
-            409 => assert_eq!((html.as_str(), count), ("<p>new text</p>", 0)),
-            other => panic!("{other}"),
+    };
+    let highlight = || async { t.s.json(Some(&t.a), "POST", &list, json!({ "text": "old", "start_offset": 0, "end_offset": 3 })).await.0 };
+    let store = || jobs::store_view_for_test(&t.s.state, "a", &doc, "<p>new text</p>");
+    // What must be there after each answer to the highlight.
+    let check = |status: u16| {
+        let (t, doc) = (&t, &doc);
+        async move {
+            let html: String = sqlx::query_scalar("SELECT content_html FROM documents WHERE id = $1").bind(doc).fetch_one(&t.s.db.pool).await.unwrap();
+            let count = t.s.db.count("SELECT count(*) FROM highlights").await;
+            match status {
+                200 => assert_eq!((html.as_str(), count), ("<p>old text</p>", 1)),
+                409 => assert_eq!((html.as_str(), count), ("<p>new text</p>", 0)),
+                other => panic!("{other}"),
+            }
         }
-        won[(status == 409) as usize] += 1;
+    };
+
+    // One after the other, in both orders.
+    begin().await;
+    let status = highlight().await;
+    store().await;
+    assert_eq!(status, 200);
+    check(status).await;
+    begin().await;
+    store().await;
+    let status = highlight().await;
+    assert_eq!(status, 409);
+    check(status).await;
+
+    // At the same time. Who is first depends on the machine, so only the result must fit.
+    for round in 0..20 {
+        begin().await;
+        let late = |yes: bool| tokio::time::sleep(Duration::from_millis(if yes { 3 } else { 0 }));
+        let (status, ()) = tokio::join!(
+            async {
+                late(round % 2 == 1).await;
+                highlight().await
+            },
+            async {
+                late(round % 2 == 0).await;
+                store().await;
+            }
+        );
+        check(status).await;
     }
-    assert!(won[0] > 0 && won[1] > 0, "{won:?}");
 }
 
 #[tokio::test]

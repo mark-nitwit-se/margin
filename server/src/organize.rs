@@ -116,7 +116,7 @@ impl Body {
             values.insert("title".into(), api::checked_title(&title.unwrap_or_default())?.into());
         }
         if let Some(summary) = self.summary {
-            let summary = summary.map(|s| db::clean(s).trim().to_string()).filter(|s| !s.is_empty());
+            let summary = summary.and_then(db::clean_or_none);
             if summary.as_ref().is_some_and(|s| s.chars().count() > MOST_SUMMARY) {
                 return Err(bad("The summary is too long. It can have 2,000 characters."));
             }

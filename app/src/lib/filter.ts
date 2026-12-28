@@ -20,7 +20,7 @@ export class NeedsServer extends Error {
   }
 }
 
-/** The same lists as in `organize.rs`. `filter_cases.json` has both in its errors. */
+/** The same lists as in `organize.rs`. The tests of both compare them with `organize_cases.json`. */
 export const KINDS = ['essay', 'how-to', 'reference', 'paper', 'book', 'news', 'project', 'digest', 'story', 'recipe', 'discussion', 'other'];
 export const PROBLEMS = ['captcha', 'paywall', 'not-found', 'empty', 'wrong-format', 'duplicate'];
 

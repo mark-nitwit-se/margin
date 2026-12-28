@@ -736,7 +736,7 @@ async fn save_html(State(state): State<AppState>, caller: Caller, mut req: Reque
     if html.trim().is_empty() {
         return Err(AppError::bad_request("This page is empty."));
     }
-    let title = body.title.map(|t| db::clean(t).trim().to_string()).filter(|t| !t.is_empty());
+    let title = body.title.and_then(db::clean_or_none);
     let again = if with_token { Again::Fill } else { Again::Bump };
     let saved = save_page(&state, &caller.id, &url, body.location, &body.tags, Some(SuppliedPage { html, title, from_token: with_token }), again).await?;
     Ok(Json(if with_token { SaveAnswer::Token { saved: true } } else { SaveAnswer::Page(saved) }))
@@ -853,7 +853,7 @@ async fn upload_document(State(state): State<AppState>, user: User, mut multipar
         let id = uuid::Uuid::new_v4().to_string();
         let not_stored = |e: blobs::WriteError| match e {
             blobs::WriteError::TooLarge => AppError::bad_request(format!("This file is too large. Margin accepts PDFs up to {} MB.", MAX_UPLOAD / (1024 * 1024))),
-            blobs::WriteError::Disk(e) => anyhow::anyhow!("The server could not store the file ({e}).").into(),
+            blobs::WriteError::Disk(e) => AppError::disk("the file", e),
         };
         // The file goes to the disk as it arrives. If the client stops, it goes away with `file`.
         let mut file = blobs::Incoming::create(&state.data_dir, MAX_UPLOAD as u64).map_err(|e| not_stored(e.into()))?;
@@ -861,7 +861,10 @@ async fn upload_document(State(state): State<AppState>, user: User, mut multipar
         while let Some(chunk) = field.chunk().await.map_err(broken)? {
             file = file.write_async(chunk).await.map_err(not_stored)?;
         }
-        let file = file.store(&state, blobs::PDF).await?;
+        let file = file.store(&state, blobs::PDF).await.map_err(|e| match e.downcast::<std::io::Error>() {
+            Ok(e) => not_stored(e.into()),
+            Err(e) => e.into(),
+        })?;
         let title = blobs::title_of_file(&filename);
         // The text is read by a background job. The PDF can be read in the app before that. If this fails, no document
         // points to the file, and the sweep takes it.
@@ -1050,7 +1053,7 @@ fn metadata_edits(body: &mut UpdateBody) -> ApiResult<Vec<Edit>> {
     let mut edits = vec![];
     for (column, value, name, max) in fields {
         let Some(value) = value else { continue };
-        let value = Some(db::clean(value).trim().to_string()).filter(|v| !v.is_empty());
+        let value = db::clean_or_none(value);
         let by_user = !body.as_found.iter().any(|f| f == column);
         match value.as_deref() {
             None if column == "title" => return Err(AppError::bad_request("The title cannot be empty.")),
@@ -1132,11 +1135,11 @@ async fn update_document(
     Json(mut body): Json<UpdateBody>,
 ) -> ApiResult<Json<Doc>> {
     if body.location.as_deref().is_some_and(|l| !valid_location(l)) {
-        return Err(AppError::bad_request("unknown location"));
+        return Err(unknown_location());
     }
     let edits = metadata_edits(&mut body)?;
     // An empty note removes it. A missing one leaves it as it is.
-    let note = body.note.map(|n| Some(db::clean(n).trim().to_string()).filter(|n| !n.is_empty()));
+    let note = body.note.map(db::clean_or_none);
     let now = db::now();
     let mut tx = db::change(&state, &user.id).await?;
     lock_doc(&mut tx, &user.id, &id).await?;
@@ -1195,7 +1198,7 @@ struct BulkMoveBody {
 /// Moves each document in one location to a different location.
 async fn bulk_move(State(state): State<AppState>, user: User, Json(body): Json<BulkMoveBody>) -> ApiResult<Json<Value>> {
     if !valid_location(&body.from) || !valid_location(&body.to) {
-        return Err(AppError::bad_request("unknown location"));
+        return Err(unknown_location());
     }
     let mut tx = db::change(&state, &user.id).await?;
     db::lock(&mut tx, db::Lock::ManyDocuments, &user.id).await?;
@@ -1679,7 +1682,7 @@ async fn create_highlight(
     .bind(&id)
     .bind(&doc_id)
     .bind(db::clean(body.text))
-    .bind(body.note.map(db::clean))
+    .bind(body.note.and_then(db::clean_or_none))
     .bind(body.color.unwrap_or_else(|| "yellow".into()))
     .bind(db::clean_tags(&body.tags))
     .bind(body.start_offset)
@@ -1777,7 +1780,7 @@ async fn update_highlight(
     Path(id): Path<String>,
     Json(body): Json<HighlightPatch>,
 ) -> ApiResult<Json<Highlight>> {
-    let note = body.note.map(|n| Some(db::clean(n).trim().to_string()).filter(|n| !n.is_empty()));
+    let note = body.note.map(db::clean_or_none);
     let range = match (body.start_offset, body.end_offset, body.text) {
         (Some(start), Some(end), Some(text)) => Some((start, end, text)),
         (None, None, None) if body.text_page.is_none() => None,
@@ -1923,7 +1926,7 @@ struct ViewBody {
 }
 
 async fn apply_view(conn: &mut PgConnection, user: &UserId, id: &str, body: ViewBody) -> ApiResult<()> {
-    let name = body.name.map(|n| db::clean(n).trim().to_string()).filter(|n| !n.is_empty());
+    let name = body.name.and_then(db::clean_or_none);
     let query = body.query.map(|q| q.trim().to_string());
     if let Some(query) = &query {
         filter::check(query).map_err(AppError::bad_request)?;
@@ -1932,7 +1935,7 @@ async fn apply_view(conn: &mut PgConnection, user: &UserId, id: &str, body: View
         return Err(AppError::bad_request("unknown split"));
     }
     // An empty icon removes it.
-    let icon = body.icon.map(|i| Some(db::clean(i).trim().to_string()).filter(|i| !i.is_empty()));
+    let icon = body.icon.map(db::clean_or_none);
     let done = sqlx::query(
         "UPDATE views SET name = coalesce($2, name), query = coalesce($3, query), icon = CASE WHEN $4 THEN $5 ELSE icon END,
             pinned = coalesce($6, pinned), on_home = coalesce($7, on_home), show_count = coalesce($8, show_count),
@@ -2072,7 +2075,7 @@ const MAX_FOLDER: usize = 100;
 
 /// The name of a feed folder as it is stored. A name with nothing in it means no folder.
 fn clean_folder(name: &str) -> Option<String> {
-    Some(db::clean(name).trim().to_string()).filter(|n| !n.is_empty())
+    db::clean_or_none(name)
 }
 
 /// The same for a name that the user typed, which can be too long.
@@ -2138,7 +2141,7 @@ async fn update_feed(
     let mut tx = db::change(&state, &user.id).await?;
     db::lock(&mut tx, db::Lock::ManyDocuments, &user.id).await?;
     lock_feed(&mut tx, &user.id, &id).await?;
-    if let Some(t) = body.title.map(|t| db::clean(t).trim().to_string()).filter(|t| !t.is_empty()) {
+    if let Some(t) = body.title.and_then(db::clean_or_none) {
         sqlx::query("UPDATE feeds SET title = $1 WHERE id = $2 AND user_id = $3").bind(&t).bind(&id).bind(&user.id).execute(&mut *tx).await?;
         // An item whose source the user edited keeps it.
         sqlx::query("UPDATE documents SET site_name = $1 WHERE feed_id = $2 AND user_id = $3 AND NOT 'site_name' = ANY (edited_fields)").bind(&t).bind(&id).bind(&user.id).execute(&mut *tx).await?;
@@ -2327,12 +2330,14 @@ async fn import_file(State(state): State<AppState>, user: User, mut multipart: M
     let mut unread = "inbox".to_string();
     let mut allowed: Vec<String> = vec![];
     let mut dry_run = false;
-    while let Some(mut field) = multipart.next_field().await.map_err(|e| AppError::bad_request(e.to_string()))? {
+    // Also for the short fields: a `dry_run` that did not arrive must not become a real import.
+    let broken = |e: axum::extract::multipart::MultipartError| AppError::bad_request(e.to_string());
+    while let Some(mut field) = multipart.next_field().await.map_err(broken)? {
         match field.name() {
             Some("file") => {
                 let name = field.file_name().unwrap_or("import").to_string();
                 let mut bytes = Vec::new();
-                while let Some(chunk) = field.chunk().await.map_err(|e| AppError::bad_request(e.to_string()))? {
+                while let Some(chunk) = field.chunk().await.map_err(broken)? {
                     bytes.extend_from_slice(&chunk);
                     if bytes.len() > import::MAX_FILE {
                         if import::starts_like_content(&bytes) {
@@ -2347,29 +2352,29 @@ async fn import_file(State(state): State<AppState>, user: User, mut multipart: M
                 file = Some((name, bytes));
             }
             // The preview is made from the CSV alone.
-            Some("content") if dry_run => while field.chunk().await.map_err(|e| AppError::bad_request(e.to_string()))?.is_some() {},
+            Some("content") if dry_run => while field.chunk().await.map_err(broken)?.is_some() {},
             Some("content") => {
                 let mut zip = content::StoredZip::create(&state.data_dir, &user.id).await?;
-                while let Some(chunk) = field.chunk().await.map_err(|e| AppError::bad_request(e.to_string()))? {
+                while let Some(chunk) = field.chunk().await.map_err(broken)? {
                     zip.write(&chunk).await?;
                 }
                 zip.finish().await?;
                 stored = Some(zip);
             }
-            Some("location") => unread = field.text().await.unwrap_or_default().trim().to_string(),
+            Some("location") => unread = field.text().await.map_err(broken)?.trim().to_string(),
             Some("locations") => {
-                allowed = field.text().await.unwrap_or_default().split(',').map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect()
+                allowed = field.text().await.map_err(broken)?.split(',').map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect()
             }
-            Some("dry_run") => dry_run = matches!(field.text().await.unwrap_or_default().trim(), "true" | "1"),
+            Some("dry_run") => dry_run = matches!(field.text().await.map_err(broken)?.trim(), "true" | "1"),
             _ => {}
         }
     }
     let Some((filename, bytes)) = file else { return Err(AppError::bad_request("the request has no file")) };
     if !valid_location(&unread) || unread == "feed" {
-        return Err(AppError::bad_request("unknown location"));
+        return Err(unknown_location());
     }
     if allowed.iter().any(|l| !valid_location(l)) {
-        return Err(AppError::bad_request("unknown location"));
+        return Err(unknown_location());
     }
     if bytes.is_empty() {
         return Err(AppError::bad_request("The file is empty."));
@@ -2593,7 +2598,7 @@ async fn store_links(tx: &mut PgConnection, import: &NewImport, done: &mut Store
         keys.push(address::key(&it.url));
         sites.push(parser::host_of(&it.url));
         images.push(it.image.clone().map(db::clean));
-        notes.push(it.note.clone().map(db::clean));
+        notes.push(it.note.clone().and_then(db::clean_or_none));
         locations.push(import_location(it.place, unread, allowed).to_string());
         progress.push(it.progress.unwrap_or(0.0));
         seen.push(it.seen.unwrap_or(true));
@@ -2691,17 +2696,7 @@ async fn list_imports(State(state): State<AppState>, user: User) -> ApiResult<Js
         let id: i64 = r.try_get("id")?;
         let format: String = r.try_get("format")?;
         let (ready, processing, failed) = live.get(&id).copied().unwrap_or_default();
-        let label = match format.as_str() {
-            "opml" => "OPML",
-            "pocket" => "Pocket",
-            "instapaper" => "Instapaper",
-            "raindrop" => "Raindrop.io",
-            "readwise" => "Readwise Reader",
-            "margin" => "Margin",
-            "bookmarks" => "Browser bookmarks",
-            "text" => "List of links",
-            _ => "CSV",
-        };
+        let label = import::Format::of(&format).unwrap_or(import::Format::Csv).label();
         let n = |col: &str| r.try_get::<i64, _>(col);
         Ok(json!({
             "id": id, "format": format, "label": label, "filename": r.try_get::<Option<String>, _>("filename")?,

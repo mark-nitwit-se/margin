@@ -2858,9 +2858,9 @@
         {#snippet stepper(label: string, value: string, key: 'fontSize' | 'lineHeight' | 'width', d: number, min: number, max: number)}
           <div class="stepper">
             <span>{label}</span>
-            <button class="icon-btn" onclick={() => step(key, -d, min, max)}><Minus size={13} /></button>
+            <button class="icon-btn" title="Decrease" aria-label="Decrease {label.toLowerCase()}" onclick={() => step(key, -d, min, max)}><Minus size={13} /></button>
             <b>{value}</b>
-            <button class="icon-btn" onclick={() => step(key, d, min, max)}><Plus size={13} /></button>
+            <button class="icon-btn" title="Increase" aria-label="Increase {label.toLowerCase()}" onclick={() => step(key, d, min, max)}><Plus size={13} /></button>
           </div>
         {/snippet}
         {@render stepper('Font size', `${s.fontSize}`, 'fontSize', 1, 13, 30)}

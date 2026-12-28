@@ -748,6 +748,15 @@ mod tests {
     }
 
     #[test]
+    fn the_kinds_and_problems_of_the_server() {
+        let cases: Value = serde_json::from_str(include_str!("../../server/src/organize_cases.json")).unwrap();
+        assert_eq!(json!(KINDS), cases["kinds"]);
+        let left_out = cases["not_for_the_job"].as_array().unwrap();
+        let problems: Vec<&Value> = cases["problems"].as_array().unwrap().iter().filter(|p| !left_out.contains(p)).collect();
+        assert_eq!(json!(PROBLEMS), json!(problems));
+    }
+
+    #[test]
     fn the_instructions_name_every_value() {
         for value in KINDS.iter().chain(&PROBLEMS) {
             assert!(INSTRUCTIONS.contains(&format!("\n- {value}: ")), "{value}");
