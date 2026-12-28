@@ -256,12 +256,13 @@ The phone layout was only seen in a browser pane of 375 and 320 px that emulates
 - [ ] No request log. Add a trace layer for debugging. It must leave out what is secret in an address: all after `/s/` (public links) and the ticket of `/exports/download`.
 - [ ] Two servers on one database are not supported. The turns of the users (`db::Turns`) are in the memory of one server. With a second one, a change waits in the database with a connection, for up to 5 seconds, and then says "Try again in a moment". A second one could take jobs safely, but at its start it also queues the running jobs of the first again (`jobs::reset_running`).
 - [ ] In documents of more than 16,000 words, a search for joined words such as `read-later` finds the words anywhere in the text.
-- [ ] `scripts/backup.sh` and `scripts/restore.sh` were tested on macOS with Docker Desktop only. Try both once on a Linux server.
+- [ ] `scripts/backup.sh` and `scripts/restore.sh` were tested on macOS with Docker Desktop only. Try both once on a Linux server, until `image-test.yml` has passed once: it runs them on Linux.
 - [ ] A filtered view with a wrong query shows the same error twice when you press Enter and then leave the field: both save it (`saveQuery` in `DocList.svelte`).
 - [ ] Registration and invitations say when an email address has an account already. That cannot change without email.
 - [ ] Ten wrong passwords block new sign-ins to that account for 15 minutes, so a stranger can keep someone from signing in. Sessions that exist still work.
 - [ ] The limits on wrong passwords are in memory. A restart clears them, and they do not work across several servers.
 - [ ] The address of a feed item is stored without a check that it is http or https (`feeds::entry_key`). No attack is known; the safety is in the clients.
+- [ ] A feed with relative links (`<link>/posts/1</link>`, `href="/posts/1"`) stores them as they are, so "Open the original" and the full article do not work for its items. The parser can make them whole (`base_uri` of feed-rs), but then every such item that is there already comes a second time under its whole address: the known items must be found under both. `a_relative_link_is_kept_as_it_is` in `feeds_tests.rs` has what happens today.
 - [ ] The Highlights screen shows at most 500 highlights. `/api/highlights` has `limit` and `offset`, but the app does not use them.
 - [ ] Filtered views cannot use the tags of highlights. `filter.rs` needs a field for it (an `EXISTS` on `highlights`), a test and a row in the reference table.
 - [ ] Two pages of a site that differ only after the `#` count as one address, except when that part starts with `/` or `!` (the pages of a single-page app), and except for the items of a feed. A single-page app with another form, such as `#page=2`, can have only one document.
@@ -382,6 +383,7 @@ The phone layout was only seen in a browser pane of 375 and 320 px that emulates
 
 - [ ] Choose the final name. "Margin" is a working name.
 - [ ] Confirm the licence. The Cargo files say `AGPL-3.0-or-later`; there is no LICENSE file yet.
-- [ ] Tests of the components and screens of the UI. Only the modules without browser code in `app/src/lib` have tests (`app/tests`).
+- [ ] More tests of the screens. `app/e2e` has the main ways through the app in Chromium at one size: the first account, saving, a highlight with its note, moving, offline, a PDF, a dialog and the palette. Nothing tests the phone layout, the pages of the paged layouts, reading aloud, feeds, settings, Organize or another browser.
+- [ ] The random sequences of the queue (`queue-model.mjs`, also against the real server) have no notes, no progress, no text of a feed item that was replaced (`feed_text`) and no change of another device in between.
 - [ ] Publish the image for real, so that nobody has to build it. `.github/workflows/image.yml` builds it for amd64 and arm64, by hand or for a tag `v*`, and has not run yet. Left: a first run, the visibility of the package (public cannot be undone), `docker-compose.yml` with the published image as its default, a signature, and a release process (version numbers, notes, and tests that passed before a tag publishes).
 - [ ] An administrator can still take over another administrator in two steps: make them a member, then make a reset link. The other one sees it (signed out, no longer an administrator). To close it, a reset would have to start with the user, or the next sign-in should say that an administrator reset the password.

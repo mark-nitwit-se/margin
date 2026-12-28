@@ -1,0 +1,54 @@
+# Builds the image for amd64, starts it with Compose, and tries the backup and the restore: see docker/test-image.mjs.
+# It publishes nothing: that is image.yml. It runs when something changes that only the image has, and once a week,
+# because the images and packages that it starts from change too.
+name: Image test
+
+on:
+  push:
+    branches: [master]
+    paths: &paths
+      - Dockerfile
+      - .dockerignore
+      - docker/**
+      - app/e2e/site.mjs
+      - docker-compose.yml
+      - scripts/**
+      - "**/Cargo.toml"
+      - Cargo.lock
+      - app/package.json
+      - app/pnpm-lock.yaml
+      - server/migrations/**
+      - .github/workflows/image-test.yml
+  pull_request:
+    paths: *paths
+  schedule:
+    - cron: "23 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: image-test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          build-args: CARGO_BUILD_JOBS=4
+          push: false
+          load: true
+          tags: margin:ci
+          # Only read, so that this takes no space from the cache of the tests.
+          cache-from: type=gha,scope=image-amd64
+      - name: Start it, make a backup and restore it
+        run: node docker/test-image.mjs margin:ci

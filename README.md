@@ -152,7 +152,9 @@ Settings are environment variables:
 
 ### Checks on GitHub
 
-`.github/workflows/ci.yml` runs on each push to `master` and on each pull request: the server tests with PostgreSQL, and the type check, the tests and the build of the app. It does not build the Docker image.
+`.github/workflows/ci.yml` runs on each push to `master` and on each pull request: the server tests with PostgreSQL, the type check, the tests and the build of the app, and the tests of both together in a browser (`pnpm e2e` in `app/`). It does not build the Docker image.
+
+`.github/workflows/image-test.yml` builds the image when something changes that only the image has, and once a week. It starts it with `docker-compose.yml`, makes a backup and restores it. It publishes nothing.
 
 ### Publish the image
 

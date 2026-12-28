@@ -2,7 +2,7 @@
 
 use crate::auth::UserId;
 use crate::testdb::{Send, TestDb, TestServer};
-use crate::{api, db, events, jobs, sync};
+use crate::{api, db, events, sync};
 use axum::body::{Body, BodyDataStream};
 use futures_util::StreamExt;
 use serde_json::{json, Value};
@@ -159,13 +159,9 @@ async fn a_job_and_a_command_reach_the_clients_too() {
     t.save(&a, 1).await;
     let mut client = t.open(&a).await;
     // Nobody listens on this port. After so many attempts the job gives up, and the document is failed.
-    let (stop, stopped) = tokio::sync::watch::channel(false);
-    sqlx::query("UPDATE jobs SET attempts = 100").execute(&t.s.db.pool).await.unwrap();
-    let worker = tokio::spawn(jobs::run_worker(t.s.state.clone(), jobs::Config::from_env(), stopped));
-    let event = timeout(Duration::from_secs(10), client.next()).await.expect("the job ends");
-    assert_eq!(event.as_deref(), Some("event: changed\ndata:\n\n"));
-    stop.send(true).unwrap();
-    worker.await.unwrap();
+    t.s.db.run("UPDATE jobs SET attempts = 100").await;
+    t.s.work().await;
+    client.changed().await;
     while timeout(Duration::from_millis(500), client.next()).await.is_ok() {}
 
     sync::restart_cli(&t.s.db.pool).await.unwrap();

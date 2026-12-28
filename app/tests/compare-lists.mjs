@@ -1,5 +1,6 @@
 /**
  * Compares the lists of a server with those of the local copy (`src/lib/lists.ts`), for the library of one user. It only reads.
+ * `e2e/lists.spec.mjs` runs it on a library that sorts badly. By hand it is for a real one:
  *
  *   MARGIN_URL=http://127.0.0.1:7879 MARGIN_TOKEN_FILE=file-with-a-session-token node tests/compare-lists.mjs
  */

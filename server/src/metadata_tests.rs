@@ -1,9 +1,8 @@
 //! Metadata that the user edits: the rules of the request, and that no later write of the server replaces it.
 
 use crate::testdb::{TestDb, TestServer};
-use crate::{db, feeds, jobs, net};
+use crate::{db, feeds, net};
 use serde_json::{json, Value};
-use std::time::Duration;
 
 const FIELDS: [&str; 6] = ["title", "author", "site_name", "excerpt", "image_url", "published_at"];
 
@@ -67,22 +66,6 @@ impl Setup {
         self.ok("GET", &format!("/api/documents?q={q}"), json!(null)).await.as_array().unwrap().len()
     }
 
-    /// Runs the worker until no job is left.
-    async fn work(&self) {
-        const WAITING: &str = "SELECT count(*) FROM jobs WHERE status IN ('queued', 'running')";
-        let (stop, stopped) = tokio::sync::watch::channel(false);
-        let worker = tokio::spawn(jobs::run_worker(self.s.state.clone(), jobs::Config::from_env(), stopped));
-        for _ in 0..400 {
-            if self.s.db.count(WAITING).await == 0 {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(30)).await;
-        }
-        stop.send(true).unwrap();
-        worker.await.unwrap();
-        assert_eq!(self.s.db.count(WAITING).await, 0);
-    }
-
     /// The document is ready, with the values of `expected`.
     async fn has(&self, id: &str, expected: &Value) {
         let doc = self.doc(id).await;
@@ -97,7 +80,7 @@ impl Setup {
 async fn each_field_is_saved_and_cleared() {
     let t = setup().await;
     let id = t.save("/a").await;
-    t.work().await;
+    t.s.work().await;
     let first = t.doc(&id).await;
     assert_eq!((&first["title"], &first["author"], &first["edited_fields"]), (&json!("Page title"), &json!("Page Author"), &json!([])));
     assert_eq!((t.found("page+title").await, t.found("page+author").await), (1, 1));
@@ -242,7 +225,7 @@ async fn a_value_as_it_was_found_does_not_count_as_edited() {
     // Undone before the job ran: the job fills the field in.
     let url = format!("{}/a", t.site);
     t.patch(&id, json!({ "title": url, "as_found": ["title"] })).await;
-    t.work().await;
+    t.s.work().await;
     let doc = t.doc(&id).await;
     assert_eq!((&doc["title"], &doc["author"]), (&json!("Page title"), &json!("Mine")));
 }
@@ -259,7 +242,7 @@ async fn reading_a_page_leaves_what_the_user_edited() {
     let empty = json!({ "title": url, "author": "", "site_name": "", "excerpt": "", "image_url": "", "published_at": "" });
     t.patch(&cleared, empty).await;
     let none = t.save("/none").await;
-    t.work().await;
+    t.s.work().await;
     t.has(&all, &mine()).await;
     t.has(&cleared, &json!({ "title": url })).await;
     let page = json!({
@@ -278,12 +261,12 @@ async fn reading_a_page_leaves_what_the_user_edited() {
         }
         t.s.db.run("UPDATE documents SET status = 'failed', error = 'x', content_html = ''").await;
         t.ok("POST", &format!("/api/documents/{all}/retry"), json!(null)).await;
-        t.work().await;
+        t.s.work().await;
         t.has(&all, &mine()).await;
     }
     t.s.db.run("UPDATE documents SET status = 'failed', error = 'x', content_html = ''").await;
     t.ok("POST", "/api/imports/1/retry-failed", json!(null)).await;
-    t.work().await;
+    t.s.work().await;
     t.has(&all, &mine()).await;
 
     // The page comes from the extension after a failure.
@@ -292,7 +275,7 @@ async fn reading_a_page_leaves_what_the_user_edited() {
         format!("<html><head><title>Sent title</title></head><body><article><p>{}</p></article></body></html>", "Sent words. ".repeat(100));
     let sent = t.ok("POST", "/api/documents/html", json!({ "url": url, "title": "Tab title", "html": html })).await;
     assert_eq!((&sent["id"], &sent["title"]), (&json!(cleared), &json!(url)));
-    t.work().await;
+    t.s.work().await;
     t.has(&cleared, &json!({ "title": url })).await;
 }
 
@@ -329,7 +312,7 @@ async fn a_feed_leaves_what_the_user_edited() {
         t.patch(&id, values.clone()).await;
         t.s.db.run("UPDATE documents SET full_text = NULL, word_count = 2").await;
         t.ok("POST", &format!("/api/documents/{id}/full-text"), json!(null)).await;
-        t.work().await;
+        t.s.work().await;
         let doc = t.doc(&id).await;
         assert_eq!(doc["full_text"], "done");
         for f in FIELDS {

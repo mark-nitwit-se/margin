@@ -1,8 +1,8 @@
 import type { Draft } from './drafts';
-import { fileKey, filesOf, toFree, withRoom, type DocumentFile, type FileMark, type FileRow } from './files';
+import { fileKey, filesOf, toFree, withRoom, type DocumentFile, type FileMark, type FileRow } from './files.ts';
 import type { Library } from './lists';
 import type { Problem, Queued } from './queue';
-import { extendLease, mayWrite, Superseded, takeLease, type Kept, type Lease, type OfflineProgress, type PlanRow, type Store, type Tables } from './syncrules';
+import { extendLease, mayWrite, Superseded, takeLease, type Kept, type Lease, type OfflineProgress, type PlanRow, type Store, type Tables } from './syncrules.ts';
 import type { Doc, Highlight, Settings, StoredImage, User } from './types';
 
 /**

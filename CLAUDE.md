@@ -37,13 +37,13 @@ A self-hosted read-later app in the style of Readwise Reader: save links, PDFs a
 | `server/src/db.rs` | Connection, first data, locks, the search index and search queries |
 | `server/src/address.rs` | The key of an address (`url_key`): which addresses are the same page, and the keys for older documents |
 | `server/src/convert.rs` | `margin-server import-sqlite`: copies an old SQLite library into an empty database |
-| `server/src/testdb.rs` | A database schema of its own for each test, and a server on it: `TestServer`, or `Api` with its owner signed in |
+| `server/src/testdb.rs` | A database schema of its own for each test, and a server on it: `TestServer`, or `Api` with its owner signed in. Also what waits for the worker or for a lock |
 | `server/src/fetch.rs` | Fetches the address of a page: HTML up to a limit, or a PDF as it arrives. Says what is a PDF and what is no text, and what an error of a fetch means for the user (`classify_fetch_error`). |
 | `server/src/parser.rs` | Article extraction (dom_smoothie), HTML sanitising (ammonia) with `SafeHtml`, which only the sanitisers make, and `escape` for a text that goes in HTML |
 | `server/src/text.rs` | `text::replace`, the one way to give a document another text |
 | `server/src/hackernews.rs` | A discussion on Hacker News with all its comments, from the HTML of the site. `fixtures/` has the pages of its tests. |
 | `server/src/archive.rs`, `archive_tests.rs` | A copy of a page in a web archive (archive.today, the Wayback Machine): the address of the original, and the HTML of the archived page alone |
-| `server/src/feeds.rs` | RSS and Atom polling |
+| `server/src/feeds.rs`, `feeds_tests.rs` | RSS and Atom polling |
 | `server/src/import.rs` | Import parsers (OPML, Pocket, Instapaper, Raindrop, CSV, text). Pure functions with tests. |
 | `server/src/content.rs` | The content ZIP of a Readwise Reader import: storing, reading and deleting it |
 | `server/src/blobs.rs` | Files (PDFs and images) stored once by the hash of their content, the sweep that deletes unused ones, and the move of old PDFs from `files` |
@@ -139,6 +139,9 @@ A self-hosted read-later app in the style of Readwise Reader: save links, PDFs a
 | `app/src/lib/images.ts` | Puts the stored copies of images in an article |
 | `app/src/lib/modals.ts` | Which dialogs are open, which one is on top, and where the focus goes back to. No browser code. |
 | `app/src/components/` | Screens and widgets. `Reader.svelte` is the reading view: the text, the place, the pages, the selection and the handles. `ReaderPanel.svelte` is its panel (Info and Notebook), `HighlightPopover.svelte` what opens beside a highlight, and `AppearanceMenu.svelte` the menu for how the text looks, which is the menu for everything in a short bar. `Dialog.svelte` is the shell of every dialog. |
+| `app/e2e/` | The browser tests (`pnpm e2e`). `server.mjs` starts a real server with a database of its own, `site.mjs` has the pages and the PDF to save, `test.mjs` the fixtures and how to find a list or a row. |
+| `app/tests/queue-model.mjs` | The server of the queue as a model in memory, and the random sequences of changes, for `queue.test.mjs` and `e2e/queue.spec.mjs` |
+| `docker/test-image.mjs` | Starts an image with Compose and tries the backup scripts on it, for `image-test.yml` and by hand |
 | `app/src-tauri/` | Tauri 2 shell. Thin: plugins only, no app logic. |
 | `extension/` | Chrome extension (Manifest V3, plain JavaScript, no build). `api.js` is the only file that calls the server, `browser.js` the only one that uses `chrome.*`. `popup.html?stub=1` shows the popup in a normal tab. |
 
@@ -154,13 +157,15 @@ cargo clippy --workspace --all-targets -- -D warnings   # lints, 0 warnings expe
 cargo run -p margin-cli -- help                  # the tool, target/debug/margin. Set MARGIN_CONFIG_DIR in tests
 cd app && pnpm dev                               # UI in a browser on :5173
 cd app && pnpm exec svelte-check --tsconfig ./tsconfig.json --fail-on-warnings   # type check (0 errors and 0 warnings expected)
-cd app && pnpm test                              # tests of pure functions in app/src/lib (Node 22.18 or later)
+cd app && pnpm test                              # tests of app/src/lib without a browser (Node 22.18 or later)
+cd app && pnpm e2e                               # the app and the real server in Chromium, needs the Postgres above. It builds both first
+node docker/test-image.mjs margin:<tag>           # starts an image that you built, and tries the backup and the restore on it
 cd app && pnpm tauri build --bundles app         # target/release/bundle/macos/Margin.app
 ```
 
 `.claude/launch.json` defines `margin-server` and `margin-app` for the preview tools, and `scratch-server` and `scratch-site` for tests (see "How to test"). Restart the server after a Rust change; Vite reloads the UI by itself. With no `DATABASE_URL` and no `POSTGRES_*` variable, the server uses the development database (`docker-compose.dev.yml`).
 
-GitHub runs shellcheck, `svelte-check`, `pnpm test`, `pnpm build`, `cargo fmt --check`, clippy and the Rust tests of the server, the shared Markdown and the tool on each push (`.github/workflows/ci.yml`). `image.yml` builds the image for amd64 and arm64, only by hand or for a tag `v*`. Never push such a tag or start that workflow without the owner: it can publish the image. The version of pnpm is `packageManager` in `app/package.json`, that of Rust is in `rust-toolchain.toml` and the `Dockerfile`, and Node and Postgres are in `ci.yml`, the `Dockerfile` and the Compose files. `app/tests/versions.test.mjs` fails if they differ.
+GitHub runs shellcheck, `svelte-check`, `pnpm test`, `pnpm build`, `cargo fmt --check`, clippy, the Rust tests of the server, the shared Markdown and the tool, and `pnpm e2e` on each push (`.github/workflows/ci.yml`). `image-test.yml` builds the image for amd64, starts it with Compose, and makes and restores a backup (`docker/test-image.mjs`), when the Docker files, the scripts, the packages or the migrations change, and once a week. It publishes nothing. `image.yml` builds the image for amd64 and arm64, only by hand or for a tag `v*`. Never push such a tag or start that workflow without the owner: it can publish the image. The version of pnpm is `packageManager` in `app/package.json`, that of Rust is in `rust-toolchain.toml` and the `Dockerfile`, and Node and Postgres are in `ci.yml`, the `Dockerfile` and the Compose files. `app/tests/versions.test.mjs` fails if they differ.
 
 On this machine a hook blocks type checks, tests and builds unless the Bash timeout is 600000. Run them one at a time, never in parallel.
 
@@ -177,12 +182,18 @@ A developer can have their own library and a real installation on the same machi
 ## How to test
 
 - **Server tests** need the dev Postgres. Each test gets a schema of its own (`testdb.rs`), so they run in parallel and leave nothing.
+  - Do not wait with a sleep. `TestServer::work()` runs the worker until no job waits, and `until(sql, n)` until a count is `n`. `TestDb::until_blocked(words)` waits until a statement with these words waits for a lock, and `TestServer::until_turn_is_wanted(&user)` until a request or a job waits for the turn of a user.
+- **Browser tests** (`app/e2e`, Playwright with Chromium, one after the other). Once on a new machine: `pnpm exec playwright install --only-shell chromium` in `app/`. Each test gets its own server, database (`margin_e2e_…` in the dev Postgres) and site, and all of it goes at the end. It builds first, so it replaces `app/dist` and `target/debug/margin-server` (not with `MARGIN_E2E_BUILT=1`). They have the main ways through the app and no more: a rule of a pure function belongs in `app/tests`.
+  - A new test takes `app` (signed in), `margin` (the server: `api`, `sql`, `save`, `down`, `up`) and `site` from `test.mjs`. Find elements by role and label. Wait for what the user sees, or with `until` for what the server has, never for a time. An error in the console or in the page fails each test: what a test causes on purpose goes in `allowed`.
+  - After a failure, `pnpm exec playwright show-trace` with the file that the output names shows each step.
+  - A hard kill (`kill -9`) can leave things. A database: `DROP DATABASE margin_e2e_<random> WITH (FORCE)` in the dev Postgres. A folder `margin-e2e-…` in the temp folder of the system: delete it. A `margin-server` without its test: stop it by its process id, after a look at its port, because the dev server has the same program.
+  - `lists.spec.mjs` runs `compare-lists.mjs` on a library that sorts badly: a new field or sort of a list needs a value there. `queue.spec.mjs` sends the random sequences of `app/tests/queue-model.mjs` to the real server and compares it with the model after each sync: a new kind of change goes in `act` there, and its route in the model.
 - **A feature test by hand** goes on a scratch database, not on the dev library: `CREATE DATABASE margin_scratch` in the dev Postgres container, then start `scratch-server` from `.claude/launch.json` with the preview tools. It listens on 127.0.0.1:7879, keeps its files in `target/scratch/data` (PDFs and images in `blobs` there), and its setup token is `scratch-setup-token`. Afterwards stop the server, drop the database and remove `target/scratch`.
 - **Pages to save in a test** come from a small local HTTP server that you start and stop: `scratch-site` in `.claude/launch.json` serves `target/scratch/site` on 127.0.0.1:8765. This needs `MARGIN_ALLOW_PRIVATE_FETCH=true`, which `scratch-server` sets. Do not fetch real sites in bulk.
 - **The first account.** A server with no users needs the setup. Without `MARGIN_SETUP_TOKEN` it prints a new token in its log at each start.
 - **The UI** is checked in the Browser pane: against the Vite dev server on 5173, or against the built UI that the server serves (build the UI in `app/`, then open the server's own port).
 - **Offline** needs the built UI: `pnpm build` in `app/`, then `http://localhost:7879` of `scratch-server`. Stop `scratch-server` to take the connection away, and start it again to bring it back. Use a tab of your own, because the start reloads the tab of the server. The service worker does not install in the Browser pane on a port that no preview server has.
-- **A container test** uses its own project and image: `docker compose -p margin-test`, the image tag `margin:test`, a `.env` and a data folder in the scratchpad, and a free port. Never the tag `margin:local` or the project `margin`.
+- **A container test**: `node docker/test-image.mjs <image> <port>` tries an image from the start to a restored backup, in a project of its own (`margin-image-test-<random>`, printed at the start) and a folder `margin-image-…` in the temp folder, and removes both, also after Ctrl-C. After a hard kill, or if it says that the clean-up is not complete: `docker compose -p margin-image-test-<random> down --volumes`, then delete the folder (on Linux with `sudo`). Build the image with a tag of your own. A test by hand uses its own project and image: `docker compose -p margin-test`, the image tag `margin:test`, a `.env` and a data folder in the scratchpad, and a free port. Never the tag `margin:local` or the project `margin`.
 - **The desktop app window** cannot be seen by an agent. Build it, say that it is not checked, and add what a person must check to `TODO.md`.
 
 ## How things work
@@ -194,7 +205,7 @@ A developer can have their own library and a real installation on the same machi
 - **Changes that wait.** Every change of a kind in `Change` (`queue.ts`) goes through `canWait` in `api.ts`, which is `run` of `order.ts`. It goes out at once if the server is there and nothing waits, and else in the queue of the copy. So does a change that got no answer, with the time when the user made it. Two changes of one document never overtake each other. A kind may only go in if its request is safe to send twice. An entry has only what the user changed (tags as `add_tags` and `remove_tags`), never a whole row, and is sent without looking at the rows.
   - **What cannot wait** and works on documents that the server chooses, or deletes for good, goes through `after` in `api.ts`: it first sends the changes in its `Scope` (`queue.ts`: kinds, documents), or throws `NOT_YET` or a `StuckError`. Its caller must show the error with `app.error`, which adds the button "Show". Decide the scope for each new route that changes documents, as small as is safe. A new parameter of a list or field of a filter goes in `scopeOfList` too. What only reads is never refused: use `must = false`.
   - **Reads.** The lists are the rows of the last sync with `apply(rows, queue)` on top. While `copy.leads` (something is not sent; an entry that is `sent` only waits for its row) they come from the copy also online (`readLibrary`), except a search: use it for each new read that a waiting change is part of. `copy.ready` says that the copy can answer, and `copy.able` that changes can wait.
-  - **A new kind** needs a case in `enqueue`, `apply`, `requestsOf`, `valuesOf` and `describe`, a look at `needs` (which entries hold up which), one in the random test of `queue.test.mjs`, and a rule in `docs/DECISIONS.md`.
+  - **A new kind** needs a case in `enqueue`, `apply`, `requestsOf`, `valuesOf` and `describe`, a look at `needs` (which entries hold up which), one in the random sequences of `app/tests/queue-model.mjs` (they run against the model and the real server), and a rule in `docs/DECISIONS.md`.
   - **Sending.** One tab sends, under the lock of the sync: pull, send, pull, notes, progress. `round.ts` has this order. A pull that fails does not stop the send, only the notes and the progress. A request that is sent again anyway goes through `sendWhileThere`, which ends it when the app goes away. The time of a change comes from `order.time()`, never from the clock. Notes do not go in the queue: their draft is what waits. An entry that fails while the server is there is `stuck`, and the others go on. What the server refuses, or what is given up (`givesUp`), is a `Problem` with all that the user needs to do it again.
   - An undo that works offline passes `canWait` to `pushUndo`. A new version of the app must read the queue, drafts, problems and progress (`OWN` in `local.ts`) of the one before.
   - A check of metadata on the server is also in `metadataProblem` (`queue.ts`). `server/src/metadata_cases.json` has the cases for both.
@@ -287,7 +298,7 @@ A developer can have their own library and a real installation on the same machi
 
 ## Before you say a change is done
 
-1. `cargo test -p margin-server -p margin-notebook -p margin-cli` passes, `cargo fmt --all -- --check` and clippy are clean, and `svelte-check` reports 0 errors and 0 warnings.
+1. `cargo test -p margin-server -p margin-notebook -p margin-cli` passes, `pnpm test` and `pnpm e2e` pass, `cargo fmt --all -- --check` and clippy are clean, and `svelte-check` reports 0 errors and 0 warnings.
 2. You used the feature in a browser against the running server, not only compiled it.
 3. You say plainly what you did not test. The packaged app window cannot be seen by an agent, so say so.
 

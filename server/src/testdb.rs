@@ -2,17 +2,24 @@
 //! server, so tests can run at the same time and never touch the library in `margin`.
 
 use crate::auth::{self, UserId};
-use crate::{api, db, AppState};
+use crate::{api, db, jobs, AppState};
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use serde_json::{json, Value};
 use sqlx::postgres::{PgConnectOptions, PgPool, PgPoolOptions};
 use sqlx::{AssertSqlSafe, ConnectOptions, Connection, PgConnection};
 use std::str::FromStr;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const DEFAULT_URL: &str = "postgres://margin:margin@127.0.0.1:54329/margin_test";
 const HELP: &str = "The server tests need PostgreSQL. Run: docker compose -f docker-compose.dev.yml up -d --wait";
+
+/// So long a test waits for something before it fails, and the pause between two looks.
+const LIMIT: Duration = Duration::from_secs(30);
+const PAUSE: Duration = Duration::from_millis(10);
+
+/// The jobs that are not done, for `TestServer::until`.
+pub const WAITING: &str = "SELECT count(*) FROM jobs WHERE status IN ('queued', 'running')";
 
 pub struct TestDb {
     pub pool: PgPool,
@@ -99,6 +106,29 @@ impl TestDb {
 
     pub async fn count(&self, sql: &'static str) -> i64 {
         sqlx::query_scalar(sql).fetch_one(&self.pool).await.unwrap_or_else(|e| panic!("{sql}: {e}"))
+    }
+
+    /// Waits until a statement of this test with these words in it waits for a lock that another transaction holds. A pause in
+    /// its place can end before the other side is there, and then the test shows nothing.
+    pub async fn until_blocked(&self, words: &str) {
+        // A connection of its own: those that wait can be all that the pool has.
+        let mut conn = admin().await;
+        let ends = Instant::now() + LIMIT;
+        let blocked = "SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+            WHERE application_name = $1 AND wait_event_type = 'Lock' AND strpos(query, $2) > 0 AND pg_blocking_pids(pid) != '{}')";
+        while !sqlx::query_scalar::<_, bool>(blocked).bind(&self.schema).bind(words).fetch_one(&mut conn).await.unwrap() {
+            if Instant::now() > ends {
+                let now: Vec<String> = sqlx::query_scalar(
+                    "SELECT concat_ws(' ', state, wait_event_type, wait_event, left(query, 200)) FROM pg_stat_activity WHERE application_name = $1",
+                )
+                .bind(&self.schema)
+                .fetch_all(&mut conn)
+                .await
+                .unwrap();
+                panic!("no statement with \"{words}\" waits for a lock. The connections:\n{}", now.join("\n"));
+            }
+            tokio::time::sleep(PAUSE).await;
+        }
     }
 }
 
@@ -213,6 +243,45 @@ impl TestServer {
     pub async fn json(&self, token: Option<&str>, method: &str, path: &str, body: serde_json::Value) -> (u16, serde_json::Value) {
         let (status, text) = self.send(token, method, path, Send::Json(body)).await;
         (status, serde_json::from_str(&text).unwrap_or(serde_json::Value::String(text)))
+    }
+
+    /// Runs the worker until no job waits.
+    pub async fn work(&self) {
+        self.until(WAITING, 0).await;
+    }
+
+    /// Runs the worker until this counts `n`. The waits between the attempts of a job are left out. A job that still runs then
+    /// goes back to the queue, as when the server stops.
+    pub async fn until(&self, sql: &'static str, n: i64) {
+        let (stop, stopped) = tokio::sync::watch::channel(false);
+        let worker = tokio::spawn(jobs::run_worker(self.state.clone(), jobs::Config::from_env(), stopped));
+        let ends = Instant::now() + LIMIT;
+        while self.db.count(sql).await != n && Instant::now() < ends {
+            self.db.run("UPDATE jobs SET run_after = now() WHERE status = 'queued' AND run_after > now()").await;
+            self.state.jobs.notify_one();
+            tokio::time::sleep(PAUSE).await;
+        }
+        stop.send(true).unwrap();
+        worker.await.unwrap();
+        let count = self.db.count(sql).await;
+        if count != n {
+            let jobs: Vec<String> = sqlx::query_scalar(
+                "SELECT concat_ws(' ', status, kind, coalesce(doc_id, feed_id), 'attempts', attempts, error) FROM jobs WHERE status != 'done' ORDER BY id",
+            )
+            .fetch_all(&self.db.pool)
+            .await
+            .unwrap();
+            panic!("{count} and not {n}: {sql}\nThe jobs that are not done:\n{}", jobs.join("\n"));
+        }
+    }
+
+    /// Waits until a request or a job waits for the turn of this user, which the test has (`db::change`).
+    pub async fn until_turn_is_wanted(&self, user: &UserId) {
+        let ends = Instant::now() + LIMIT;
+        while self.state.turns.wanted(user) == 0 {
+            assert!(Instant::now() < ends, "nobody waits for the turn of {}", user.as_str());
+            tokio::time::sleep(PAUSE).await;
+        }
     }
 
     /// A session of a user, without a sign-in.

@@ -297,16 +297,7 @@ async fn readers_find_new_and_old_files() {
         .await
         .unwrap();
     }
-    let (stop, stopped) = tokio::sync::watch::channel(false);
-    let worker = tokio::spawn(jobs::run_worker(t.s.state.clone(), jobs::Config::from_env(), stopped));
-    for _ in 0..200 {
-        if t.s.db.count("SELECT count(*) FROM jobs WHERE status IN ('queued', 'running')").await == 0 {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    stop.send(true).unwrap();
-    worker.await.unwrap();
+    t.s.work().await;
     let ended: Vec<(String, String, Option<String>)> =
         sqlx::query_as("SELECT doc_id, status, error FROM jobs").fetch_all(&t.s.db.pool).await.unwrap();
     for (doc, status, note) in ended {

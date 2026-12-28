@@ -1,31 +1,14 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { apply, atOnce, before, canGo, cleanTags, describe, enqueue, givesUp, markRange, marksWith, mergedReview, metadataProblem, newId, nextSend, nextTime, outcome, problemOf, record, requestsOf, scopeOfBulk, scopeOfList, sendQueue, storedReview, stuck, tagChange, waiting, without } from '../src/lib/queue.ts';
+import { apply, atOnce, before, canGo, cleanTags, describe, enqueue, givesUp, marksWith, mergedReview, metadataProblem, newId, nextSend, outcome, problemOf, record, requestsOf, scopeOfBulk, scopeOfList, sendQueue, stuck, waiting, without } from '../src/lib/queue.ts';
 import { counts, tags as tagList } from '../src/lib/lists.ts';
+import { AT, MINUTE, Refused, Server, Store, change, doc, edit, library, make, mark, move, randomSequence, range, seen, tag, trash, unmark } from './queue-model.mjs';
 
-const AT = '2026-02-01T10:00:00.000Z';
 let ids = 0;
 /** Adds changes one after the other, as a user makes them. */
 const add = (queue, ...changes) => changes.reduce((q, c) => enqueue(q, c, { id: `e${++ids}`, at: AT, title: 'Title' }), queue);
 const tried = (queue) => queue.map((e) => ({ ...e, tried: true }));
-
-const doc = (id, more) => ({
-  id, title: id, author: null, site_name: null, excerpt: null, image_url: null, published_at: null, location: 'inbox', seen: false, note: null, tags: [], edited_fields: [], highlight_count: 0,
-  deleted_at: null, feed_id: null, updated_at: '2026-01-01T00:00:00.000Z', saved_at: '2026-01-01T00:00:00.000Z', reading_progress: 0, word_count: 5, ...more,
-});
-const mark = (id, doc_id, more) => ({ id, doc_id, text: `text ${id}`, note: null, color: 'yellow', tags: [], start_offset: 0, end_offset: 5, page: null, text_page: null, image: null, review: null, created_at: '2026-01-01T00:00:00.000Z', updated_at: '2026-01-01T00:00:00.000Z', ...more });
-const library = (documents, highlights = []) => ({ documents, highlights, feeds: [], views: [] });
-
-const move = (target, from, to) => ({ kind: 'move', target, from, to });
-const tag = (target, from, to) => ({ kind: 'tags', target, ...tagChange(from, to) });
-const trash = (target, trashed) => ({ kind: 'trash', target, trashed });
-const seen = (ids, seen) => ({ kind: 'seen', target: '', ids, seen });
-const make = (target, d, more) => ({ kind: 'highlight', target, doc: d, body: { text: 'words', start_offset: 1, end_offset: 6, ...more } });
-const change = (target, d, more) => ({ kind: 'mark', target, doc: d, quote: 'q', add: [], remove: [], ...more });
-const range = (start_offset, end_offset, text = `words ${start_offset}-${end_offset}`) => ({ start_offset, end_offset, text });
-const unmark = (target, d) => ({ kind: 'unmark', target, doc: d });
-const edit = (target, set, values, edited = [], found = []) => ({ kind: 'metadata', target, set, found, before: { values, edited } });
 
 test('what the lists show for each kind', () => {
   const rows = library([doc('a', { tags: ['old'] }), doc('b', { deleted_at: AT }), doc('c', { highlight_count: 1 }), doc('f', { location: 'feed' })], [mark('h', 'c', { tags: ['x'] }), mark('g', 'c')]);
@@ -200,72 +183,6 @@ test('tags and metadata follow the rules of the server', () => {
 
 // ---------------------------------------------------------------- sending
 
-class Refused extends Error {
-  constructor(status, message = 'No.') {
-    super(message);
-    this.status = status;
-  }
-}
-
-const changeTags = (tags, { add_tags = [], remove_tags = [] }) => cleanTags([...tags.filter((t) => !remove_tags.includes(t)), ...add_tags]);
-
-/** The routes that the queue uses, as `documents.rs` and `highlights.rs` do them. */
-class Server {
-  constructor(rows) {
-    this.documents = new Map(structuredClone(rows.documents).map((d) => [d.id, d]));
-    this.highlights = new Map(structuredClone(rows.highlights).map((h) => [h.id, h]));
-    this.log = [];
-  }
-  rows = () => structuredClone(library([...this.documents.values()], [...this.highlights.values()]));
-  handle({ method, path, body }) {
-    this.log.push(`${method} ${path}`);
-    const [, kind, id, more] = /^\/(documents|highlights)\/([^/]+)(?:\/(\w+))?$/.exec(path);
-    if (id === 'bulk') {
-      for (const d of body.select.ids.map((x) => this.documents.get(x))) if (d && d.deleted_at === null) d.seen = body.action.seen;
-      return;
-    }
-    const row = this[kind].get(id);
-    if (!row) throw new Refused(404, 'not found');
-    if (kind === 'highlights') {
-      if (method === 'DELETE') {
-        this.highlights.delete(id);
-        this.documents.get(row.doc_id).highlight_count--;
-      } else {
-        Object.assign(row, { color: body.color ?? row.color, tags: changeTags(row.tags, body), review: body.review === undefined ? row.review : storedReview(body.review) });
-        if (body.start_offset === undefined && body.end_offset === undefined && body.text === undefined) return;
-        assert.ok(body.end_offset > body.start_offset && body.text && !row.image);
-        Object.assign(row, { start_offset: body.start_offset, end_offset: body.end_offset, text: body.text, text_page: body.text_page ?? null });
-      }
-    } else if (method === 'DELETE') row.deleted_at = AT;
-    else if (more === 'restore') row.deleted_at = null;
-    else if (more === 'highlights') {
-      if (body.feed_text && row.replaced) throw new Refused(409);
-      if (this.highlights.has(body.id)) return;
-      this.highlights.set(body.id, mark(body.id, id, { text: body.text, note: body.note ?? null, color: body.color ?? 'yellow', tags: cleanTags(body.tags ?? []), start_offset: body.start_offset, end_offset: body.end_offset, page: body.page ?? null, text_page: body.text_page ?? null, image: body.image ?? null, review: storedReview(body.review) }));
-      row.highlight_count++;
-    } else {
-      if (body.location) Object.assign(row, { location: body.location, seen: true });
-      row.tags = changeTags(row.tags, body);
-      for (const f of ['title', 'author']) {
-        if (body[f] === undefined) continue;
-        row[f] = body[f].trim() || null;
-        row.edited_fields = [...row.edited_fields.filter((x) => x !== f), ...(body.as_found.includes(f) ? [] : [f])];
-      }
-    }
-  }
-}
-
-/** A queue in memory. `rows` are those of the last sync. */
-class Store {
-  problems = [];
-  constructor(rows, queue) {
-    [this.library, this.entries] = [rows, queue];
-  }
-  queue = async () => this.entries;
-  change = async (f) => (this.entries = f(this.entries));
-  refused = async (e, status, message) => this.problems.push(problemOf(e, status, message));
-}
-
 /** Sends the queue. `there`: the server is there when a request gets no answer. */
 let clock = Date.parse('2026-03-01T00:00:00Z');
 const run = (store, request, { there = false, mayGo = () => true } = {}) => sendQueue(store, { request, isThere: async () => there, mayGo, now: () => clock });
@@ -318,7 +235,6 @@ test('no answer keeps everything, a refusal is told and the rest goes on', async
   assert.deepEqual([s.documents.get('a').location, s.documents.get('b').tags, waiting(store.entries)], ['later', ['x'], []]);
 });
 
-const MINUTE = 60_000;
 
 test('one change that never gets through does not hold up the others, and is told in the end', async () => {
   const rows = library([doc('a'), doc('b')]);
@@ -504,86 +420,12 @@ test('many items are marked in parts', () => {
   assert.deepEqual(requestsOf(e).map((r) => r.body.select.ids.length), [1000, 1000, 500]);
 });
 
-/** Numbers that are the same in each run. */
-function random(seed) {
-  return (n) => {
-    seed = (seed * 1103515245 + 12345) & 0x7fffffff;
-    return (seed >> 8) % n;
-  };
-}
-
-/** Without the times, which are those of the server after the send. */
-const plain = ({ documents, highlights }) => ({
-  documents: documents.map(({ updated_at, deleted_at, edited_fields, ...d }) => ({ ...d, trashed: deleted_at !== null, edited: [...edited_fields].sort() })).sort((a, b) => (a.id < b.id ? -1 : 1)),
-  highlights: highlights.map(({ created_at, updated_at, ...h }) => h).sort((a, b) => (a.id < b.id ? -1 : 1)),
-});
-
 test('what the lists showed offline is what the server has after the send, in 2000 random sequences', async () => {
   for (let seed = 1; seed <= 2000; seed++) {
-    const n = random(seed);
-    const pick = (list) => list[n(list.length)];
-    const rows = library(
-      ['a', 'b', 'c', 'd'].map((id) => doc(id, { location: pick(['inbox', 'feed']), seen: !n(2), tags: n(2) ? ['x'] : [], highlight_count: id === 'a' ? 2 : 0, edited_fields: n(2) ? ['title'] : [] })),
-      [mark('h1', 'a', { tags: ['x'] }), mark('h2', 'a')],
-    );
-    const s = new Server(rows);
-    const store = new Store(rows, []);
-    let made = 0;
-    // The clock of the device jumps, also back, and a new start of the app forgets the last time.
-    let [time, last] = [Date.parse(AT), 0];
-    const act = () => {
-      const shown = apply(store.library, store.entries);
-      const d = pick(shown.documents);
-      const h = shown.highlights.length ? pick(shown.highlights) : null;
-      const tags = (from) => (from.includes('x') ? from.filter((t) => t !== 'x') : pick([[...from, 'x'], [...from, 'y'], []]));
-      const all = [
-        () => move(d.id, d.location, pick(['inbox', 'later', 'archive', 'feed'].filter((l) => l !== d.location))),
-        () => tag(d.id, d.tags, tags(d.tags)),
-        () => trash(d.id, d.deleted_at === null),
-        // The server marks nothing in the Trash. One case is left out: out of the Trash, seen, and into it again, all offline.
-        () => d.deleted_at === null && s.documents.get(d.id).deleted_at === null && seen([d.id], !d.seen),
-        () => edit(d.id, { title: pick(['T', 'U', d.id]) }, { title: d.title }, d.edited_fields, n(2) ? ['title'] : []),
-        () => make(`${seed}-${made++}`, d.id, { tags: n(2) ? ['x'] : [], ...pick([{}, { text_page: 2 }, { end_offset: 1, image: 'https://a.test/i' }]) }),
-        () => h && change(h.id, h.doc_id, { color: pick(['blue', 'yellow']), from: h.color }),
-        () => h && { ...change(h.id, h.doc_id), ...tagChange(h.tags, tags(h.tags)) },
-        () => h && !h.image && change(h.id, h.doc_id, { range: { ...range(n(3), 5 + n(2)), ...(n(2) && { text_page: 1 + n(2) }) }, fromRange: markRange(h) }),
-        () => h && !h.image && n(2) && change(h.id, h.doc_id, { range: range(1, 6, 'words'), fromRange: markRange(h), color: 'pink', from: h.color }),
-        () => h && change(h.id, h.doc_id, { review: pick(['often', 'normal', 'never']), fromReview: h.review ?? 'normal' }),
-        () => h && unmark(h.id, h.doc_id),
-      ];
-      const c = pick(all)();
-      if (!c) return;
-      time += pick([0, 5, 60_000, -7_200_000, 86_400_000]);
-      last = nextTime(time, n(5) ? last : 0, store.entries);
-      store.entries = enqueue(store.entries, c, { id: `e${++ids}`, at: new Date(last).toISOString(), title: 'Title' });
-    };
-    // Some changes, a send in which answers and requests get lost, more changes, and so on.
-    for (let round = 0; round < 3; round++) {
-      for (let i = n(12); i > 0; i--) act();
-      const there = !n(2);
-      await run(store, async (r) => {
-        const luck = n(10);
-        if (luck === 0) throw new Refused(0);
-        if (luck === 3) throw new Refused(500);
-        s.handle(r);
-        if (luck === 1) throw new Refused(0);
-        if (luck === 2) act();
-      }, { there });
-      clock += n(2) * 6 * MINUTE;
-      if (n(2)) {
-        // A sync brings the rows, and what was sent before it leaves.
-        const sent = new Set(store.entries.filter((e) => e.sent).map((e) => e.id));
-        store.library = s.rows();
-        store.entries = store.entries.filter((e) => !sent.has(e.id));
-      }
-    }
-    const shown = plain(apply(store.library, store.entries));
-    clock += 6 * MINUTE;
-    await run(store, async (r) => s.handle(r));
-    assert.deepEqual(plain(s.rows()), shown, `seed ${seed}`);
-    assert.deepEqual(store.problems, []);
-    // The entries that were sent change nothing on the new rows.
-    assert.deepEqual(plain(apply(s.rows(), store.entries)), shown, `seed ${seed}, after the sync`);
+    await randomSequence(seed, (rows) => {
+      const model = new Server(rows);
+      return { model, handle: async (r) => model.handle(r), rows: async () => model.rows() };
+    });
   }
 });
 

@@ -272,48 +272,5 @@ pub async fn refresh(state: &AppState, user: Option<&UserId>) -> usize {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use axum::body::{Body, Bytes};
-    use axum::routing::get;
-    use axum::Router;
-
-    #[test]
-    fn the_text_of_a_database_error_is_not_for_the_user() {
-        assert_eq!(error_text(&sqlx::Error::PoolTimedOut.into()), "Margin had a problem with its database.");
-        assert_eq!(error_text(&anyhow::anyhow!("no feed here")), "no feed here");
-    }
-
-    #[tokio::test]
-    async fn a_feed_has_a_limit() {
-        // Valid, and as long as it says.
-        let feed = |size: usize| {
-            let (start, end) = ("<rss version=\"2.0\"><channel><title>Long</title><!--", "--></channel></rss>");
-            format!("{start}{}{end}", "x".repeat(size - start.len() - end.len()))
-        };
-        // Without a length and without an end: only a reader that stops gives an answer.
-        let endless = || async {
-            Body::from_stream(futures_util::stream::repeat_with(|| Ok::<_, std::io::Error>(Bytes::from_static(&[b'x'; 64 * 1024]))))
-        };
-        let site = Router::new()
-            .route("/fits", get(move || async move { feed(fetch::MAX_FEED) }))
-            .route("/over", get(move || async move { feed(fetch::MAX_FEED + 1) }))
-            .route("/endless", get(endless))
-            .route(
-                "/page",
-                get(|| async { r#"<html><head><link rel="alternate" type="application/rss+xml" href="/endless"></head></html>"# }),
-            );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = format!("http://{}", listener.local_addr().unwrap());
-        tokio::spawn(async move { axum::serve(listener, site).await });
-
-        let http = Fetcher::new(true).unwrap();
-        assert_eq!(feed_title(&fetch_feed(&http, &format!("{address}/fits")).await.unwrap().1, "x"), "Long");
-        for path in ["over", "endless", "page"] {
-            let e = fetch_feed(&http, &format!("{address}/{path}")).await.expect_err(path);
-            assert_eq!(error_text(&e), "What is at this address is too large for a feed. Margin reads feeds up to 10 MB.", "{path}");
-            // A job says the same, and does not try again.
-            assert_eq!(fetch::classify_fetch_error(&e), (error_text(&e), false));
-        }
-    }
-}
+#[path = "feeds_tests.rs"]
+mod tests;

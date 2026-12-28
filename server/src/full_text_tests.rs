@@ -1,10 +1,10 @@
 //! The full article of feed items, from the request to the text that the user reads.
 
 use crate::auth::UserId;
-use crate::testdb::{TestDb, TestServer};
+use crate::testdb::{TestDb, TestServer, WAITING};
 use crate::{db, full_text, jobs, net};
 use serde_json::{json, Value};
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
 struct Setup {
@@ -13,6 +13,8 @@ struct Setup {
     site: String,
     /// The paths that the site was asked for.
     asked: Arc<Mutex<Vec<String>>>,
+    /// Each message lets the page `/slow` answer once.
+    slow: mpsc::Sender<()>,
 }
 
 fn article(words: usize, more: &str) -> Vec<u8> {
@@ -26,13 +28,15 @@ fn article(words: usize, more: &str) -> Vec<u8> {
 async fn setup() -> Setup {
     let asked = Arc::new(Mutex::new(vec![]));
     let log = asked.clone();
+    let (slow, gate) = mpsc::channel();
+    let gate = Mutex::new(gate);
     let port = net::tests::raw_site(move |head| {
         let path = head.split_whitespace().nth(1).unwrap().to_string();
         log.lock().unwrap().push(path.clone());
         match path.as_str() {
             "/long" => article(600, "<img src=\"/new.png\"><script>alert(1)</script>"),
             "/slow" => {
-                tokio::task::block_in_place(|| std::thread::sleep(Duration::from_millis(700)));
+                tokio::task::block_in_place(|| gate.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap());
                 article(600, "")
             }
             "/stub" => article(100, ""),
@@ -50,12 +54,11 @@ async fn setup() -> Setup {
     .await;
     let s = TestServer::new(TestDb::new().await);
     let token = s.session(&s.db.user("a").await).await;
-    Setup { s, token, site: format!("http://127.0.0.1:{port}"), asked }
+    Setup { s, token, site: format!("http://127.0.0.1:{port}"), asked, slow }
 }
 
 const TEXT_JOBS: &str = "SELECT count(*) FROM jobs WHERE kind = 'fetch_full_text'";
 const IMAGE_JOBS: &str = "SELECT count(*) FROM jobs WHERE kind = 'fetch_images'";
-const WAITING: &str = "SELECT count(*) FROM jobs WHERE status IN ('queued', 'running')";
 
 impl Setup {
     /// An item in the Feed with a text of `words` words and an image. `url` can be a path of the site.
@@ -75,23 +78,6 @@ impl Setup {
         .await
         .unwrap();
         db::index_doc(&mut self.s.db.pool.acquire().await.unwrap(), id, "Title of the feed", None, &text).await.unwrap();
-    }
-
-    /// Runs the worker until no job is left. The waits between attempts are left out.
-    async fn work(&self) {
-        let (stop, stopped) = tokio::sync::watch::channel(false);
-        let worker = tokio::spawn(jobs::run_worker(self.s.state.clone(), jobs::Config::from_env(), stopped));
-        for _ in 0..600 {
-            if self.s.db.count(WAITING).await == 0 {
-                break;
-            }
-            self.s.db.run("UPDATE jobs SET run_after = now() WHERE status = 'queued' AND run_after > now()").await;
-            self.s.state.jobs.notify_one();
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        stop.send(true).unwrap();
-        worker.await.unwrap();
-        assert_eq!(self.s.db.count(WAITING).await, 0);
     }
 
     async fn call(&self, method: &str, path: &str, body: Value) -> Value {
@@ -152,7 +138,7 @@ async fn a_summary_is_replaced_by_its_page() {
     assert_eq!((&waiting["status"], &waiting["word_count"]), (&json!("ready"), &json!(20)));
     assert_eq!((t.found("zebra").await, t.found("short").await), (0, 1));
     t.s.db.run("UPDATE documents SET summary = 'Of the job', organized_at = now(), organize_version = 1 WHERE id = 'one'").await;
-    t.work().await;
+    t.s.work().await;
 
     // What a job said about the text of the feed stays until it has read the page.
     assert_eq!(t.s.db.count("SELECT count(*) FROM documents WHERE id = 'one' AND summary = 'Of the job' AND organized_at IS NULL AND organize_version IS NULL").await, 1);
@@ -182,7 +168,7 @@ async fn a_page_that_is_not_better_is_not_used() {
         t.item(id, path, words).await;
         assert_eq!(t.ask(id).await, "pending");
     }
-    t.work().await;
+    t.s.work().await;
     for id in ["full", "stub", "same", "binary"] {
         t.has_feed_text(id, "kept").await;
         assert_eq!(t.ask(id).await, "kept");
@@ -233,7 +219,7 @@ async fn a_failure_leaves_the_document_ready() {
     t.item("busy", "/busy", 20).await;
     t.ask("gone").await;
     t.ask("busy").await;
-    t.work().await;
+    t.s.work().await;
     t.has_feed_text("gone", "failed").await;
     t.has_feed_text("busy", "failed").await;
     // Only a failure that can pass is tried again.
@@ -247,7 +233,7 @@ async fn a_failure_leaves_the_document_ready() {
     assert_eq!(t.call("POST", "/api/documents/gone/full-text?retry=true", json!(null)).await["full_text"], "pending");
     assert_eq!(t.call("POST", "/api/documents/gone/full-text?retry=true", json!(null)).await["full_text"], "pending");
     assert_eq!(t.s.db.count(TEXT_JOBS).await, 3);
-    t.work().await;
+    t.s.work().await;
     assert_eq!(t.doc("gone").await["full_text"], "done");
 }
 
@@ -258,7 +244,7 @@ async fn a_text_with_highlights_never_changes() {
     t.item("before", "/long", 20).await;
     t.ask("before").await;
     assert_eq!(t.highlight("before", true).await.0, 200);
-    t.work().await;
+    t.s.work().await;
     assert_eq!(t.asked("/long"), 0);
 
     // While the page is on its way.
@@ -269,8 +255,9 @@ async fn a_text_with_highlights_never_changes() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         assert_eq!(t.highlight("during", true).await.0, 200);
+        t.slow.send(()).unwrap();
     };
-    tokio::join!(t.work(), mark);
+    tokio::join!(t.s.work(), mark);
     assert_eq!(t.asked("/slow"), 1);
 
     for id in ["before", "during"] {
@@ -291,12 +278,12 @@ async fn a_highlight_that_has_the_turn_comes_first() {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         let mut tx = db::change(&t.s.state, &UserId::from("a")).await.unwrap();
-        // The page comes after 0.7 seconds, and the job waits for a second.
-        tokio::time::sleep(Duration::from_millis(1000)).await;
+        t.slow.send(()).unwrap();
+        t.s.until_turn_is_wanted(&"a".into()).await;
         sqlx::query("INSERT INTO highlights (id, doc_id, text, start_offset, end_offset, created_at, updated_at) VALUES ('h', 'one', 'short', 0, 5, now(), now())").execute(&mut *tx).await.unwrap();
         tx.commit().await.unwrap();
     };
-    tokio::join!(t.work(), highlight);
+    tokio::join!(t.s.work(), highlight);
     assert_eq!(t.asked("/slow"), 1);
     t.has_feed_text("one", "kept").await;
 }
@@ -312,13 +299,10 @@ async fn a_highlight_that_holds_the_lock_comes_first() {
     jobs::lock_title(&mut tx, "one").await.unwrap();
     sqlx::query("INSERT INTO highlights (id, doc_id, text, start_offset, end_offset, created_at, updated_at) VALUES ('h', 'one', 'short', 0, 5, now(), now())").execute(&mut *tx).await.unwrap();
     let commit = async {
-        while t.s.db.count("SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%FROM sync_state%' AND pg_blocking_pids(pid) != '{}'
-            AND application_name = current_setting('application_name')").await == 0 {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        t.s.db.until_blocked("FROM sync_state").await;
         tx.commit().await.unwrap();
     };
-    tokio::join!(t.work(), commit);
+    tokio::join!(t.s.work(), commit);
     assert_eq!(t.asked("/long"), 1);
     t.has_feed_text("one", "kept").await;
 }
@@ -332,13 +316,10 @@ async fn a_locked_document_is_waited_for() {
     let mut tx = t.s.db.pool.begin().await.unwrap();
     jobs::lock_title(&mut tx, "one").await.unwrap();
     let commit = async {
-        while t.s.db.count("SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%word_count, deleted_at IS NOT NULL%' AND pg_blocking_pids(pid) != '{}'
-            AND application_name = current_setting('application_name')").await == 0 {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        t.s.db.until_blocked("word_count, deleted_at IS NOT NULL").await;
         tx.commit().await.unwrap();
     };
-    tokio::join!(t.work(), commit);
+    tokio::join!(t.s.work(), commit);
     assert_eq!(t.asked("/long"), 1);
     assert_eq!(t.doc("one").await["full_text"], "done");
 }
@@ -349,7 +330,7 @@ async fn a_client_with_the_old_text_changes_nothing() {
     let t = setup().await;
     t.item("one", "/long", 20).await;
     t.ask("one").await;
-    t.work().await;
+    t.s.work().await;
     let (status, v) = t.highlight("one", true).await;
     assert_eq!((status, v["error"].as_str().unwrap().contains("full article")), (409, true));
     t.call("PATCH", "/api/documents/one", json!({ "reading_progress": 0.7, "furthest_here": true, "feed_text": true })).await;
@@ -382,7 +363,7 @@ async fn a_move_to_the_library_asks_and_the_images_come_after() {
     // The button for older articles does not add them either.
     assert_eq!(t.call("GET", "/api/images/missing", json!(null)).await["documents"], 0);
     assert_eq!(t.call("POST", "/api/images/missing", json!(null)).await["queued"], 0);
-    t.work().await;
+    t.s.work().await;
     assert_eq!(t.s.db.count("SELECT count(*) FROM jobs i JOIN jobs f ON f.doc_id = i.doc_id AND f.kind = 'fetch_full_text' WHERE i.kind = 'fetch_images' AND i.id > f.id AND i.started_at >= f.finished_at AND i.priority = 2").await, 3);
     assert_eq!(t.s.db.count(IMAGE_JOBS).await, 3);
     for (id, image) in [("done", "/new.png"), ("kept", "/old.png"), ("failed", "/old.png")] {
@@ -400,7 +381,7 @@ async fn a_move_to_the_library_asks_and_the_images_come_after() {
     // The page comes after all: the images of the old text make place for those of the new one.
     sqlx::query("UPDATE documents SET url = $1 WHERE id = 'failed'").bind(format!("{}/long", t.site)).execute(&t.s.db.pool).await.unwrap();
     t.call("POST", "/api/documents/failed/full-text?retry=true", json!(null)).await;
-    t.work().await;
+    t.s.work().await;
     let d = t.doc("failed").await;
     assert_eq!(
         (&d["full_text"], &d["images"][0]["url"], d["images"].as_array().unwrap().len()),
@@ -423,7 +404,7 @@ async fn a_bulk_move_has_a_low_priority() {
     // This one keeps its text, so its images do not have to wait.
     assert_eq!(t.s.db.count("SELECT count(*) FROM jobs WHERE kind = 'fetch_images' AND doc_id = 'marked' AND priority = 12").await, 1);
     assert_eq!(t.s.db.count("SELECT count(*) FROM jobs").await, 3);
-    t.work().await;
+    t.s.work().await;
     assert_eq!(t.s.db.count("SELECT count(*) FROM jobs WHERE kind = 'fetch_images' AND priority = 12 AND status = 'done'").await, 3);
 }
 
@@ -437,12 +418,12 @@ async fn a_document_in_the_trash_is_asked_again_after_a_restore() {
     for id in ["library", "feed"] {
         t.call("DELETE", &format!("/api/documents/{id}"), json!(null)).await;
     }
-    t.work().await;
+    t.s.work().await;
     assert_eq!((t.asked("/long"), t.s.db.count(IMAGE_JOBS).await), (0, 0));
     for (id, state) in [("library", json!("pending")), ("feed", json!(null))] {
         assert_eq!(t.call("POST", &format!("/api/documents/{id}/restore"), json!(null)).await["full_text"], state);
     }
-    t.work().await;
+    t.s.work().await;
     assert_eq!((t.doc("library").await["full_text"].clone(), t.s.db.count(IMAGE_JOBS).await), (json!("done"), 1));
     // The item in the Feed waits until someone opens it.
     assert_eq!(t.ask("feed").await, "pending");
@@ -468,7 +449,7 @@ async fn nothing_waits_for_ever_after_a_restart() {
         assert_eq!(full_text::settle_lost(conn).await.unwrap(), 0);
     }
     assert_eq!(t.s.db.count(IMAGE_JOBS).await, 1);
-    t.work().await;
+    t.s.work().await;
     for (id, state) in [("running", "done"), ("queued", "done"), ("lost", "failed"), ("saved", "failed")] {
         assert_eq!(t.doc(id).await["full_text"], state, "{id}");
     }

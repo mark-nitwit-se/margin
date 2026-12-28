@@ -1,7 +1,7 @@
 //! Pages from a web archive, from the save to the document: which address it has, which one it was read from, and when it stays as it is.
 
 use crate::archive::tests::{CAPTCHA, PAGE};
-use crate::testdb::{TestDb, TestServer};
+use crate::testdb::{TestDb, TestServer, WAITING};
 use crate::{address, jobs, net};
 use serde_json::{json, Value};
 use std::future::Future;
@@ -9,7 +9,6 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-const WAITING: &str = "SELECT count(*) FROM jobs WHERE status IN ('queued', 'running')";
 const DOCS: &str = "SELECT count(*) FROM documents";
 
 /// The original in the fixture.
@@ -94,23 +93,6 @@ fn html_of(url: &str) -> String {
 }
 
 impl Setup {
-    /// Runs the worker until no job is left. The waits between attempts are left out.
-    async fn work(&self) {
-        let (stop, stopped) = tokio::sync::watch::channel(false);
-        let worker = tokio::spawn(jobs::run_worker(self.s.state.clone(), jobs::Config::from_env(), stopped));
-        for _ in 0..600 {
-            if self.s.db.count(WAITING).await == 0 {
-                break;
-            }
-            self.s.db.run("UPDATE jobs SET run_after = now() WHERE status = 'queued' AND run_after > now()").await;
-            self.s.state.jobs.notify_one();
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        stop.send(true).unwrap();
-        worker.await.unwrap();
-        assert_eq!(self.s.db.count(WAITING).await, 0);
-    }
-
     async fn call(&self, method: &str, path: &str, body: Value) -> Value {
         let (status, v) = self.s.json(Some(&self.session), method, path, body).await;
         assert_eq!(status, 200, "{method} {path}: {v}");
@@ -130,7 +112,7 @@ impl Setup {
 
     async fn save(&self, way: Way, url: &str) {
         self.send(way, url, &html_of(url)).await;
-        self.work().await;
+        self.s.work().await;
     }
 
     /// A document that is there already.
@@ -288,11 +270,11 @@ async fn a_captcha_is_no_page() {
     let id = t.doc().await["id"].as_str().unwrap().to_string();
     let retry = format!("/api/documents/{id}/retry");
     t.call("POST", &retry, json!(null)).await;
-    t.work().await;
+    t.s.work().await;
     assert_eq!(t.doc().await["status"], "failed");
     t.closed.store(false, Relaxed);
     t.call("POST", &retry, json!(null)).await;
-    t.work().await;
+    t.s.work().await;
     assert_eq!(addresses(&t.doc().await), (Some(ORIGINAL), Some(LONG)));
 
     // The browser or the phone sends the page of a document that failed.
@@ -310,7 +292,7 @@ async fn a_captcha_is_no_page() {
         t.s.db.run("DELETE FROM documents").await;
         for _ in 0..2 {
             t.send(way, SHORT, CAPTCHA).await;
-            t.work().await;
+            t.s.work().await;
             let doc = t.doc().await;
             assert_eq!((&doc["status"], addresses(&doc)), (&json!("failed"), (Some(SHORT), None)), "{way:?}");
             assert_eq!(doc["error"], "This page of the archive has no archived article in it. If it showed a captcha, pass it in your browser and save the page again.");
@@ -328,7 +310,7 @@ async fn a_captcha_is_no_page() {
             t.has("a", "mine", ORIGINAL, "archive", false).await;
         }
         let first = t.send(Way::TokenPage, SHORT, PAGE).await;
-        t.work().await;
+        t.s.work().await;
         let before = t.call("GET", "/api/sync", json!(null)).await;
         assert_eq!(t.send(Way::TokenPage, SHORT, CAPTCHA).await, first);
         assert_eq!(t.s.db.count(WAITING).await, 0);
@@ -344,7 +326,7 @@ async fn an_original_that_is_none() {
     for bad in ["https://archive.is/abcde", "https://web.archive.org/web/2020/https://e.example.com/", "ftp://journal.example.com/a"] {
         t.s.db.run("DELETE FROM documents").await;
         t.send(Way::Page, SHORT, &PAGE.replace(ORIGINAL, bad)).await;
-        t.work().await;
+        t.s.work().await;
         let doc = t.doc().await;
         assert_eq!((&doc["status"], addresses(&doc)), (&json!("ready"), (Some(SHORT), None)), "{bad}");
     }
@@ -355,7 +337,7 @@ async fn what_the_user_changed_before_the_page_was_read() {
     let t = setup().await;
     let id = t.send(Way::Page, SHORT, PAGE).await["id"].as_str().unwrap().to_string();
     t.call("PATCH", &format!("/api/documents/{id}"), json!({ "site_name": "My name for it", "title": "My title" })).await;
-    t.work().await;
+    t.s.work().await;
     let doc = t.doc().await;
     assert_eq!(
         (&doc["site_name"], &doc["title"], addresses(&doc)),
@@ -370,7 +352,7 @@ async fn what_the_user_changed_before_the_page_was_read() {
         &PAGE.replace("<title>Reading a tide table &amp; a chart</title>", "").replace("<h1", "<p").replace("</h1>", "</p>"),
     )
     .await;
-    t.work().await;
+    t.s.work().await;
     assert_eq!(t.doc().await["title"], ORIGINAL);
 }
 
@@ -382,7 +364,7 @@ async fn an_item_of_a_feed_keeps_its_address() {
     // No item has this one. If it had, it would not be that of the new text.
     t.s.db.run("UPDATE documents SET read_from = 'x', read_from_key = 'x'").await;
     t.call("POST", "/api/documents/item/full-text", json!(null)).await;
-    t.work().await;
+    t.s.work().await;
     assert_eq!(t.s.db.count("SELECT count(*) FROM documents WHERE read_from_key IS NOT NULL").await, 0);
     let doc = t.doc().await;
     assert_eq!((&doc["full_text"], addresses(&doc)), (&json!("done"), (Some(SHORT), None)), "{doc}");
@@ -393,7 +375,7 @@ async fn an_item_of_a_feed_keeps_its_address() {
     t.closed.store(true, Relaxed);
     t.has("a", "item", SHORT, "feed", false).await;
     t.call("POST", "/api/documents/item/full-text", json!(null)).await;
-    t.work().await;
+    t.s.work().await;
     let doc = t.doc().await;
     assert_eq!((&doc["full_text"], &doc["status"], &doc["content_html"]), (&json!("failed"), &json!("ready"), &json!("<p>My text</p>")));
 }
@@ -414,7 +396,7 @@ async fn a_sync_brings_both_addresses() {
     let id = t.send(Way::Page, SHORT, PAGE).await["id"].clone();
     let first = t.call("GET", "/api/sync", json!(null)).await;
     assert_eq!(addresses(&first["documents"][0]), (Some(SHORT), None));
-    t.work().await;
+    t.s.work().await;
     let next = t.call("GET", &format!("/api/sync?since={}", first["upto"]), json!(null)).await;
     let row = &next["documents"][0];
     assert_eq!((&row["id"], addresses(row)), (&id, (Some(ORIGINAL), Some(SHORT))), "{next}");
@@ -513,12 +495,12 @@ async fn an_original_is_given_once() {
         };
         if round % 2 == 0 {
             both_at_once(&t, one_job(another_server(&t)), save).await;
-            t.work().await;
+            t.s.work().await;
             // The save found the document under its new address.
             assert_eq!(live().await, [is(ORIGINAL, Some(SHORT))], "round {round}");
         } else {
             both_at_once(&t, save, one_job(another_server(&t))).await;
-            t.work().await;
+            t.s.work().await;
             assert_eq!(live().await, [is(SHORT, None), is(ORIGINAL, None)], "round {round}");
         }
 
@@ -528,7 +510,7 @@ async fn an_original_is_given_once() {
         t.send(Way::Page, SHORT, PAGE).await;
         t.send(Way::Page, LONG, PAGE).await;
         both_at_once(&t, one_job(another_server(&t)), one_job(another_server(&t))).await;
-        t.work().await;
+        t.s.work().await;
         let found = live().await;
         assert!(
             found == [is(LONG, None), is(ORIGINAL, Some(SHORT))] || found == [is(SHORT, None), is(ORIGINAL, Some(LONG))],
@@ -541,7 +523,7 @@ async fn an_original_is_given_once() {
         t.send(Way::Page, SHORT, PAGE).await;
         t.send(Way::Page, LONG, PAGE).await;
         both_at_once(&t, one_job(another_server(&t)), one_job(another_server(&t))).await;
-        t.work().await;
+        t.s.work().await;
         let filled: (String, Option<String>, String, String) =
             sqlx::query_as("SELECT status, read_from, note, location FROM documents WHERE id = 'mine'")
                 .fetch_one(&t.s.db.pool)
@@ -593,7 +575,7 @@ async fn a_copy_fills_in_an_original_that_failed() {
             let placeholder: String =
                 sqlx::query_scalar("SELECT id FROM documents WHERE id != 'mine'").fetch_one(&t.s.db.pool).await.unwrap();
             let first = t.call("GET", "/api/sync", json!(null)).await;
-            t.work().await;
+            t.s.work().await;
             is_filled(&t, url, &what).await;
             assert_eq!((t.s.db.count(TAGS).await, t.s.db.count(AT_THE_TOP).await), (2, 1), "{what}");
             assert_eq!(sent == json!({ "saved": true }), way == Way::TokenPage);
@@ -660,7 +642,7 @@ async fn a_copy_that_does_not_fill_in_the_original() {
         t.s.db.run(change).await;
         let mine = "SELECT to_jsonb(d) - 'rev' FROM documents d WHERE id = 'mine'";
         let before: Value = sqlx::query_scalar(mine).fetch_one(&t.s.db.pool).await.unwrap();
-        t.work().await;
+        t.s.work().await;
         assert_eq!(sqlx::query_scalar::<_, Value>(mine).fetch_one(&t.s.db.pool).await.unwrap(), before, "{why}");
         let found: Vec<(String, Option<String>)> = sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT url, read_from FROM documents WHERE {copy}"))).fetch_all(&t.s.db.pool).await.unwrap();
         let want = if swapped { (ORIGINAL.to_string(), Some(SHORT.to_string())) } else { (SHORT.to_string(), None) };
@@ -678,7 +660,7 @@ async fn a_copy_that_does_not_fill_in_the_original() {
     failed_original(&t).await;
     t.has("a", "item", SHORT, "feed", false).await;
     t.call("POST", "/api/documents/item/full-text", json!(null)).await;
-    t.work().await;
+    t.s.work().await;
     assert_eq!(t.s.db.count("SELECT count(*) FROM documents WHERE (id = 'mine' AND status = 'failed') OR (id = 'item' AND full_text = 'done' AND read_from IS NULL)").await, 2);
 }
 
@@ -695,7 +677,7 @@ async fn a_copy_that_failed_before_fills_in_the_original() {
         t.closed.store(false, Relaxed);
         if way == Way::Link {
             t.call("POST", &format!("/api/documents/{}/retry", copy["id"].as_str().unwrap()), json!(null)).await;
-            t.work().await;
+            t.s.work().await;
         } else {
             t.save(way, SHORT).await;
         }
@@ -737,7 +719,7 @@ async fn what_the_filled_original_keeps() {
             let (status, _) =
                 t.s.json(Some(token), "POST", "/api/documents/html", json!({ "url": SHORT, "html": page, "title": given })).await;
             assert_eq!(status, 200);
-            t.work().await;
+            t.s.work().await;
             assert_eq!((title().await, t.s.db.count(DOCS).await), (json!(want), 1), "{way:?}");
         }
     }
@@ -745,7 +727,7 @@ async fn what_the_filled_original_keeps() {
     failed_original(&t).await;
     let (status, _) = t.s.json(Some(&t.phone), "POST", "/api/documents", json!({ "url": SHORT, "tags": ["new"] })).await;
     assert_eq!(status, 200);
-    t.work().await;
+    t.s.work().await;
     is_filled(&t, SHORT, "link from a token").await;
     assert_eq!(t.s.db.count(TAGS).await, 2);
 
@@ -753,7 +735,7 @@ async fn what_the_filled_original_keeps() {
     failed_original(&t).await;
     t.send(Way::Page, SHORT, PAGE).await;
     t.s.db.run("WITH i AS (INSERT INTO imports (user_id, format, created_at) VALUES ('a', 'text', now()) RETURNING id) UPDATE documents SET import_id = i.id FROM i WHERE documents.id != 'mine'").await;
-    t.work().await;
+    t.s.work().await;
     is_filled(&t, SHORT, "import").await;
     assert_eq!(t.s.db.count(AT_THE_TOP).await, 0);
 }
@@ -794,11 +776,11 @@ async fn the_original_is_tried_again_at_the_same_time() {
         if copy_first {
             both_at_once(&t, store, retry).await;
             assert_eq!(t.s.db.count("SELECT count(*) FROM jobs WHERE kind = 'fetch_article'").await, 0);
-            t.work().await;
+            t.s.work().await;
             is_filled(&t, SHORT, "copy first").await;
         } else {
             both_at_once(&t, retry, store).await;
-            t.work().await;
+            t.s.work().await;
             // The site of the original has nothing, so it failed again.
             assert_eq!(addresses(&t.doc().await), (Some(SHORT), None));
             assert_eq!(
@@ -819,7 +801,7 @@ async fn a_copy_that_goes_to_the_trash_fills_in_nothing() {
     let (state, session, uri) = (t.s.state.clone(), t.session.clone(), format!("/api/documents/{copy}"));
     let remove = async move { assert_eq!(ask(state, session, "DELETE", uri, json!(null)).await, 200) };
     both_at_once(&t, remove, one_job(another_server(&t))).await;
-    t.work().await;
+    t.s.work().await;
     assert_eq!(t.s.db.count("SELECT count(*) FROM documents WHERE id = 'mine' AND status = 'failed' AND read_from IS NULL").await, 1);
     // It got its text there, so the job came as far as the store.
     let kept: (String, bool, String) = sqlx::query_as("SELECT url, deleted_at IS NOT NULL, status FROM documents WHERE id != 'mine'")
@@ -852,7 +834,7 @@ async fn a_copy_that_was_moved_moves_the_original() {
                 let uri = format!("/api/documents/{}", copy.0);
                 t.call("PATCH", &uri, json!({ "location": to })).await;
             }
-            t.work().await;
+            t.s.work().await;
             assert_eq!(t.s.db.count(DOCS).await, 1);
             assert_eq!(location().await, want, "{way:?} {at} {to:?}");
         }
@@ -862,6 +844,6 @@ async fn a_copy_that_was_moved_moves_the_original() {
     let (status, _) =
         t.s.json(Some(&t.session), "POST", "/api/documents/html", json!({ "url": SHORT, "html": PAGE, "location": "later" })).await;
     assert_eq!(status, 200);
-    t.work().await;
+    t.s.work().await;
     assert_eq!((t.s.db.count(DOCS).await, location().await), (1, "archive".to_string()));
 }

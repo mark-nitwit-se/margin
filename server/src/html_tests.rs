@@ -1,16 +1,14 @@
 //! Pages that a client sends as HTML (the browser extension, or a phone Shortcut), from the request to the article. What is different
 //! with an API token is in api_token_tests.rs.
 
-use crate::testdb::{Send, TestDb, TestServer};
+use crate::testdb::{Send, TestDb, TestServer, WAITING};
 use crate::{jobs, net, save};
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 /// Nothing listens there. A job that fetches this page fails, and tries again later.
 const URL: &str = "http://127.0.0.1:1/members/letter?id=7";
 
-const WAITING: &str = "SELECT count(*) FROM jobs WHERE status IN ('queued', 'running')";
 const STORED: &str = "SELECT count(*) FROM supplied_html";
 const FETCHES: &str = "SELECT count(*) FROM jobs WHERE kind = 'fetch_article'";
 
@@ -50,21 +48,6 @@ impl Setup {
         self.call("GET", &format!("/api/documents/{}", v["id"].as_str().unwrap())).await
     }
 
-    /// Runs the worker until no document is being read. Image jobs run too, and fail to find their images.
-    async fn work(&self) {
-        let (stop, stopped) = tokio::sync::watch::channel(false);
-        let worker = tokio::spawn(jobs::run_worker(self.s.state.clone(), jobs::Config::from_env(), stopped));
-        for _ in 0..400 {
-            if self.s.db.count(WAITING).await == 0 {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        stop.send(true).unwrap();
-        worker.await.unwrap();
-        assert_eq!(self.s.db.count(WAITING).await, 0);
-    }
-
     async fn fail(&self, doc: &Value) {
         sqlx::query("UPDATE documents SET status = 'failed', error = 'x' WHERE id = $1")
             .bind(doc["id"].as_str())
@@ -94,7 +77,7 @@ async fn a_supplied_page_becomes_an_article_without_a_fetch() {
         1
     );
 
-    t.work().await;
+    t.s.work().await;
     let doc = t.doc(&v).await;
     assert_eq!((&doc["status"], &doc["error"], &doc["title"]), (&json!("ready"), &json!(null), &json!("The letter")));
     assert!(doc["word_count"].as_i64().unwrap() > 480);
@@ -132,7 +115,7 @@ async fn the_title_of_a_supplied_page() {
     assert_eq!(b["title"], format!("{URL}2"));
     // The user gives a title while the job waits.
     t.s.json(Some(&t.token), "PATCH", &format!("/api/documents/{}", c["id"].as_str().unwrap()), json!({ "title": "Mine" })).await;
-    t.work().await;
+    t.s.work().await;
     assert_eq!(t.doc(&a).await["title"], "From the tab");
     assert_eq!(t.doc(&b).await["title"], format!("{URL}2"));
     assert_eq!(t.doc(&c).await["title"], "Mine");
@@ -168,7 +151,7 @@ async fn requests_that_are_not_good() {
 async fn a_page_without_an_article_fails_and_retry_asks_the_site() {
     let t = Setup::new().await;
     let v = t.save(json!({ "url": URL, "html": "<html><head><title>T</title></head><body><script>app()</script></body></html>" })).await;
-    t.work().await;
+    t.s.work().await;
     let doc = t.doc(&v).await;
     assert_eq!((&doc["status"], &doc["error"]), (&json!("failed"), &json!("Margin could not find an article on this page.")));
     assert_eq!((t.s.db.count(STORED).await, t.s.db.count(FETCHES).await), (0, 0));
@@ -188,7 +171,7 @@ async fn an_address_that_is_saved_already() {
         (&v["id"], &json!(true), &json!("processing"), &json!("inbox"))
     );
     assert_eq!(t.s.db.count(STORED).await, 1);
-    t.work().await;
+    t.s.work().await;
     let before = t.doc(&v).await;
     assert_eq!(before["title"], "First");
 
@@ -222,7 +205,7 @@ async fn a_failed_document_is_read_from_the_supplied_page() {
             (&v["id"], &v["already_saved"], &v["status"], &v["error"], &v["title"]),
             (&doc["id"], &json!(false), &json!("processing"), &json!(null), &json!(first))
         );
-        t.work().await;
+        t.s.work().await;
         let v = t.doc(doc).await;
         assert_eq!((&v["status"], &v["title"]), (&json!("ready"), &json!(last)));
         assert!(v["content_html"].as_str().unwrap().contains("Words of the page."));
@@ -245,7 +228,7 @@ async fn the_html_goes_with_its_document() {
     // In the Trash when the job runs.
     let v = t.save(json!({ "url": URL, "html": page("T", "") })).await;
     t.call("DELETE", &format!("/api/documents/{}", v["id"].as_str().unwrap())).await;
-    t.work().await;
+    t.s.work().await;
     assert_eq!(t.s.db.count(STORED).await, 0);
 }
 
@@ -316,7 +299,7 @@ async fn a_discussion_comes_whole_from_the_site() {
             t.s.json(Some(token), "POST", "/api/documents/html", json!({ "url": address, "html": html, "title": "Tab" })).await.0,
             200
         );
-        t.work().await;
+        t.s.work().await;
         let doc = t.doc(&t.call("GET", "/api/documents").await[0]).await;
         assert_eq!(
             (&doc["status"], &doc["url"], &doc["title"]),
@@ -337,7 +320,7 @@ async fn a_discussion_comes_whole_from_the_site() {
     let v = t.call("GET", "/api/documents").await[0].clone();
     t.fail(&v).await;
     t.save(json!({ "url": v["url"], "html": discussion(1, 3, "client") })).await;
-    t.work().await;
+    t.s.work().await;
     assert!(t.doc(&v).await["content_html"].as_str().unwrap().contains("Comment 3 from the site."));
 }
 
@@ -355,7 +338,7 @@ async fn a_discussion_that_the_site_does_not_give() {
     ] {
         let (t, url, asked) = with_hacker_news(move |_| answer.clone()).await;
         let v = t.save(json!({ "url": url, "html": discussion(1, 2, "client") })).await;
-        t.work().await;
+        t.s.work().await;
         let doc = t.doc(&v).await;
         let html = doc["content_html"].as_str().unwrap();
         assert!(
@@ -377,14 +360,14 @@ async fn nothing_else_is_fetched_for_a_page_that_was_sent() {
     }
     let v = t.save(json!({ "url": url, "html": discussion(1, 1, "client") })).await;
     t.call("DELETE", &format!("/api/documents/{}", v["id"].as_str().unwrap())).await;
-    t.work().await;
+    t.s.work().await;
     assert!(asked.lock().unwrap().is_empty());
     // A host that only looks like it. It is this site here, so a request would arrive.
     let other = "news.ycombinator.com.example.com";
     let port = url::Url::parse(&url).unwrap().port().unwrap();
     t.s.state.http = net::tests::with_public_name(other, port);
     let v = t.save(json!({ "url": url.replace(HACKER_NEWS, other), "html": discussion(1, 1, "client") })).await;
-    t.work().await;
+    t.s.work().await;
     assert_eq!(t.doc(&v).await["status"], "ready");
     assert!(asked.lock().unwrap().is_empty());
     assert_eq!(t.s.db.count(STORED).await, 0);

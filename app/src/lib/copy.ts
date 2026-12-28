@@ -1,10 +1,10 @@
 import { SvelteMap } from 'svelte/reactivity';
-import { carried, orphans, unsaved, type Draft } from './drafts';
-import { fileKey, getFile, isCurrent, PDF, type Content } from './files';
-import * as lists from './lists';
-import { deleteLocal, deleteOthers, localName, LocalStore, noteKey, type LocalContent } from './local';
-import { apply, atOnce, documentOf, enqueue, marksWith, newId, problemOf, record, sameDocument, waiting, without, type Change, type Problem, type Queued, type QueueStore, type Scope } from './queue';
-import { afterSave, furthestHere, keepReading, showReading, type Changed } from './syncrules';
+import { carried, orphans, unsaved, type Draft } from './drafts.ts';
+import { fileKey, getFile, isCurrent, PDF, type Content } from './files.ts';
+import * as lists from './lists.ts';
+import { deleteLocal, deleteOthers, localName, LocalStore, noteKey, type LocalContent } from './local.ts';
+import { apply, atOnce, documentOf, enqueue, marksWith, newId, problemOf, record, sameDocument, waiting, without, type Change, type Problem, type Queued, type QueueStore, type Scope } from './queue.ts';
+import { afterSave, furthestHere, keepReading, showReading, type Changed } from './syncrules.ts';
 import type { Doc, Highlight, ListParams, User } from './types';
 
 /**

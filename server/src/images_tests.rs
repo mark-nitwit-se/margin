@@ -7,7 +7,6 @@ use crate::{blobs, jobs, net};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n one";
 const JPEG: &[u8] = b"\xff\xd8\xff\xe0 two";
@@ -123,25 +122,9 @@ async fn setup() -> Setup {
     Setup { s, token, site: format!("http://127.0.0.1:{port}"), heads }
 }
 
-const WAITING: &str = "SELECT count(*) FROM jobs WHERE status IN ('queued', 'running')";
 const IMAGE_JOBS: &str = "SELECT count(*) FROM jobs WHERE kind = 'fetch_images'";
 
 impl Setup {
-    /// Runs the worker until no job is left.
-    async fn work(&self) {
-        let (stop, stopped) = tokio::sync::watch::channel(false);
-        let worker = tokio::spawn(jobs::run_worker(self.s.state.clone(), jobs::Config::from_env(), stopped));
-        for _ in 0..600 {
-            if self.s.db.count(WAITING).await == 0 {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        stop.send(true).unwrap();
-        worker.await.unwrap();
-        assert_eq!(self.s.db.count(WAITING).await, 0);
-    }
-
     async fn call(&self, method: &str, path: &str, body: Value) -> Value {
         let (status, v) = self.s.json(Some(&self.token), method, path, body).await;
         assert_eq!(status, 200, "{method} {path}: {v}");
@@ -200,7 +183,7 @@ impl Setup {
 async fn the_images_of_a_saved_page() {
     let t = setup().await;
     let id = t.save(&t.token, "/page").await;
-    t.work().await;
+    t.s.work().await;
     assert_eq!(t.job(&id).await, Some(("done".into(), Some("4 of 8 images stored".into()))));
     assert_eq!(t.s.db.count("SELECT count(*) FROM jobs WHERE kind = 'fetch_images' AND priority = 2 AND attempts = 1").await, 1);
 
@@ -252,12 +235,12 @@ async fn the_images_of_a_saved_page() {
 async fn a_second_run_fetches_only_what_is_missing() {
     let t = setup().await;
     let id = t.save(&t.token, "/page").await;
-    t.work().await;
+    t.s.work().await;
     sqlx::query("DELETE FROM document_images WHERE url LIKE '%/b.jpg'").execute(&t.s.db.pool).await.unwrap();
     jobs::enqueue(&mut t.s.db.pool.acquire().await.unwrap(), &UserId::from("a"), jobs::JobKind::FetchImages, &id, None, chrono::Utc::now())
         .await
         .unwrap();
-    t.work().await;
+    t.s.work().await;
     assert_eq!(t.job(&id).await.unwrap().1.as_deref(), Some("4 of 8 images stored"));
     assert_eq!((t.asked("/a.png"), t.asked("/same.png"), t.asked("/b.jpg"), t.asked("/page")), (1, 1, 2, 1));
     assert_eq!((t.s.db.count("SELECT count(*) FROM document_images").await, t.files().len()), (4, 3));
@@ -267,7 +250,7 @@ async fn a_second_run_fetches_only_what_is_missing() {
 async fn the_limits_of_one_document() {
     let t = setup().await;
     let (many, plain, heavy) = (t.save(&t.token, "/many").await, t.save(&t.token, "/plain").await, t.save(&t.token, "/heavy").await);
-    t.work().await;
+    t.s.work().await;
     assert_eq!(t.job(&many).await, Some(("done".into(), Some("60 of 65 images stored".into()))));
     assert_eq!((t.asked("/n59.png"), t.asked("/n60.png")), (1, 0));
     // 6 images of 9 MB, not 7.
@@ -282,7 +265,7 @@ async fn users_share_the_files_but_not_the_access() {
     let t = setup().await;
     let b = t.s.session(&t.s.db.user("b").await).await;
     let (one, two) = (t.save(&t.token, "/page").await, t.save(&b, "/page").await);
-    t.work().await;
+    t.s.work().await;
     assert_eq!((t.s.db.count("SELECT count(*) FROM document_images").await, t.files().len()), (8, 3));
     let hash: String =
         sqlx::query_scalar("SELECT hash FROM document_images WHERE doc_id = $1 LIMIT 1").bind(&one).fetch_one(&t.s.db.pool).await.unwrap();
@@ -316,7 +299,7 @@ async fn the_images_of_a_deleted_user_go() {
     let admin = t.s.session(&t.s.db.user("admin").await).await;
     t.s.db.run("UPDATE users SET role = 'admin' WHERE id = 'admin'").await;
     t.save(&t.token, "/page").await;
-    t.work().await;
+    t.s.work().await;
     assert_eq!(t.s.send(Some(&admin), "DELETE", "/api/admin/users/a", Send::Nothing).await.0, 200);
     assert_eq!((t.s.db.count("SELECT count(*) FROM document_images").await, t.files().len()), (0, 3));
     t.s.db.run("UPDATE blobs SET created_at = now() - interval '61 minutes'").await;
@@ -346,7 +329,7 @@ async fn feed_items_get_their_images_in_the_library() {
     for to in ["feed", "inbox"] {
         t.call("PATCH", "/api/documents/one", json!({ "location": to })).await;
     }
-    t.work().await;
+    t.s.work().await;
     for to in ["feed", "inbox", "later"] {
         t.call("PATCH", "/api/documents/one", json!({ "location": to })).await;
     }
@@ -362,7 +345,7 @@ async fn feed_items_get_their_images_in_the_library() {
         2
     );
     assert_eq!(t.s.db.count(IMAGE_JOBS).await, 3);
-    t.work().await;
+    t.s.work().await;
     assert_eq!(t.job("two").await, Some(("done".into(), Some("1 of 1 images stored".into()))));
     // An article from before there were copies does not get them when it moves inside the library.
     t.item("old").await;
@@ -379,16 +362,16 @@ async fn places_that_have_to_wait() {
         .as_str()
         .unwrap()
         .to_string();
-    t.work().await;
+    t.s.work().await;
     assert_eq!(t.s.db.count(IMAGE_JOBS).await, 0);
     t.call("PATCH", &format!("/api/documents/{feed}"), json!({ "location": "inbox" })).await;
     t.call("DELETE", &format!("/api/documents/{feed}"), json!(null)).await;
-    t.work().await;
+    t.s.work().await;
     assert_eq!(t.job(&feed).await, Some(("done".into(), Some(images::DELETED.into()))));
     assert_eq!(t.asked("/a.png"), 0);
     for _ in 0..2 {
         t.call("POST", &format!("/api/documents/{feed}/restore"), json!(null)).await;
-        t.work().await;
+        t.s.work().await;
         assert_eq!(t.job(&feed).await.unwrap().1.as_deref(), Some("4 of 8 images stored"));
         t.call("DELETE", &format!("/api/documents/{feed}"), json!(null)).await;
     }
@@ -402,19 +385,7 @@ async fn a_failure_leaves_the_article_as_it_is() {
     let id = t.save(&t.token, "/page").await;
     // The folder cannot be made: a file is in its place.
     std::fs::write(t.s.state.data_dir.join("blobs"), "x").unwrap();
-    let (stop, stopped) = tokio::sync::watch::channel(false);
-    let worker = tokio::spawn(jobs::run_worker(t.s.state.clone(), jobs::Config::from_env(), stopped));
-    for _ in 0..200 {
-        // The waits between the attempts are not part of this test.
-        t.s.db.run("UPDATE jobs SET run_after = now() WHERE status = 'queued'").await;
-        t.s.state.jobs.notify_one();
-        if t.s.db.count("SELECT count(*) FROM jobs WHERE kind = 'fetch_images' AND status = 'failed'").await == 1 {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    stop.send(true).unwrap();
-    worker.await.unwrap();
+    t.s.until("SELECT count(*) FROM jobs WHERE kind = 'fetch_images' AND status = 'failed'", 1).await;
     let (status, note) = t.job(&id).await.unwrap();
     assert!(status == "failed" && note.as_deref().unwrap().starts_with("Margin could not store the images"), "{status} {note:?}");
     assert_eq!(t.s.db.count("SELECT count(*) FROM documents WHERE status = 'ready' AND error IS NULL").await, 1);
@@ -444,7 +415,7 @@ async fn a_very_long_address() {
     )
     .await
     .unwrap();
-    t.work().await;
+    t.s.work().await;
     assert_eq!(t.job("long").await.unwrap().1.as_deref(), Some("1 of 1 images stored"));
 }
 
@@ -512,7 +483,7 @@ async fn the_images_of_a_whole_library() {
     assert_eq!(t.call("GET", path, json!(null)).await, json!({ "documents": 0, "running": 4 }));
     assert_eq!(t.s.json(Some(&b), "GET", path, json!(null)).await.1, json!({ "documents": 1, "running": 0 }));
 
-    t.work().await;
+    t.s.work().await;
     assert_eq!(t.call("GET", path, json!(null)).await, json!({ "documents": 0, "running": 0 }));
     assert_eq!(t.call("POST", path, json!(null)).await, json!({ "queued": 0 }));
     for id in ["yes-archive", "yes-article", "yes-from-feed"] {
@@ -607,7 +578,7 @@ async fn a_page_from_a_token_gets_all_its_images() {
         t.s.db.run("DELETE FROM documents").await;
         asked.lock().unwrap().clear();
         t.send_page(token, POST, &post(OTHER_COVER)).await;
-        t.work().await;
+        t.s.work().await;
         assert_eq!(t.known().await, (from_token, Some(OTHER_COVER.into()), all.clone()));
         assert_eq!(asked.lock().unwrap().len(), 2);
         t.has_every_image().await;
@@ -623,7 +594,7 @@ async fn a_page_from_a_token_is_never_fetched_again_as_a_pdf() {
     for (token, queued) in [(&t.token, 1), (&phone, 0)] {
         t.s.db.run("DELETE FROM documents").await;
         t.send_page(token, POST, &html).await;
-        t.work().await;
+        t.s.work().await;
         assert_eq!(t.s.db.count("SELECT count(*) FROM documents WHERE status = 'ready'").await, 1);
         assert_eq!(jobs::enqueue_pdfs_as_text(&t.s.state, chrono::Utc::now()).await.unwrap(), queued);
     }
@@ -644,7 +615,7 @@ async fn a_page_of_an_archive_from_a_token() {
     let html = format!("<html><head><title>T</title><link rel=\"canonical\" href=\"http://archive.ph/2021/http://other.test/post\"></head>
         <body><div id=\"CONTENT\"><article><p>{words}</p><img src=\"/k/1.png\"><img src=\"http://other.test/2.png\"><p>{words}</p></article></div></body></html>");
     t.send_page(&phone, "http://archive.ph/k", &html).await;
-    t.work().await;
+    t.s.work().await;
     assert_eq!(t.known().await, (true, None, copies(&["http://archive.ph/k/1.png", "http://other.test/2.png"])));
     let addresses: (String, String) = sqlx::query_as("SELECT url, read_from FROM documents").fetch_one(&t.s.db.pool).await.unwrap();
     assert_eq!(addresses, ("http://other.test/post".to_string(), "http://archive.ph/k".to_string()));

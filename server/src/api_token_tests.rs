@@ -356,16 +356,7 @@ async fn a_page_from_a_token_fills_a_document_that_failed() {
     assert_eq!(send("plain", "Too late. ").await.0, 200);
     assert_eq!(all_rows(&t).await, rows);
 
-    let (stop, stopped) = tokio::sync::watch::channel(false);
-    let worker = tokio::spawn(crate::jobs::run_worker(t.s.state.clone(), crate::jobs::Config::from_env(), stopped));
-    for _ in 0..400 {
-        if t.s.db.count("SELECT count(*) FROM jobs WHERE status IN ('queued', 'running')").await == 0 {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
-    stop.send(true).unwrap();
-    worker.await.unwrap();
+    t.s.work().await;
     let done = "SELECT count(*) FROM documents WHERE status = 'ready' AND content_html LIKE '%Words of the page.%' AND location = 'archive' AND note = 'mine'
         AND saved_at < now() - interval '8 days' AND ARRAY(SELECT name FROM doc_tags WHERE doc_id = id) = '{mine}'";
     assert_eq!(t.s.db.count(done).await, 2);
@@ -847,7 +838,7 @@ async fn no_token_comes_after_a_new_password() {
     let mut tx = t.s.db.pool.begin().await.unwrap();
     sqlx::query("UPDATE users SET password_hash = 'x' WHERE id = 'a'").execute(&mut *tx).await.unwrap();
     let (answer, ()) = tokio::join!(t.call("POST", "/api/account/tokens", json!({ "name": "Late", "scope": "read" })), async {
-        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        t.s.db.until_blocked("FROM users WHERE id = $1 AND disabled_at IS NULL FOR NO KEY UPDATE").await;
         sqlx::query("DELETE FROM sessions WHERE user_id = 'a'").execute(&mut *tx).await.unwrap();
         tx.commit().await.unwrap();
     });

@@ -8,7 +8,6 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
 
 /// A document id as Readwise Reader makes them.
 fn id(n: usize) -> String {
@@ -96,21 +95,6 @@ impl Setup {
         out
     }
 
-    /// Runs the worker until the count is 0.
-    async fn work_until_none(&self, sql: &'static str) {
-        let (stop, stopped) = tokio::sync::watch::channel(false);
-        let worker = tokio::spawn(jobs::run_worker(self.s.state.clone(), jobs::Config::from_env(), stopped));
-        for _ in 0..200 {
-            if self.s.db.count(sql).await == 0 {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        stop.send(true).unwrap();
-        worker.await.unwrap();
-        assert_eq!(self.s.db.count(sql).await, 0, "{sql}");
-    }
-
     async fn doc(&self, n: usize) -> Value {
         let id: String = sqlx::query_scalar("SELECT id FROM documents WHERE url LIKE '%/' || $1")
             .bind(n.to_string())
@@ -173,7 +157,7 @@ async fn an_export_with_its_content() {
     assert_eq!(t.jobs_of(3).await, [("fetch_article".into(), "queued".into())]);
     assert_eq!(t.s.db.count("SELECT count(*) FROM jobs WHERE priority != 10").await, 0);
 
-    t.work_until_none(PROCESSING).await;
+    t.s.until(PROCESSING, 0).await;
     let one = t.doc(1).await;
     let html = one["content_html"].as_str().unwrap();
     assert!(
@@ -294,7 +278,7 @@ async fn a_zip_that_is_gone_and_documents_that_are_deleted() {
     t.s.db.run("UPDATE documents SET deleted_at = now() WHERE url LIKE '%/1'").await;
     t.s.db.run("UPDATE documents SET title = 'Renamed' WHERE url LIKE '%/2'").await;
     std::fs::remove_file(&t.files("imports")[0]).unwrap();
-    t.work_until_none("SELECT count(*) FROM jobs WHERE status IN ('queued', 'running')").await;
+    t.s.work().await;
     assert_eq!(t.jobs_of(1).await, [("import_content".into(), "done".into())]);
     assert_eq!(t.doc(2).await["title"], "Renamed");
     assert_eq!(t.doc(3).await["title"], "From the web");
@@ -315,7 +299,7 @@ async fn the_content_leaves_what_the_user_edited() {
         let doc = t.doc(n).await["id"].as_str().unwrap().to_string();
         assert_eq!(t.s.json(Some(&t.token), "PATCH", &format!("/api/documents/{doc}"), edit.clone()).await.0, 200);
     }
-    t.work_until_none(PROCESSING).await;
+    t.s.until(PROCESSING, 0).await;
     // The first from the ZIP, the other from the web.
     for n in [1, 3] {
         let doc = t.doc(n).await;
@@ -397,7 +381,7 @@ async fn the_content_of_a_user_stays_with_that_user() {
     .await
     .unwrap();
 
-    t.work_until_none(PROCESSING).await;
+    t.s.until(PROCESSING, 0).await;
     let texts: Vec<(String, String)> =
         sqlx::query_as("SELECT user_id, content_html FROM documents ORDER BY user_id").fetch_all(&t.s.db.pool).await.unwrap();
     assert_eq!(texts[..2], [("a".into(), "<p>alpha</p>".into()), ("b".into(), "<p>beta</p>".into())]);
@@ -441,7 +425,7 @@ async fn failed_import(t: &Setup) -> i64 {
     let entries: Vec<(String, &[u8])> = [1, 2, 5, 6].map(|n| (format!("Library/T ({}).pdf", id(n)), PDF)).to_vec();
     let (status, v) = t.import(form(rows, Some(zip(&entries)), false)).await;
     assert_eq!((status, &v["with_content"]), (200, &json!(4)), "{v}");
-    t.work_until_none(PROCESSING).await;
+    t.s.until(PROCESSING, 0).await;
     // All four have the same content.
     assert_eq!((t.files("blobs").len(), t.s.db.count(WITH_FILE).await), (1, 4));
     t.s.db.run("UPDATE documents SET status = 'failed', error = 'x' WHERE url NOT LIKE '%/5'").await;
@@ -483,7 +467,7 @@ async fn retry_failed_reads_the_file_of_a_pdf_again() {
         assert_eq!(t.s.db.count(sql).await, keep, "{sql}");
     }
 
-    t.work_until_none(PROCESSING).await;
+    t.s.until(PROCESSING, 0).await;
     for n in [1, 2] {
         let doc = t.doc(n).await;
         assert_eq!((&doc["status"], &doc["category"], &doc["error"]), (&json!("ready"), &json!("pdf"), &json!(null)), "{n}");
@@ -529,7 +513,7 @@ async fn the_zip_stays_until_the_last_part() {
     // No document has this one here. If it had, it would not be that of the new text.
     t.s.db.run("UPDATE documents SET read_from = 'x', read_from_key = 'x'").await;
     let storing = t.s.state.importing.clone().read_owned().await;
-    t.work_until_none(WAITING).await;
+    t.s.until(WAITING, 0).await;
     assert_eq!(
         t.s.db.count("SELECT count(*) FROM documents WHERE status = 'ready' AND read_from IS NULL AND read_from_key IS NULL").await,
         1
@@ -549,10 +533,7 @@ async fn the_content_that_was_really_stored() {
     let content = zip(&[(format!("Library/Title 1 ({}).html", id(1)), PAGE), (format!("Library/Title 2 ({}).html", id(2)), PAGE)]);
     let mut long = crate::db::change(&t.s.state, &t.user).await.unwrap();
     let other = async {
-        while t.s.state.imports.busy().is_empty() {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        t.s.until_turn_is_wanted(&t.user).await;
         sqlx::query("INSERT INTO documents (user_id, id, url, title, category, location, content_html, saved_at, updated_at) VALUES ($1, 'late', $2, 'L', 'article', 'inbox', '', now(), now())")
             .bind(&t.user)
             .bind(&urls[1])

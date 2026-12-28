@@ -6,7 +6,7 @@
 use crate::api::{self, Access, Route, PREFIXES};
 use crate::auth::{self, Scope, UserId};
 use crate::testdb::{Send, TestDb, TestServer};
-use crate::{blobs, db, feeds, jobs, net};
+use crate::{blobs, db, feeds, net};
 use serde_json::{json, Value};
 use std::sync::OnceLock;
 
@@ -803,16 +803,7 @@ async fn background_work_stays_with_its_user() {
     assert_ne!(one["id"], two["id"]);
     assert_eq!(s.json(a, "POST", "/api/documents", page).await.1["id"], one["id"]);
 
-    let (stop, stopped) = tokio::sync::watch::channel(false);
-    let worker = tokio::spawn(jobs::run_worker(s.state.clone(), jobs::Config::from_env(), stopped));
-    for _ in 0..100 {
-        if s.db.count("SELECT count(*) FROM documents WHERE status = 'processing'").await == 0 {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
-    stop.send(true).unwrap();
-    worker.await.unwrap();
+    s.until("SELECT count(*) FROM documents WHERE status = 'processing'", 0).await;
     assert_eq!(s.db.count("SELECT count(DISTINCT user_id) FROM documents WHERE status = 'ready' AND title = 'Page /page'").await, 2);
 
     // Each user has a subscription of their own to the same feed.
@@ -843,18 +834,8 @@ async fn a_private_address_is_refused_once_and_in_plain_words() {
     let t = Some(token.as_str());
     let url = format!("http://localhost:{port}/admin");
     let id = s.json(t, "POST", "/api/documents", json!({ "url": url })).await.1["id"].as_str().unwrap().to_string();
-    let (stop, stopped) = tokio::sync::watch::channel(false);
-    let worker = tokio::spawn(jobs::run_worker(s.state.clone(), jobs::Config::from_env(), stopped));
-    let mut doc = json!(null);
-    for _ in 0..100 {
-        doc = s.json(t, "GET", &format!("/api/documents/{id}"), json!(null)).await.1;
-        if doc["status"] != "processing" {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
-    stop.send(true).unwrap();
-    worker.await.unwrap();
+    s.until("SELECT count(*) FROM documents WHERE status = 'processing'", 0).await;
+    let doc = s.json(t, "GET", &format!("/api/documents/{id}"), json!(null)).await.1;
     assert_eq!((&doc["status"], &doc["error"]), (&json!("failed"), &json!("Margin cannot save pages from a private network address.")));
     // No second attempt.
     assert_eq!(s.db.count("SELECT count(*) FROM jobs WHERE status = 'failed' AND attempts = 1").await, 1);

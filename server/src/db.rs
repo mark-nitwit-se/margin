@@ -168,6 +168,13 @@ impl Turns {
         let all = self.0.lock().unwrap_or_else(|e| e.into_inner());
         all.iter().filter(|(_, turn)| turn.upgrade().is_some_and(|t| t.try_lock().is_err())).map(|(user, _)| user.clone()).collect()
     }
+
+    /// How many wait for the turn of this user while somebody has it.
+    #[cfg(test)]
+    pub fn wanted(&self, user: &UserId) -> usize {
+        // The one that has it and each one that waits hold it.
+        self.0.lock().unwrap().get(user.as_str()).map_or(0, |turn| turn.strong_count().saturating_sub(1))
+    }
 }
 
 /// When each of these documents was opened, by its id.

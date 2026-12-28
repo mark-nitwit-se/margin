@@ -78,23 +78,6 @@ impl Setup {
         self.s.db.run(sql).await;
         assert_eq!(self.since(before).await, expected, "{sql}");
     }
-
-    async fn work(&self) {
-        let (stop, stopped) = tokio::sync::watch::channel(false);
-        let worker = tokio::spawn(jobs::run_worker(self.s.state.clone(), jobs::Config::from_env(), stopped));
-        const WAITING: &str = "SELECT count(*) FROM jobs WHERE status IN ('queued', 'running')";
-        for _ in 0..600 {
-            if self.s.db.count(WAITING).await == 0 {
-                break;
-            }
-            self.s.db.run("UPDATE jobs SET run_after = now() WHERE status = 'queued' AND run_after > now()").await;
-            self.s.state.jobs.notify_one();
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        stop.send(true).unwrap();
-        worker.await.unwrap();
-        assert_eq!(self.s.db.count(WAITING).await, 0);
-    }
 }
 
 async fn call(s: &TestServer, token: &str, method: &str, path: &str, body: Value) -> Value {
@@ -148,9 +131,7 @@ async fn a_number_appears_after_all_numbers_below_it() {
     let second = tokio::spawn(async move {
         sqlx::query_scalar::<_, i64>("UPDATE documents SET note = 'second' WHERE id = 'd2' RETURNING rev").fetch_one(&pool).await.unwrap()
     });
-    while t.s.db.count("SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND application_name = current_setting('application_name')").await == 0 {
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
+    t.s.db.until_blocked("SET note = 'second'").await;
     // It has to wait. The reader in between sees neither, and does not think that it has seen them.
     let page = t.call("GET", &format!("/api/sync?since={start}"), json!(null)).await;
     assert_eq!((&page["upto"], &page["documents"]), (&json!(start), &json!([])));
@@ -1258,7 +1239,7 @@ async fn what_the_worker_changes() {
     let bad = t.call("POST", "/api/documents", json!({ "url": format!("{site}/missing") })).await["id"].as_str().unwrap().to_string();
     assert_eq!(t.since(start).await, changes(&[&page, &bad], &[&page, &bad], &[]));
     let start = t.upto().await;
-    t.work().await;
+    t.s.work().await;
     assert_eq!(t.since(start).await, changes(&[&page, &bad], &[&page, &bad], &[]));
     // The list of the copies of images is part of the content.
     assert_eq!(t.s.db.count("SELECT count(*) FROM document_images").await, 1);
@@ -1292,7 +1273,7 @@ async fn what_the_worker_changes() {
         .unwrap();
     t.after("POST", &format!("/api/documents/{item}/full-text"), json!(null), changes(&[&item], &[], &[])).await;
     let before = t.upto().await;
-    t.work().await;
+    t.s.work().await;
     assert_eq!(t.since(before).await, changes(&[&item], &[&item], &[]));
     let answer = t.call("POST", "/api/sync/content", json!({ "ids": [item] })).await;
     assert_eq!(answer["documents"][0]["full_text"], json!("done"));

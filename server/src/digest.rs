@@ -387,7 +387,7 @@ mod tests {
         let mut first = t.s.db.pool.begin().await.unwrap();
         db::lock(&mut first, db::Lock::Digest, &UserId::from("a")).await.unwrap();
         let waiting = ask();
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        t.s.db.until_blocked("pg_advisory_xact_lock").await;
         sqlx::query("INSERT INTO digests VALUES ('a', $1, '{}', '{a-later-7}')").bind(today()).execute(&mut *first).await.unwrap();
         first.commit().await.unwrap();
         assert_eq!(waiting.await, vec![(vec![], vec!["a-later-7".to_string()]); 8]);
