@@ -105,7 +105,11 @@ pub fn ts(t: DateTime<Utc>) -> String {
 /// PostgreSQL text cannot hold the NUL character. Text from pages and PDFs sometimes has it.
 pub fn clean(s: impl Into<String>) -> String {
     let s = s.into();
-    if s.contains('\0') { s.replace('\0', "") } else { s }
+    if s.contains('\0') {
+        s.replace('\0', "")
+    } else {
+        s
+    }
 }
 
 /// A text that the user can leave empty, such as a note, as it is stored: no spaces around it, and nothing if that is all.
@@ -433,12 +437,11 @@ pub async fn index_titles(conn: &mut PgConnection, ids: &[String], titles: &[Str
 
 /// Makes the search entry again after the title, the author, the summary or the topics changed.
 pub async fn reindex_doc(conn: &mut PgConnection, id: &str) -> sqlx::Result<()> {
-    let row: Option<(String, Option<String>, Option<String>)> = sqlx::query_as(
-        "SELECT d.title, d.author, s.body FROM documents d LEFT JOIN document_search s ON s.doc_id = d.id WHERE d.id = $1",
-    )
-    .bind(id)
-    .fetch_optional(&mut *conn)
-    .await?;
+    let row: Option<(String, Option<String>, Option<String>)> =
+        sqlx::query_as("SELECT d.title, d.author, s.body FROM documents d LEFT JOIN document_search s ON s.doc_id = d.id WHERE d.id = $1")
+            .bind(id)
+            .fetch_optional(&mut *conn)
+            .await?;
     if let Some((title, author, body)) = row {
         index_doc(conn, id, &title, author.as_deref(), body.as_deref().unwrap_or("")).await?;
     }
@@ -458,7 +461,8 @@ pub struct SearchQuery {
 /// matches those words next to each other. Returns nothing if the text has no words.
 pub fn search_query(q: &str) -> Option<SearchQuery> {
     // Words have letters and digits only, so no text can break the syntax of the query.
-    let groups: Vec<Vec<String>> = q.split_whitespace().map(|g| words(g).map(|w| format!("'{w}'")).collect::<Vec<_>>()).filter(|g| !g.is_empty()).collect();
+    let groups: Vec<Vec<String>> =
+        q.split_whitespace().map(|g| words(g).map(|w| format!("'{w}'")).collect::<Vec<_>>()).filter(|g| !g.is_empty()).collect();
     if groups.is_empty() {
         return None;
     }
@@ -473,7 +477,8 @@ pub fn search_query(q: &str) -> Option<SearchQuery> {
 /// Gives a new database its first data, and makes the search index again if the search configuration changed.
 pub async fn prepare(pool: &PgPool) -> Result<()> {
     let config = search_config();
-    let known: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_ts_config WHERE cfgname = $1)").bind(config).fetch_one(pool).await?;
+    let known: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_ts_config WHERE cfgname = $1)").bind(config).fetch_one(pool).await?;
     if !known {
         bail!("MARGIN_SEARCH_CONFIG is \"{config}\", which the database does not know. Use simple, or a language such as english.");
     }
@@ -650,7 +655,10 @@ mod tests {
     async fn a_new_search_configuration_makes_the_index_again() {
         let db = TestDb::new().await;
         prepare(&db.pool).await.unwrap();
-        db.run("INSERT INTO documents (user_id, id, title, author, saved_at, updated_at) VALUES (owner(), 'a', 'Title', 'Name', now(), now())").await;
+        db.run(
+            "INSERT INTO documents (user_id, id, title, author, saved_at, updated_at) VALUES (owner(), 'a', 'Title', 'Name', now(), now())",
+        )
+        .await;
         index_doc(&mut *db.pool.acquire().await.unwrap(), "a", "Title", Some("Name"), "body").await.unwrap();
         db.run("UPDATE document_search SET tsv = ''").await;
         prepare(&db.pool).await.unwrap();
@@ -667,7 +675,10 @@ mod tests {
         assert_eq!(q("& | ! :* ' \""), None);
         assert_eq!(q("Rust"), Some(("'rust':*".into(), None)));
         assert_eq!(q("rust async"), Some(("'rust' & 'async':*".into(), None)));
-        assert_eq!(q("a read-later app"), Some(("'a' & 'read' <-> 'later' & 'app':*".into(), Some("'a' & 'read' & 'later' & 'app':*".into()))));
+        assert_eq!(
+            q("a read-later app"),
+            Some(("'a' & 'read' <-> 'later' & 'app':*".into(), Some("'a' & 'read' & 'later' & 'app':*".into())))
+        );
         // Both ways to write an accent are the same.
         assert_eq!(q("Zo\u{eb}"), q("zoe\u{308}"));
     }
@@ -691,12 +702,14 @@ mod tests {
         let mut conn = db.pool.acquire().await.unwrap();
         db.run("CREATE TABLE _sqlx_migrations (version BIGINT PRIMARY KEY, description TEXT NOT NULL, installed_on TIMESTAMPTZ NOT NULL DEFAULT now(), success BOOLEAN NOT NULL, checksum BYTEA NOT NULL, execution_time BIGINT NOT NULL)").await;
         for m in MIGRATOR.iter().filter(|m| m.version < 2) {
-            sqlx::query("INSERT INTO _sqlx_migrations (version, description, success, checksum, execution_time) VALUES ($1, 'x', TRUE, $2, 0)")
-                .bind(m.version)
-                .bind(m.checksum.as_ref())
-                .execute(&mut *conn)
-                .await
-                .unwrap();
+            sqlx::query(
+                "INSERT INTO _sqlx_migrations (version, description, success, checksum, execution_time) VALUES ($1, 'x', TRUE, $2, 0)",
+            )
+            .bind(m.version)
+            .bind(m.checksum.as_ref())
+            .execute(&mut *conn)
+            .await
+            .unwrap();
         }
         for sql in [
             "INSERT INTO imports (format, created_at, links) VALUES ('csv', now(), 1)",

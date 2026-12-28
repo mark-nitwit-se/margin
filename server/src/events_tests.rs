@@ -86,19 +86,26 @@ impl Setup {
 
     async fn ask(&self, token: &str) -> axum::http::Response<Body> {
         use tower::ServiceExt;
-        let req = axum::http::Request::builder().uri("/api/events").header("authorization", format!("Bearer {token}")).body(Body::empty()).unwrap();
+        let req = axum::http::Request::builder()
+            .uri("/api/events")
+            .header("authorization", format!("Bearer {token}"))
+            .body(Body::empty())
+            .unwrap();
         api::routes(&self.s.state).0.with_state(self.s.state.clone()).oneshot(req).await.unwrap()
     }
 
     async fn open(&self, token: &str) -> Client {
         let res = self.ask(token).await;
         assert_eq!(res.status(), 200);
-        for (name, value) in [("content-type", "text/event-stream"), ("cache-control", "no-store, no-transform"), ("x-accel-buffering", "no")] {
+        for (name, value) in
+            [("content-type", "text/event-stream"), ("cache-control", "no-store, no-transform"), ("x-accel-buffering", "no")]
+        {
             assert_eq!(res.headers()[name], value);
         }
         let mut client = Client { body: res.into_body().into_data_stream(), rev: 0 };
         let ready = client.next().await.unwrap();
-        client.rev = ready.strip_prefix("event: ready\ndata: ").and_then(|r| r.trim_end().parse().ok()).unwrap_or_else(|| panic!("{ready}"));
+        client.rev =
+            ready.strip_prefix("event: ready\ndata: ").and_then(|r| r.trim_end().parse().ok()).unwrap_or_else(|| panic!("{ready}"));
         client
     }
 
@@ -186,7 +193,11 @@ async fn one_transaction_is_one_notification_and_a_burst_is_few_events() {
         .await
         .unwrap();
     sqlx::query("UPDATE documents SET seen = TRUE WHERE user_id = $1").bind(&user).execute(&mut *change).await.unwrap();
-    sqlx::query("INSERT INTO doc_tags (doc_id, name) SELECT id, 'x' FROM documents WHERE user_id = $1").bind(&user).execute(&mut *change).await.unwrap();
+    sqlx::query("INSERT INTO doc_tags (doc_id, name) SELECT id, 'x' FROM documents WHERE user_id = $1")
+        .bind(&user)
+        .execute(&mut *change)
+        .await
+        .unwrap();
     client.nothing().await;
     change.commit().await.unwrap();
     client.changed().await;
@@ -269,10 +280,12 @@ async fn a_lost_connection_comes_back_and_everyone_looks() {
     let ((_, a), (_, b)) = (t.user("a").await, t.user("b").await);
     let (mut one, mut two) = (t.open(&a).await, t.open(&b).await);
     // Only the process of this test, found by the name of its schema.
-    let ended = sqlx::query_scalar::<_, bool>("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = current_schema() AND query LIKE 'LISTEN%'")
-        .fetch_all(&t.s.db.pool)
-        .await
-        .unwrap();
+    let ended = sqlx::query_scalar::<_, bool>(
+        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = current_schema() AND query LIKE 'LISTEN%'",
+    )
+    .fetch_all(&t.s.db.pool)
+    .await
+    .unwrap();
     assert_eq!(ended, [true]);
     for client in [&mut one, &mut two] {
         let event = timeout(Duration::from_secs(5), client.next()).await.expect("look now");
@@ -365,7 +378,12 @@ async fn a_listener_that_panics_starts_again_and_streams_do_not_trust_it() {
     let mut client = t.open(&a).await;
     t.s.state.live.test().panics.store(3, SeqCst);
     // The next attempts panic, and in between the server waits for one, two and four seconds.
-    sqlx::query("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = current_schema() AND query LIKE 'LISTEN%'").execute(&t.s.db.pool).await.unwrap();
+    sqlx::query(
+        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = current_schema() AND query LIKE 'LISTEN%'",
+    )
+    .execute(&t.s.db.pool)
+    .await
+    .unwrap();
     t.ends(&mut client).await;
     assert_eq!(t.ask(&a).await.status(), 503);
     t.listens(2).await;

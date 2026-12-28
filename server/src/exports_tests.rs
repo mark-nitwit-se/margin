@@ -91,7 +91,13 @@ impl Setup {
     /// Gives a document a PDF with this content.
     async fn pdf(&self, id: &str, content: &[u8]) -> String {
         let hash = blobs::put(&self.s.state, content.to_vec(), blobs::PDF).await.unwrap();
-        sqlx::query("UPDATE documents SET category = 'pdf', file_hash = $2, file_size = $3 WHERE id = $1").bind(id).bind(&hash).bind(content.len() as i64).execute(&self.s.db.pool).await.unwrap();
+        sqlx::query("UPDATE documents SET category = 'pdf', file_hash = $2, file_size = $3 WHERE id = $1")
+            .bind(id)
+            .bind(&hash)
+            .bind(content.len() as i64)
+            .execute(&self.s.db.pool)
+            .await
+            .unwrap();
         hash
     }
 }
@@ -177,7 +183,10 @@ async fn documents_as_csv() {
     assert_eq!(status, 200);
     assert_eq!(headers["content-type"], "text/csv; charset=utf-8");
     assert_eq!(headers["content-disposition"], "attachment; filename=\"margin-documents.csv\"");
-    assert_eq!((&headers["cache-control"], &headers["x-content-type-options"]), (&"no-store".parse().unwrap(), &"nosniff".parse().unwrap()));
+    assert_eq!(
+        (&headers["cache-control"], &headers["x-content-type-options"]),
+        (&"no-store".parse().unwrap(), &"nosniff".parse().unwrap())
+    );
     assert_eq!(
         String::from_utf8(bytes).unwrap(),
         "\u{feff}url,title,author,site_name,category,location,tags,seen,reading_progress,furthest_progress,word_count,saved_at,published_at,note,id\n\
@@ -358,7 +367,8 @@ async fn feeds_as_opml() {
     assert_eq!(String::from_utf8(bytes.clone()).unwrap(), expected);
 
     let p = import::parse(&bytes, "margin-feeds.opml").unwrap();
-    let feeds: Vec<(&str, Option<&str>, Option<&str>)> = p.feeds.iter().map(|f| (f.url.as_str(), f.title.as_deref(), f.folder.as_deref())).collect();
+    let feeds: Vec<(&str, Option<&str>, Option<&str>)> =
+        p.feeds.iter().map(|f| (f.url.as_str(), f.title.as_deref(), f.folder.as_deref())).collect();
     assert_eq!(
         feeds,
         [
@@ -379,7 +389,15 @@ async fn highlights_as_markdown() {
     t.tag("one", "rust").await;
     t.tag("one", "to read: later").await;
     t.highlight("one", 90, Some(2), "Later on the page", None, &["#"]).await;
-    t.highlight("one", 10, Some(2), "*Not* _changed_ [x](y) # > `z`", Some("Line one\n- line two"), &["idea", "two words", "two, words", "a/b_c-d", "#c++", "日本 \u{1f600}", "& &", "#"]).await;
+    t.highlight(
+        "one",
+        10,
+        Some(2),
+        "*Not* _changed_ [x](y) # > `z`",
+        Some("Line one\n- line two"),
+        &["idea", "two words", "two, words", "a/b_c-d", "#c++", "日本 \u{1f600}", "& &", "#"],
+    )
+    .await;
     t.highlight("one", 500, Some(1), "First paragraph\nwith a line break\r\n\r\nSecond paragraph", Some(""), &[]).await;
     // Of the text of a PDF. It names its page too, and comes after those of the page.
     t.highlight("one", 3, None, "From the text", None, &[]).await;
@@ -399,7 +417,10 @@ async fn highlights_as_markdown() {
     t.highlight("trash", 1, None, "Gone", None, &[]).await;
 
     let (_, headers, bytes) = t.get(&t.ticket("highlights").await).await;
-    assert_eq!((&headers["content-type"], &headers["content-disposition"]), (&"application/zip".parse().unwrap(), &"attachment; filename=\"margin-highlights.zip\"".parse().unwrap()));
+    assert_eq!(
+        (&headers["content-type"], &headers["content-disposition"]),
+        (&"application/zip".parse().unwrap(), &"attachment; filename=\"margin-highlights.zip\"".parse().unwrap())
+    );
     let files = unzip(&bytes);
     let expected = r##"---
 title: "A \"title\": with\\ signs"
@@ -462,7 +483,15 @@ async fn highlights_in_the_format_of_the_user() {
     save(json!("---\r\nname: {{title}}\r\n---\r\n{{count}}")).await;
     assert_eq!(unzip(&t.export("highlights").await)[0].1, "---\nname: One\n---\n2");
     // What is no good template gives the built-in format, and so does a text that gets too long.
-    for template in [json!(""), json!(" \n"), json!("{{#note}}"), json!(7), json!(null), json!(["x"]), json!("{{#highlights}}".to_string() + &"{{note}}".repeat(400) + "{{/highlights}}")] {
+    for template in [
+        json!(""),
+        json!(" \n"),
+        json!("{{#note}}"),
+        json!(7),
+        json!(null),
+        json!(["x"]),
+        json!("{{#highlights}}".to_string() + &"{{note}}".repeat(400) + "{{/highlights}}"),
+    ] {
         if template.as_str().is_some_and(|t| t.contains("highlights")) {
             t.s.db.run("UPDATE highlights SET note = repeat('n', 6000) WHERE text = 'Second'").await;
             let with_note = built_in[0].1.replace("(p. 2)\n\nn\n", &format!("(p. 2)\n\n{}\n", "n".repeat(6000)));
@@ -493,12 +522,16 @@ async fn uploaded_files_and_their_names() {
         t.doc(&id, 1 + i as u32, None, title).await;
         t.pdf(&id, format!("%PDF {i}").as_bytes()).await;
     }
-    let expected: Vec<(String, String)> = titles.iter().enumerate().map(|(i, (_, name))| (format!("{name}.pdf"), format!("%PDF {i}"))).collect();
+    let expected: Vec<(String, String)> =
+        titles.iter().enumerate().map(|(i, (_, name))| (format!("{name}.pdf"), format!("%PDF {i}"))).collect();
     let first = t.export("files").await;
     assert_eq!(unzip(&first), expected);
     let mut zip = zip::ZipArchive::new(Cursor::new(&first)).unwrap();
     let entry = zip.by_index(0).unwrap();
-    assert_eq!((entry.compression(), entry.last_modified().unwrap().to_string().as_str()), (zip::CompressionMethod::Stored, "2026-01-01 10:00:00"));
+    assert_eq!(
+        (entry.compression(), entry.last_modified().unwrap().to_string().as_str()),
+        (zip::CompressionMethod::Stored, "2026-01-01 10:00:00")
+    );
     let mut lower: Vec<String> = expected.iter().map(|(name, _)| name.to_lowercase()).collect();
     lower.sort();
     lower.dedup();
@@ -559,14 +592,23 @@ async fn a_file_that_cannot_be_opened_does_not_stop_the_others() {
         }
     }
     let files = unzip(&t.export("files").await);
-    assert_eq!(files, [("good.pdf".to_string(), "%PDF good".to_string()), ("missing.txt".into(), "These files could not be read:\n\nfolder.pdf\nloop.pdf\n".into())]);
+    assert_eq!(
+        files,
+        [
+            ("good.pdf".to_string(), "%PDF good".to_string()),
+            ("missing.txt".into(), "These files could not be read:\n\nfolder.pdf\nloop.pdf\n".into())
+        ]
+    );
 }
 
 #[tokio::test]
 async fn a_user_with_nothing() {
     let t = Setup::new().await;
     let counts = t.s.json(Some(&t.session), "GET", "/api/exports", json!(null)).await;
-    assert_eq!(counts, (200, json!({ "documents": 0, "feeds": 0, "highlights": 0, "highlight_documents": 0, "files": 0, "files_size": 0 })));
+    assert_eq!(
+        counts,
+        (200, json!({ "documents": 0, "feeds": 0, "highlights": 0, "highlight_documents": 0, "files": 0, "files_size": 0 }))
+    );
     let csv = t.export("documents").await;
     assert_eq!(String::from_utf8(csv.clone()).unwrap().lines().count(), 1);
     assert!(import::parse(&csv, "margin-documents.csv").unwrap().items.is_empty());
@@ -583,10 +625,17 @@ async fn large_exports_come_in_batches() {
     t.s.db.run("INSERT INTO highlights (id, doc_id, text, start_offset, end_offset, created_at, updated_at) SELECT gen_random_uuid()::text, 'd' || n, 'h' || n || '-' || m, m, m + 1, now(), now() FROM generate_series(1, 120) n, generate_series(1, 3) m").await;
     t.s.db.run("INSERT INTO feeds (user_id, id, url, title, folder, created_at) SELECT 'a', 'f' || n, 'https://x.example.com/f' || n, 'F', 'folder' || n / 700, now() FROM generate_series(1, 1201) n").await;
     let hash = blobs::put(&t.s.state, vec![b'x'; 300_000], blobs::PDF).await.unwrap();
-    sqlx::query("UPDATE documents SET file_hash = $1, file_size = 300000 WHERE id IN ('d1', 'd2')").bind(&hash).execute(&t.s.db.pool).await.unwrap();
+    sqlx::query("UPDATE documents SET file_hash = $1, file_size = 300000 WHERE id IN ('d1', 'd2')")
+        .bind(&hash)
+        .execute(&t.s.db.pool)
+        .await
+        .unwrap();
 
     let p = import::parse(&t.export("documents").await, "x.csv").unwrap();
-    assert_eq!((p.items.len(), p.items[0].url.as_str(), p.items[1200].url.as_str()), (1201, "https://x.example.com/1", "https://x.example.com/1201"));
+    assert_eq!(
+        (p.items.len(), p.items[0].url.as_str(), p.items[1200].url.as_str()),
+        (1201, "https://x.example.com/1", "https://x.example.com/1201")
+    );
     let p = import::parse(&t.export("feeds").await, "x.opml").unwrap();
     assert_eq!((p.feeds.len(), p.feeds.iter().filter(|f| f.folder.as_deref() == Some("folder1")).count()), (1201, 502));
     let files = unzip(&t.export("highlights").await);
@@ -596,7 +645,10 @@ async fn large_exports_come_in_batches() {
     let files = unzip(&t.export("files").await);
     assert!(files.len() == 2 && files.iter().all(|(_, text)| text.len() == 300_000));
     let counts = t.s.json(Some(&t.session), "GET", "/api/exports", json!(null)).await.1;
-    assert_eq!(counts, json!({ "documents": 1201, "feeds": 1201, "highlights": 360, "highlight_documents": 120, "files": 2, "files_size": 600_000 }));
+    assert_eq!(
+        counts,
+        json!({ "documents": 1201, "feeds": 1201, "highlights": 360, "highlight_documents": 120, "files": 2, "files_size": 600_000 })
+    );
 }
 
 // ---------------------------------------------------------------- tickets
@@ -609,7 +661,8 @@ async fn a_ticket_works_once() {
     let ticket = url.strip_prefix("/api/exports/download?ticket=").unwrap();
     assert!(ticket.len() == 64 && ticket.chars().all(|c| c.is_ascii_hexdigit()));
     // The database has only the hash.
-    let row: (Vec<u8>, String) = sqlx::query_as("SELECT token_hash, to_jsonb(t)::text FROM export_tickets t").fetch_one(&t.s.db.pool).await.unwrap();
+    let row: (Vec<u8>, String) =
+        sqlx::query_as("SELECT token_hash, to_jsonb(t)::text FROM export_tickets t").fetch_one(&t.s.db.pool).await.unwrap();
     assert_eq!(row.0, auth::hash_token(ticket));
     assert!(!row.1.contains(ticket));
 
@@ -621,17 +674,29 @@ async fn a_ticket_works_once() {
     let hash: String = row.0.iter().map(|b| format!("{b:02x}")).collect();
     let fresh = t.ticket("documents").await;
     let fresh = fresh.split_once('?').unwrap().1;
-    for query in [&format!("?ticket={}", auth::new_token()), &format!("?ticket={hash}"), "?ticket=", "", "?other=1", &format!("?{fresh}&{fresh}"), "?ticket=%ff"] {
+    for query in [
+        &format!("?ticket={}", auth::new_token()),
+        &format!("?ticket={hash}"),
+        "?ticket=",
+        "",
+        "?other=1",
+        &format!("?{fresh}&{fresh}"),
+        "?ticket=%ff",
+    ] {
         t.refused(&format!("/api/exports/download{query}")).await;
     }
     // A session is no ticket.
     t.refused(&format!("/api/exports/download?ticket={}", t.session)).await;
     // The address starts like the one that asked for it, so that a client stays where it is.
-    let url = t.s.json(Some(&t.session), "POST", "/api/v1/exports", json!({ "what": "documents" })).await.1["url"].as_str().unwrap().to_string();
+    let url =
+        t.s.json(Some(&t.session), "POST", "/api/v1/exports", json!({ "what": "documents" })).await.1["url"].as_str().unwrap().to_string();
     assert!(url.starts_with("/api/v1/exports/download?ticket="));
     assert_eq!(t.get(&url).await.0, 200);
     t.refused(&url.replace("/api/v1/", "/api/")).await;
-    assert_eq!(t.s.json(Some(&t.session), "POST", "/api/exports", json!({ "what": "everything" })).await, (400, json!({ "error": "unknown export" })));
+    assert_eq!(
+        t.s.json(Some(&t.session), "POST", "/api/exports", json!({ "what": "everything" })).await,
+        (400, json!({ "error": "unknown export" }))
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -713,7 +778,11 @@ async fn a_ticket_ends_with_the_sessions() {
 
     let url = t.ticket("documents").await;
     t.s.session(&"a".into()).await;
-    let id: String = sqlx::query_scalar("SELECT id FROM sessions WHERE user_id = 'a' AND token_hash != $1").bind(auth::hash_token(&t.session)).fetch_one(&t.s.db.pool).await.unwrap();
+    let id: String = sqlx::query_scalar("SELECT id FROM sessions WHERE user_id = 'a' AND token_hash != $1")
+        .bind(auth::hash_token(&t.session))
+        .fetch_one(&t.s.db.pool)
+        .await
+        .unwrap();
     assert_eq!(t.s.json(Some(&t.session), "DELETE", &format!("/api/me/sessions/{id}"), json!(null)).await.0, 200);
     t.refused(&url).await;
     // Someone else keeps theirs.
@@ -756,9 +825,17 @@ async fn an_export_has_only_the_library_of_its_user() {
     t.s.db.run("INSERT INTO feeds (user_id, id, url, title, folder, created_at) VALUES ('a', 'f', 'https://alice.example.com/rss', 'alice', 'alice', now())").await;
     // The other user has one of each too.
     t.s.db.run("INSERT INTO documents (user_id, id, title, note, file_hash, saved_at, updated_at) SELECT 'b', 'two', 'bob', 'bob', file_hash, now(), now() FROM documents").await;
-    t.s.db.run("INSERT INTO feeds (user_id, id, url, title, created_at) VALUES ('b', 'g', 'https://bob.example.com/rss', 'bob', now())").await;
+    t.s.db
+        .run("INSERT INTO feeds (user_id, id, url, title, created_at) VALUES ('b', 'g', 'https://bob.example.com/rss', 'bob', now())")
+        .await;
     for what in ["documents", "feeds", "highlights", "files"] {
-        let readable = |bytes: Vec<u8>| if bytes.starts_with(b"PK") { format!("{:?}", names(&bytes)) + &unzip(&bytes)[0].1.replace("%PDF alice", "") } else { String::from_utf8(bytes).unwrap() };
+        let readable = |bytes: Vec<u8>| {
+            if bytes.starts_with(b"PK") {
+                format!("{:?}", names(&bytes)) + &unzip(&bytes)[0].1.replace("%PDF alice", "")
+            } else {
+                String::from_utf8(bytes).unwrap()
+            }
+        };
         let (mine, theirs) = (readable(t.export(what).await), readable(t.export_of(&b, what).await));
         assert!(mine.contains("alice") && !mine.contains("bob"), "{what}: {mine}");
         assert!(theirs.contains("bob") && !theirs.contains("alice"), "{what}: {theirs}");

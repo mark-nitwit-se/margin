@@ -80,10 +80,7 @@ async fn touch(tx: &mut PgConnection, file: &Path, hash: &str, size: u64, media_
 /// Stores bytes and returns their hash. Content that is here already is not written again.
 pub async fn put(state: &AppState, bytes: Vec<u8>, media_type: &str) -> anyhow::Result<String> {
     // CPU work for a large file. It runs off the async threads.
-    let (hash, bytes) = tokio::task::spawn_blocking(move || {
-        (hex(Sha256::digest(&bytes)), bytes)
-    })
-    .await?;
+    let (hash, bytes) = tokio::task::spawn_blocking(move || (hex(Sha256::digest(&bytes)), bytes)).await?;
     let file = path(&state.data_dir, &hash);
     let mut tx = state.db.begin().await?;
     if !touch(&mut tx, &file, &hash, bytes.len() as u64, media_type).await? {
@@ -251,7 +248,11 @@ impl Drop for Incoming {
 /// it is now. So a caller that does not find the file must ask here once more.
 pub async fn document_file(state: &AppState, user: &UserId, doc: &str) -> sqlx::Result<Option<PathBuf>> {
     let row: Option<(Option<String>, Option<String>)> =
-        sqlx::query_as("SELECT file_hash, file_path FROM documents WHERE id = $1 AND user_id = $2").bind(doc).bind(user).fetch_optional(&state.db).await?;
+        sqlx::query_as("SELECT file_hash, file_path FROM documents WHERE id = $1 AND user_id = $2")
+            .bind(doc)
+            .bind(user)
+            .fetch_optional(&state.db)
+            .await?;
     Ok(row.and_then(|(hash, old)| hash.map(|h| path(&state.data_dir, &h)).or_else(|| old.map(|rel| state.data_dir.join(rel)))))
 }
 
@@ -259,7 +260,11 @@ pub async fn document_file(state: &AppState, user: &UserId, doc: &str) -> sqlx::
 pub async fn open(path: &Path) -> io::Result<(tokio::fs::File, u64)> {
     let file = tokio::fs::File::open(path).await?;
     let about = file.metadata().await?;
-    if about.is_file() { Ok((file, about.len())) } else { Err(io::Error::other("not a file")) }
+    if about.is_file() {
+        Ok((file, about.len()))
+    } else {
+        Err(io::Error::other("not a file"))
+    }
 }
 
 /// The first `size` bytes of a file as the body of an answer, read in pieces while the client takes them.
@@ -278,7 +283,9 @@ pub fn stream(file: tokio::fs::File, size: u64) -> axum::body::Body {
 /// cannot be moved stays as it is, and the next start tries again. Returns how many were moved.
 pub async fn move_old_files(state: &AppState) -> sqlx::Result<usize> {
     let old: Vec<(String, UserId, String)> =
-        sqlx::query_as("SELECT id, user_id, file_path FROM documents WHERE file_path IS NOT NULL AND file_hash IS NULL ORDER BY id").fetch_all(&state.db).await?;
+        sqlx::query_as("SELECT id, user_id, file_path FROM documents WHERE file_path IS NOT NULL AND file_hash IS NULL ORDER BY id")
+            .fetch_all(&state.db)
+            .await?;
     if old.is_empty() {
         return Ok(0);
     }
@@ -302,12 +309,13 @@ async fn move_old_file(state: &AppState, user: &UserId, doc: &str, rel: &str) ->
     let new = match tokio::task::spawn_blocking(move || Incoming::from_file(&data_dir, &from)).await? {
         Ok(new) => new,
         Err(WriteError::Disk(e)) if e.kind() == io::ErrorKind::NotFound => {
-            let wanted: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM documents WHERE id = $1 AND user_id = $2 AND file_path = $3)")
-                .bind(doc)
-                .bind(user)
-                .bind(rel)
-                .fetch_one(&state.db)
-                .await?;
+            let wanted: bool =
+                sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM documents WHERE id = $1 AND user_id = $2 AND file_path = $3)")
+                    .bind(doc)
+                    .bind(user)
+                    .bind(rel)
+                    .fetch_one(&state.db)
+                    .await?;
             if wanted {
                 tracing::warn!("the file {rel} of a document is missing");
             }
@@ -321,7 +329,11 @@ async fn move_old_file(state: &AppState, user: &UserId, doc: &str, rel: &str) ->
     let mut tx = state.db.begin().await?;
     // The document can be gone by now. Then the sweep takes the blob.
     let now: Option<Option<String>> =
-        sqlx::query_scalar("SELECT file_path FROM documents WHERE id = $1 AND user_id = $2 FOR NO KEY UPDATE").bind(doc).bind(user).fetch_optional(&mut *tx).await?;
+        sqlx::query_scalar("SELECT file_path FROM documents WHERE id = $1 AND user_id = $2 FOR NO KEY UPDATE")
+            .bind(doc)
+            .bind(user)
+            .fetch_optional(&mut *tx)
+            .await?;
     if now.flatten().as_deref() != Some(rel) {
         return Ok(false);
     }
@@ -470,7 +482,11 @@ mod tests {
         let sweeper = tokio::spawn(async move {
             let mut swept = 0;
             while !done.load(std::sync::atomic::Ordering::SeqCst) {
-                sqlx::query("UPDATE blobs SET created_at = now() - interval '2 hours' WHERE hash = $1").bind(ABC).execute(&state.db).await.unwrap();
+                sqlx::query("UPDATE blobs SET created_at = now() - interval '2 hours' WHERE hash = $1")
+                    .bind(ABC)
+                    .execute(&state.db)
+                    .await
+                    .unwrap();
                 swept += sweep(&state).await.unwrap();
             }
             swept
@@ -479,7 +495,8 @@ mod tests {
             put(&s.state, b"abc".to_vec(), "text/plain").await.unwrap();
             // Whatever the sweep does now: while a row is there and locked, its file is there too.
             let mut tx = s.db.pool.begin().await.unwrap();
-            let row: Option<i32> = sqlx::query_scalar("SELECT 1 FROM blobs WHERE hash = $1 FOR KEY SHARE").bind(ABC).fetch_optional(&mut *tx).await.unwrap();
+            let row: Option<i32> =
+                sqlx::query_scalar("SELECT 1 FROM blobs WHERE hash = $1 FOR KEY SHARE").bind(ABC).fetch_optional(&mut *tx).await.unwrap();
             assert_eq!(row.is_some(), path(&s.state.data_dir, ABC).exists());
         }
         stop.store(true, std::sync::atomic::Ordering::SeqCst);

@@ -11,7 +11,8 @@ use std::time::Duration;
 
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n one";
 const JPEG: &[u8] = b"\xff\xd8\xff\xe0 two";
-const SVG: &str = "<?xml version=\"1.0\"?>\n<!-- made by hand -->\n<svg xmlns=\"http://www.w3.org/2000/svg\"><script>alert(1)</script></svg>";
+const SVG: &str =
+    "<?xml version=\"1.0\"?>\n<!-- made by hand -->\n<svg xmlns=\"http://www.w3.org/2000/svg\"><script>alert(1)</script></svg>";
 
 #[test]
 fn the_type_comes_from_the_first_bytes() {
@@ -78,7 +79,14 @@ fn answer(kind: &str, body: &[u8]) -> Vec<u8> {
 }
 
 fn article(images: &str) -> Vec<u8> {
-    answer("text/html", format!("<html><head><title>T</title></head><body><article><p>{0}</p>{images}<p>{0}</p></article></body></html>", "Words of the page. ".repeat(60)).as_bytes())
+    answer(
+        "text/html",
+        format!(
+            "<html><head><title>T</title></head><body><article><p>{0}</p>{images}<p>{0}</p></article></body></html>",
+            "Words of the page. ".repeat(60)
+        )
+        .as_bytes(),
+    )
 }
 
 async fn setup() -> Setup {
@@ -166,7 +174,8 @@ impl Setup {
 
     /// The bytes and the headers of a stored image.
     async fn image(&self, token: &str, doc: &str, hash: &str) -> (u16, axum::http::HeaderMap, Vec<u8>) {
-        let req = axum::http::Request::get(format!("/api/documents/{doc}/images/{hash}")).header("authorization", format!("Bearer {token}"));
+        let req =
+            axum::http::Request::get(format!("/api/documents/{doc}/images/{hash}")).header("authorization", format!("Bearer {token}"));
         let app = crate::api::routes(&self.s.state).0.with_state(self.s.state.clone());
         let res = tower::ServiceExt::oneshot(app, req.body(axum::body::Body::empty()).unwrap()).await.unwrap();
         let (status, headers) = (res.status().as_u16(), res.headers().clone());
@@ -204,7 +213,8 @@ async fn the_images_of_a_saved_page() {
     urls.sort();
     assert_eq!(urls, ["/a.png", "/b.jpg", "/c.svg?x=1&y=2", "/same.png"].map(|p| format!("{}{p}", t.site)));
     assert!(urls.iter().all(|u| html.contains(&u.replace('&', "&amp;"))), "{html}");
-    let hash = |path: &str| images.iter().find(|i| i["url"].as_str().unwrap().ends_with(path)).unwrap()["hash"].as_str().unwrap().to_string();
+    let hash =
+        |path: &str| images.iter().find(|i| i["url"].as_str().unwrap().ends_with(path)).unwrap()["hash"].as_str().unwrap().to_string();
     // The same bytes under two addresses are one file.
     assert_eq!(hash("/a.png"), hash("/same.png"));
     assert_eq!((t.files().len(), t.s.db.count("SELECT count(*) FROM blobs").await), (3, 3));
@@ -244,7 +254,9 @@ async fn a_second_run_fetches_only_what_is_missing() {
     let id = t.save(&t.token, "/page").await;
     t.work().await;
     sqlx::query("DELETE FROM document_images WHERE url LIKE '%/b.jpg'").execute(&t.s.db.pool).await.unwrap();
-    jobs::enqueue(&mut t.s.db.pool.acquire().await.unwrap(), &UserId::from("a"), jobs::FETCH_IMAGES, &id, None, chrono::Utc::now()).await.unwrap();
+    jobs::enqueue(&mut t.s.db.pool.acquire().await.unwrap(), &UserId::from("a"), jobs::FETCH_IMAGES, &id, None, chrono::Utc::now())
+        .await
+        .unwrap();
     t.work().await;
     assert_eq!(t.job(&id).await.unwrap().1.as_deref(), Some("4 of 8 images stored"));
     assert_eq!((t.asked("/a.png"), t.asked("/same.png"), t.asked("/b.jpg"), t.asked("/page")), (1, 1, 2, 1));
@@ -272,7 +284,8 @@ async fn users_share_the_files_but_not_the_access() {
     let (one, two) = (t.save(&t.token, "/page").await, t.save(&b, "/page").await);
     t.work().await;
     assert_eq!((t.s.db.count("SELECT count(*) FROM document_images").await, t.files().len()), (8, 3));
-    let hash: String = sqlx::query_scalar("SELECT hash FROM document_images WHERE doc_id = $1 LIMIT 1").bind(&one).fetch_one(&t.s.db.pool).await.unwrap();
+    let hash: String =
+        sqlx::query_scalar("SELECT hash FROM document_images WHERE doc_id = $1 LIMIT 1").bind(&one).fetch_one(&t.s.db.pool).await.unwrap();
     for (token, own, other) in [(&t.token, &one, &two), (&b, &two, &one)] {
         assert_eq!(t.image(token, own, &hash).await.0, 200);
         assert_eq!(t.image(token, other, &hash).await.0, 404);
@@ -325,7 +338,10 @@ async fn feed_items_get_their_images_in_the_library() {
     assert_eq!(t.s.db.count(IMAGE_JOBS).await, 0);
 
     t.call("PATCH", "/api/documents/one", json!({ "location": "later" })).await;
-    assert_eq!(t.s.db.count("SELECT count(*) FROM jobs WHERE kind = 'fetch_images' AND doc_id = 'one' AND priority = 2 AND user_id = 'a'").await, 1);
+    assert_eq!(
+        t.s.db.count("SELECT count(*) FROM jobs WHERE kind = 'fetch_images' AND doc_id = 'one' AND priority = 2 AND user_id = 'a'").await,
+        1
+    );
     // Back and forth does not make a second job, neither before it runs nor after.
     for to in ["feed", "inbox"] {
         t.call("PATCH", "/api/documents/one", json!({ "location": to })).await;
@@ -341,7 +357,10 @@ async fn feed_items_get_their_images_in_the_library() {
     t.s.db.run("DELETE FROM documents WHERE feed_id IS NOT NULL").await;
     t.call("PATCH", "/api/documents/one", json!({ "location": "feed" })).await;
     assert_eq!(t.call("POST", "/api/documents/bulk-move", json!({ "from": "feed", "to": "archive" })).await["moved"], 3);
-    assert_eq!(t.s.db.count("SELECT count(*) FROM jobs WHERE kind = 'fetch_images' AND doc_id IN ('two', 'three') AND priority = 12").await, 2);
+    assert_eq!(
+        t.s.db.count("SELECT count(*) FROM jobs WHERE kind = 'fetch_images' AND doc_id IN ('two', 'three') AND priority = 12").await,
+        2
+    );
     assert_eq!(t.s.db.count(IMAGE_JOBS).await, 3);
     t.work().await;
     assert_eq!(t.job("two").await, Some(("done".into(), Some("1 of 1 images stored".into()))));
@@ -356,7 +375,10 @@ async fn feed_items_get_their_images_in_the_library() {
 #[tokio::test(flavor = "multi_thread")]
 async fn places_that_have_to_wait() {
     let t = setup().await;
-    let feed = t.call("POST", "/api/documents", json!({ "url": format!("{}/page", t.site), "location": "feed" })).await["id"].as_str().unwrap().to_string();
+    let feed = t.call("POST", "/api/documents", json!({ "url": format!("{}/page", t.site), "location": "feed" })).await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     t.work().await;
     assert_eq!(t.s.db.count(IMAGE_JOBS).await, 0);
     t.call("PATCH", &format!("/api/documents/{feed}"), json!({ "location": "inbox" })).await;
@@ -406,8 +428,15 @@ async fn a_very_long_address() {
     let t = setup().await;
     let long: String = (0..150).map(|_| uuid::Uuid::new_v4().simple().to_string()).collect();
     t.item("long").await;
-    sqlx::query("UPDATE documents SET location = 'inbox', content_html = '<img src=\"' || $1 || '/n' || $2 || '\">' WHERE id = 'long'").bind(&t.site).bind(&long).execute(&t.s.db.pool).await.unwrap();
-    jobs::enqueue(&mut t.s.db.pool.acquire().await.unwrap(), &UserId::from("a"), jobs::FETCH_IMAGES, "long", None, chrono::Utc::now()).await.unwrap();
+    sqlx::query("UPDATE documents SET location = 'inbox', content_html = '<img src=\"' || $1 || '/n' || $2 || '\">' WHERE id = 'long'")
+        .bind(&t.site)
+        .bind(&long)
+        .execute(&t.s.db.pool)
+        .await
+        .unwrap();
+    jobs::enqueue(&mut t.s.db.pool.acquire().await.unwrap(), &UserId::from("a"), jobs::FETCH_IMAGES, "long", None, chrono::Utc::now())
+        .await
+        .unwrap();
     t.work().await;
     assert_eq!(t.job("long").await.unwrap().1.as_deref(), Some("1 of 1 images stored"));
 }
@@ -418,8 +447,20 @@ async fn the_images_of_a_whole_library() {
     let t = setup().await;
     let b = t.s.session(&t.s.db.user("b").await).await;
     let all = [
-        "yes-article", "yes-from-feed", "yes-archive", "in-feed", "in-trash", "a-pdf", "processing", "failed", "no-image", "has-copy", "job-done", "job-failed",
-        "job-waits", "of-b",
+        "yes-article",
+        "yes-from-feed",
+        "yes-archive",
+        "in-feed",
+        "in-trash",
+        "a-pdf",
+        "processing",
+        "failed",
+        "no-image",
+        "has-copy",
+        "job-done",
+        "job-failed",
+        "job-waits",
+        "of-b",
     ];
     for id in all {
         t.item(id).await;
@@ -456,7 +497,10 @@ async fn the_images_of_a_whole_library() {
     assert_eq!(queued, [0, 3]);
     assert_eq!(t.call("POST", path, json!(null)).await, json!({ "queued": 0 }));
     let new: Vec<(String, String, i64)> =
-        sqlx::query_as("SELECT doc_id, user_id, priority FROM jobs WHERE kind = 'fetch_images' AND priority != 0 ORDER BY doc_id").fetch_all(&t.s.db.pool).await.unwrap();
+        sqlx::query_as("SELECT doc_id, user_id, priority FROM jobs WHERE kind = 'fetch_images' AND priority != 0 ORDER BY doc_id")
+            .fetch_all(&t.s.db.pool)
+            .await
+            .unwrap();
     assert_eq!(new, ["yes-archive", "yes-article", "yes-from-feed"].map(|d| (d.into(), "a".into(), jobs::PRIORITY_IMAGES_LOW)));
     assert_eq!(t.call("GET", path, json!(null)).await, json!({ "documents": 0, "running": 4 }));
     assert_eq!(t.s.json(Some(&b), "GET", path, json!(null)).await.1, json!({ "documents": 1, "running": 0 }));
@@ -501,7 +545,9 @@ async fn two_sites() -> (Setup, String, Arc<Mutex<Vec<String>>>) {
             "/post" => answer("text/html", post(OTHER_COVER).as_bytes()),
             "/a.png" => answer("image/png", PNG),
             "/b.jpg" => answer("image/jpeg", JPEG),
-            "/away.png" => b"HTTP/1.1 302 Found\r\nLocation: http://other.test/away.png\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
+            "/away.png" => {
+                b"HTTP/1.1 302 Found\r\nLocation: http://other.test/away.png\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()
+            }
             _ => b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
         }
     })
@@ -595,7 +641,13 @@ async fn a_page_of_an_archive_from_a_token() {
     assert_eq!(t.known().await, (true, None, copies(&["http://archive.ph/k/1.png", "http://other.test/2.png"])));
     let addresses: (String, String) = sqlx::query_as("SELECT url, read_from FROM documents").fetch_one(&t.s.db.pool).await.unwrap();
     assert_eq!(addresses, ("http://other.test/post".to_string(), "http://archive.ph/k".to_string()));
-    let mut referers: Vec<String> = t.heads.lock().unwrap().iter().filter_map(|h| h.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("referer: ").map(String::from))).collect();
+    let mut referers: Vec<String> = t
+        .heads
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|h| h.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("referer: ").map(String::from)))
+        .collect();
     referers.sort();
     assert_eq!(referers, ["http://archive.ph/", "http://archive.ph/k"]);
 }

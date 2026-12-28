@@ -16,7 +16,10 @@ async fn setup() -> Setup {
     let s = TestServer::new(TestDb::new().await);
     let session = s.session(&s.db.user("a").await).await;
     s.db.user("b").await;
-    let token = s.json(Some(&session), "POST", "/api/v1/account/tokens", json!({ "name": "x", "scope": "read" })).await.1["token"].as_str().unwrap().to_string();
+    let token = s.json(Some(&session), "POST", "/api/v1/account/tokens", json!({ "name": "x", "scope": "read" })).await.1["token"]
+        .as_str()
+        .unwrap()
+        .to_string();
     s.db.run("INSERT INTO documents (user_id, id, title, status, content_html, note, saved_at, updated_at) VALUES
         ('a', 'd1', 'One', 'ready', '<p>one two three</p>', NULL, now(), now()), ('a', 'd2', 'Two', 'ready', '<p>one two</p>', NULL, now(), now()),
         ('a', 'd3', 'Three', 'ready', '<p>one two</p>', NULL, now(), now()), ('a', 'd4', 'Four', 'ready', '<p>one two</p>', '', now(), now()),
@@ -134,8 +137,15 @@ async fn a_notebook_has_all_that_the_file_needs() {
     let d = &v["notebooks"][0];
     assert_eq!(v["notebooks"].as_array().unwrap().len(), 1);
     for (field, expected) in [
-        ("url", json!("https://x.example.com")), ("title", json!("One")), ("author", json!("Ann")), ("site_name", json!("X")), ("note", json!("N")), ("tags", json!(["a", "b"])),
-        ("published_at", json!("Mon, 05 Jan 2026 10:00:00 GMT")), ("saved_at", json!("2026-01-05T10:00:00.000Z")), ("more_highlights", json!(false)),
+        ("url", json!("https://x.example.com")),
+        ("title", json!("One")),
+        ("author", json!("Ann")),
+        ("site_name", json!("X")),
+        ("note", json!("N")),
+        ("tags", json!(["a", "b"])),
+        ("published_at", json!("Mon, 05 Jan 2026 10:00:00 GMT")),
+        ("saved_at", json!("2026-01-05T10:00:00.000Z")),
+        ("more_highlights", json!(false)),
     ] {
         assert_eq!(d[field], expected, "{field}");
     }
@@ -148,7 +158,11 @@ async fn a_notebook_has_all_that_the_file_needs() {
         assert_eq!(t.read(&format!("/notebooks?{query}")).await["notebooks"], json!([]), "{query}");
     }
     for query in ["changed_after=yesterday", "changed_after=", "changed_after=2026-01-05", "filter=(", "limit=x"] {
-        assert_eq!(t.s.send(Some(&t.token), "GET", &format!("/api/v1/notebooks?{query}"), crate::testdb::Send::Nothing).await.0, 400, "{query}");
+        assert_eq!(
+            t.s.send(Some(&t.token), "GET", &format!("/api/v1/notebooks?{query}"), crate::testdb::Send::Nothing).await.0,
+            400,
+            "{query}"
+        );
     }
 }
 
@@ -195,8 +209,12 @@ async fn an_answer_has_a_limit() {
 
     // Four notebooks with 6 MB each: 4 MB of one, and the page ends early.
     t.s.db.run("DELETE FROM highlights").await;
-    t.s.db.run("INSERT INTO highlights (id, doc_id, text, start_offset, end_offset, created_at, updated_at)
-        SELECT d || '-' || n, 'd' || d, repeat('x', 1000000), n, n + 1, now(), now() FROM generate_series(1, 4) d, generate_series(1, 6) n").await;
+    t.s.db
+        .run(
+            "INSERT INTO highlights (id, doc_id, text, start_offset, end_offset, created_at, updated_at)
+        SELECT d || '-' || n, 'd' || d, repeat('x', 1000000), n, n + 1, now(), now() FROM generate_series(1, 4) d, generate_series(1, 6) n",
+        )
+        .await;
     let (mut found, mut after) = (vec![], String::new());
     loop {
         let v = t.read(&format!("/notebooks?limit=200{after}")).await;
@@ -284,7 +302,12 @@ async fn highlights_that_changed() {
     let t = setup().await;
     let id = t.mark("d3").await;
     for body in [
-        json!({ "note": "n" }), json!({ "color": "blue" }), json!({ "tags": ["x"] }), json!({ "remove_tags": ["x"] }), json!({ "text": "two", "start_offset": 4, "end_offset": 7 }), json!({ "review": "never" }),
+        json!({ "note": "n" }),
+        json!({ "color": "blue" }),
+        json!({ "tags": ["x"] }),
+        json!({ "remove_tags": ["x"] }),
+        json!({ "text": "two", "start_offset": 4, "end_offset": 7 }),
+        json!({ "review": "never" }),
     ] {
         t.s.db.run("UPDATE highlights SET updated_at = '2026-01-05T00:00:00Z'").await;
         t.call("PATCH", &format!("/highlights/{id}"), body.clone()).await;
@@ -293,7 +316,10 @@ async fn highlights_that_changed() {
     }
     let new = t.mark("d4").await;
     assert_eq!(ids(&t.read("/highlights?updated_after=2026-01-05T01:00:00%2B01:00&limit=1").await), [new]);
-    assert_eq!(t.s.json(Some(&t.token), "GET", "/api/v1/highlights?updated_after=x", json!(null)).await, (400, json!({ "error": "updated_after must be a time such as 2026-12-26T09:30:00.000Z." })));
+    assert_eq!(
+        t.s.json(Some(&t.token), "GET", "/api/v1/highlights?updated_after=x", json!(null)).await,
+        (400, json!({ "error": "updated_after must be a time such as 2026-12-26T09:30:00.000Z." }))
+    );
 }
 
 #[tokio::test]
@@ -303,9 +329,29 @@ async fn the_start_of_an_id() {
         ('a', 'abcdef01-0000-4000-8000-000000000001', 'A', now(), now(), NULL), ('a', 'abcdef02-0000-4000-8000-000000000002', 'B', now(), now(), NULL),
         ('a', 'abcdef03-0000-4000-8000-000000000003', 'C', now(), now(), now()), ('b', 'abcdef04-0000-4000-8000-000000000004', 'D', now(), now(), NULL)").await;
     let found = |start: &'static str| async move { ids(&t.read(&format!("/documents?sort=shortest&id_prefix={start}")).await).len() };
-    assert_eq!((found("abcdef").await, found("ABCDEF01").await, found("abcdef01-0000-4000-8000-000000000001").await, found("abcdef03").await, found("abcdef04").await), (2, 1, 1, 0, 0));
+    assert_eq!(
+        (
+            found("abcdef").await,
+            found("ABCDEF01").await,
+            found("abcdef01-0000-4000-8000-000000000001").await,
+            found("abcdef03").await,
+            found("abcdef04").await
+        ),
+        (2, 1, 1, 0, 0)
+    );
     assert_eq!(ids(&t.read("/documents?location=trash&id_prefix=abcdef").await).len(), 1);
-    for bad in ["", "abcde", "%25%25%25%25%25%25", "______", "abcdef%25", "abcdef_", "abcdef%5C", "abcdeg", "abcdef%00", "abcdef01-0000-4000-8000-0000000000011"] {
+    for bad in [
+        "",
+        "abcde",
+        "%25%25%25%25%25%25",
+        "______",
+        "abcdef%25",
+        "abcdef_",
+        "abcdef%5C",
+        "abcdeg",
+        "abcdef%00",
+        "abcdef01-0000-4000-8000-0000000000011",
+    ] {
         let (status, v) = t.s.json(Some(&t.token), "GET", &format!("/api/v1/documents?id_prefix={bad}"), json!(null)).await;
         assert_eq!((status, v["error"].as_str().unwrap().starts_with("The start of an id has 6 to 36")), (400, true), "{bad}");
     }

@@ -7,7 +7,10 @@
 use crate::auth::{self, Caller, Scope, User, UserId};
 use crate::error::{ApiResult, AppError};
 use crate::filter::{push, Arg};
-use crate::{accounts, address, blobs, bulk, content, db, digest, events, exports, feeds, filter, full_text, import, jobs, notebooks, organize, parser, review, shares, sync, AppState};
+use crate::{
+    accounts, address, blobs, bulk, content, db, digest, events, exports, feeds, filter, full_text, import, jobs, notebooks, organize,
+    parser, review, shares, sync, AppState,
+};
 use axum::body::Body;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{DefaultBodyLimit, FromRequest, Multipart, Path, Query, Request, State};
@@ -84,7 +87,9 @@ impl Routes<'_> {
         let route = match access {
             Access::Public => route,
             Access::User => route.route_layer(from_fn_with_state(self.state.clone(), auth::require_user)),
-            Access::UserOrToken(scope) => route.route_layer(from_fn_with_state((self.state.clone(), Some(scope)), auth::require_user_or_token)),
+            Access::UserOrToken(scope) => {
+                route.route_layer(from_fn_with_state((self.state.clone(), Some(scope)), auth::require_user_or_token))
+            }
             Access::UserOrAnyToken => route.route_layer(from_fn_with_state((self.state.clone(), None), auth::require_user_or_token)),
             Access::Admin => route.route_layer(from_fn_with_state(self.state.clone(), auth::require_admin)),
         };
@@ -391,12 +396,20 @@ pub async fn load_docs(conn: &mut PgConnection, user: &UserId, ids: &[String]) -
 /// The status of a document of this user. The document stays locked until the transaction ends, so that
 /// two requests for the same document run one after the other. A document of another user is not found.
 pub async fn lock_doc(tx: &mut PgConnection, user: &UserId, id: &str) -> sqlx::Result<String> {
-    sqlx::query_scalar("SELECT status FROM documents WHERE id = $1 AND user_id = $2 FOR NO KEY UPDATE").bind(id).bind(user).fetch_one(tx).await
+    sqlx::query_scalar("SELECT status FROM documents WHERE id = $1 AND user_id = $2 FOR NO KEY UPDATE")
+        .bind(id)
+        .bind(user)
+        .fetch_one(tx)
+        .await
 }
 
 /// The answer for a change that found nothing to change: there is no such thing, or it belongs to another user.
 fn found(done: PgQueryResult) -> ApiResult<()> {
-    if done.rows_affected() == 0 { Err(AppError::not_found()) } else { Ok(()) }
+    if done.rows_affected() == 0 {
+        Err(AppError::not_found())
+    } else {
+        Ok(())
+    }
 }
 
 /// What a list of documents shows. A bulk action takes the same parameters.
@@ -531,7 +544,14 @@ pub const RANKED: i64 = 2000;
 
 /// `limit` matches of a search from `offset` on: the newest `ranked` ones with the best first, and after them the older ones
 /// with the newest first. The first group is also the start of the list by date, so the second one goes on in that list.
-pub async fn best_matches(pool: &sqlx::PgPool, user: &UserId, p: &ListParams, query: db::SearchQuery, (limit, offset): (i64, i64), ranked: i64) -> ApiResult<Vec<Doc>> {
+pub async fn best_matches(
+    pool: &sqlx::PgPool,
+    user: &UserId,
+    p: &ListParams,
+    query: db::SearchQuery,
+    (limit, offset): (i64, i64),
+    ranked: i64,
+) -> ApiResult<Vec<Doc>> {
     let mut docs: Vec<Doc> = vec![];
     if offset < ranked {
         let mut args: Vec<Arg> = vec![];
@@ -561,10 +581,11 @@ pub async fn best_matches(pool: &sqlx::PgPool, user: &UserId, p: &ListParams, qu
 async fn counts(State(state): State<AppState>, user: User) -> ApiResult<Json<Value>> {
     let mut conn = state.db.acquire().await?;
     let mut out = serde_json::Map::new();
-    let rows: Vec<(String, i64)> = sqlx::query_as("SELECT location, count(*) FROM documents WHERE user_id = $1 AND deleted_at IS NULL GROUP BY location")
-        .bind(&user.id)
-        .fetch_all(&mut *conn)
-        .await?;
+    let rows: Vec<(String, i64)> =
+        sqlx::query_as("SELECT location, count(*) FROM documents WHERE user_id = $1 AND deleted_at IS NULL GROUP BY location")
+            .bind(&user.id)
+            .fetch_all(&mut *conn)
+            .await?;
     for (loc, n) in rows {
         out.insert(loc, json!(n));
     }
@@ -606,7 +627,11 @@ async fn change_tags(tx: &mut PgConnection, doc_id: &str, add: &[String], remove
         sqlx::query("DELETE FROM doc_tags WHERE doc_id = $1 AND name = ANY ($2)").bind(doc_id).bind(remove).execute(&mut *tx).await?;
     }
     if !add.is_empty() {
-        sqlx::query("INSERT INTO doc_tags (doc_id, name) SELECT $1, unnest($2::text[]) ON CONFLICT DO NOTHING").bind(doc_id).bind(add).execute(tx).await?;
+        sqlx::query("INSERT INTO doc_tags (doc_id, name) SELECT $1, unnest($2::text[]) ON CONFLICT DO NOTHING")
+            .bind(doc_id)
+            .bind(add)
+            .execute(tx)
+            .await?;
     }
     Ok(())
 }
@@ -627,7 +652,11 @@ pub fn valid_location(loc: &str) -> bool {
 fn with_scheme(typed: &str) -> String {
     let typed = typed.trim();
     let scheme = typed.split("://").next().unwrap_or_default().to_ascii_lowercase();
-    if matches!(scheme.as_str(), "http" | "https") { typed.to_string() } else { format!("https://{typed}") }
+    if matches!(scheme.as_str(), "http" | "https") {
+        typed.to_string()
+    } else {
+        format!("https://{typed}")
+    }
 }
 
 async fn save_document(State(state): State<AppState>, caller: Caller, Json(body): Json<SaveBody>) -> ApiResult<Json<SaveAnswer>> {
@@ -738,7 +767,9 @@ async fn save_html(State(state): State<AppState>, caller: Caller, mut req: Reque
     }
     let title = body.title.and_then(db::clean_or_none);
     let again = if with_token { Again::Fill } else { Again::Bump };
-    let saved = save_page(&state, &caller.id, &url, body.location, &body.tags, Some(SuppliedPage { html, title, from_token: with_token }), again).await?;
+    let saved =
+        save_page(&state, &caller.id, &url, body.location, &body.tags, Some(SuppliedPage { html, title, from_token: with_token }), again)
+            .await?;
     Ok(Json(if with_token { SaveAnswer::Token { saved: true } } else { SaveAnswer::Page(saved) }))
 }
 
@@ -768,7 +799,8 @@ async fn save_page(
          ORDER BY url = $1 DESC, saved_at DESC, id LIMIT 1 FOR NO KEY UPDATE",
         address::same("$3", "$1")
     );
-    let existing: Option<(String, String, String, String)> = sqlx::query_as(AssertSqlSafe(existing)).bind(url).bind(user).bind(&key).fetch_optional(&mut *tx).await?;
+    let existing: Option<(String, String, String, String)> =
+        sqlx::query_as(AssertSqlSafe(existing)).bind(url).bind(user).bind(&key).fetch_optional(&mut *tx).await?;
     let now = db::now();
     // A PDF (from an import) is read from its file, never from the HTML around it.
     let already_saved = existing.as_ref().is_some_and(|(_, status, category, _)| status != "failed" || category == "pdf");
@@ -776,15 +808,21 @@ async fn save_page(
         if again == Again::Leave || (again == Again::Fill && already_saved) {
             return Ok(Saved { doc: load_doc(&mut tx, user, &id, false).await?, already_saved });
         }
-        sqlx::query("UPDATE documents SET saved_at = CASE WHEN $4 THEN $1 ELSE saved_at END, updated_at = $1 WHERE id = $2 AND user_id = $3")
-            .bind(now)
-            .bind(&id)
-            .bind(user)
-            .bind(again == Again::Bump)
-            .execute(&mut *tx)
-            .await?;
+        sqlx::query(
+            "UPDATE documents SET saved_at = CASE WHEN $4 THEN $1 ELSE saved_at END, updated_at = $1 WHERE id = $2 AND user_id = $3",
+        )
+        .bind(now)
+        .bind(&id)
+        .bind(user)
+        .bind(again == Again::Bump)
+        .execute(&mut *tx)
+        .await?;
         if status == "failed" {
-            sqlx::query("UPDATE documents SET status = 'processing', error = NULL WHERE id = $1 AND user_id = $2").bind(&id).bind(user).execute(&mut *tx).await?;
+            sqlx::query("UPDATE documents SET status = 'processing', error = NULL WHERE id = $1 AND user_id = $2")
+                .bind(&id)
+                .bind(user)
+                .execute(&mut *tx)
+                .await?;
             match page {
                 Some(page) if !already_saved => enqueue_supplied(&mut tx, user, &id, &stored_url, page).await?,
                 _ => enqueue_for(&mut tx, user, &id).await?,
@@ -813,7 +851,17 @@ async fn save_page(
         db::index_doc(&mut tx, &id, title, None, "").await?;
         match &page {
             // The title in the payload is provisional: the title that Margin finds in the page replaces it.
-            Some(page) => jobs::enqueue_html(&mut tx, user, &id, &page.html, &jobs::of_new_document(jobs::supplied_payload(Some(title), page.from_token), &location), now).await?,
+            Some(page) => {
+                jobs::enqueue_html(
+                    &mut tx,
+                    user,
+                    &id,
+                    &page.html,
+                    &jobs::of_new_document(jobs::supplied_payload(Some(title), page.from_token), &location),
+                    now,
+                )
+                .await?
+            }
             None => {
                 jobs::enqueue(&mut tx, user, jobs::FETCH_ARTICLE, &id, Some(&jobs::of_new_document(json!({}), &location)), now).await?;
             }
@@ -852,7 +900,9 @@ async fn upload_document(State(state): State<AppState>, user: User, mut multipar
         }
         let id = uuid::Uuid::new_v4().to_string();
         let not_stored = |e: blobs::WriteError| match e {
-            blobs::WriteError::TooLarge => AppError::bad_request(format!("This file is too large. Margin accepts PDFs up to {} MB.", MAX_UPLOAD / (1024 * 1024))),
+            blobs::WriteError::TooLarge => {
+                AppError::bad_request(format!("This file is too large. Margin accepts PDFs up to {} MB.", MAX_UPLOAD / (1024 * 1024)))
+            }
             blobs::WriteError::Disk(e) => AppError::disk("the file", e),
         };
         // The file goes to the disk as it arrives. If the client stops, it goes away with `file`.
@@ -1115,11 +1165,21 @@ async fn store_edits(tx: &mut PgConnection, user: &UserId, id: &str, edits: &[Ed
                 Some(title) if e.by_user => organize::found_before(tx, user, id, title).await?,
                 _ => None,
             };
-            sqlx::query("UPDATE documents SET found_title = $1 WHERE id = $2 AND user_id = $3").bind(found).bind(id).bind(user).execute(&mut *tx).await?;
+            sqlx::query("UPDATE documents SET found_title = $1 WHERE id = $2 AND user_id = $3")
+                .bind(found)
+                .bind(id)
+                .bind(user)
+                .execute(&mut *tx)
+                .await?;
         }
         if e.column == "published_at" {
             let time = e.value.as_deref().and_then(import::parse_date);
-            sqlx::query("UPDATE documents SET published_time = $1 WHERE id = $2 AND user_id = $3").bind(time).bind(id).bind(user).execute(&mut *tx).await?;
+            sqlx::query("UPDATE documents SET published_time = $1 WHERE id = $2 AND user_id = $3")
+                .bind(time)
+                .bind(id)
+                .bind(user)
+                .execute(&mut *tx)
+                .await?;
         }
     }
     if edits.iter().any(|e| matches!(e.column, "title" | "author")) {
@@ -1143,7 +1203,11 @@ async fn update_document(
     let now = db::now();
     let mut tx = db::change(&state, &user.id).await?;
     lock_doc(&mut tx, &user.id, &id).await?;
-    let before: String = sqlx::query_scalar("SELECT location FROM documents WHERE id = $1 AND user_id = $2").bind(&id).bind(&user.id).fetch_one(&mut *tx).await?;
+    let before: String = sqlx::query_scalar("SELECT location FROM documents WHERE id = $1 AND user_id = $2")
+        .bind(&id)
+        .bind(&user.id)
+        .fetch_one(&mut *tx)
+        .await?;
     sqlx::query(
         "UPDATE documents SET
             location = coalesce($2, location),
@@ -1203,14 +1267,15 @@ async fn bulk_move(State(state): State<AppState>, user: User, Json(body): Json<B
     let mut tx = db::change(&state, &user.id).await?;
     db::lock(&mut tx, db::Lock::ManyDocuments, &user.id).await?;
     let now = db::now();
-    let moved: Vec<String> =
-        sqlx::query_scalar("UPDATE documents SET location = $1, updated_at = $2 WHERE location = $3 AND user_id = $4 AND deleted_at IS NULL RETURNING id")
-            .bind(&body.to)
-            .bind(now)
-            .bind(&body.from)
-            .bind(&user.id)
-            .fetch_all(&mut *tx)
-            .await?;
+    let moved: Vec<String> = sqlx::query_scalar(
+        "UPDATE documents SET location = $1, updated_at = $2 WHERE location = $3 AND user_id = $4 AND deleted_at IS NULL RETURNING id",
+    )
+    .bind(&body.to)
+    .bind(now)
+    .bind(&body.from)
+    .bind(&user.id)
+    .fetch_all(&mut *tx)
+    .await?;
     // The same as for one feed item. These can be many, so they do not go before an import.
     if body.from == "feed" && body.to != "feed" {
         full_text::enter_library(&mut tx, &user.id, &moved, true, now).await?;
@@ -1269,7 +1334,8 @@ async fn delete_document(
         tx.commit().await?;
         remove_files(&state, [file]).await;
     } else {
-        let done = sqlx::query("UPDATE documents SET deleted_at = $1 WHERE id = $2 AND user_id = $3").bind(db::now()).bind(&id).bind(&user.id);
+        let done =
+            sqlx::query("UPDATE documents SET deleted_at = $1 WHERE id = $2 AND user_id = $3").bind(db::now()).bind(&id).bind(&user.id);
         found(done.execute(&mut *tx).await?)?;
         // The client says that the link does not work in the Trash.
         let shared = shares::among(&mut tx, &user.id, std::slice::from_ref(&id)).await? > 0;
@@ -1293,8 +1359,13 @@ async fn restore_document(State(state): State<AppState>, user: User, Path(id): P
 /// ones. Lock the documents first, and wake the worker after the commit. `many` is for a restore of many documents, which
 /// must not go before what a user does by hand.
 pub async fn restore(tx: &mut PgConnection, user: &UserId, ids: &[String], many: bool) -> sqlx::Result<()> {
-    sqlx::query("UPDATE documents SET deleted_at = NULL WHERE id = ANY ($1) AND user_id = $2").bind(ids).bind(user).execute(&mut *tx).await?;
-    let (reading, images) = if many { (jobs::PRIORITY_LOW, jobs::PRIORITY_IMAGES_LOW) } else { (jobs::PRIORITY_NORMAL, jobs::PRIORITY_IMAGES) };
+    sqlx::query("UPDATE documents SET deleted_at = NULL WHERE id = ANY ($1) AND user_id = $2")
+        .bind(ids)
+        .bind(user)
+        .execute(&mut *tx)
+        .await?;
+    let (reading, images) =
+        if many { (jobs::PRIORITY_LOW, jobs::PRIORITY_IMAGES_LOW) } else { (jobs::PRIORITY_NORMAL, jobs::PRIORITY_IMAGES) };
     let waiting: Vec<String> = sqlx::query_scalar(
         "SELECT id FROM documents d WHERE id = ANY ($1) AND user_id = $2 AND status = 'processing'
             AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.doc_id = d.id AND j.status IN ('queued', 'running'))",
@@ -1315,12 +1386,13 @@ async fn enqueue_for(tx: &mut PgConnection, user: &UserId, id: &str) -> sqlx::Re
 
 /// Adds the job that reads each of these documents again: the PDFs, then the articles, and the oldest first in each group.
 async fn read_again(tx: &mut PgConnection, user: &UserId, ids: &[String], priority: i64) -> sqlx::Result<()> {
-    let docs: Vec<(String, String, String, Option<String>, bool)> =
-        sqlx::query_as("SELECT id, category, title, url, import_id IS NOT NULL FROM documents WHERE id = ANY ($1) AND user_id = $2 ORDER BY saved_at, id")
-            .bind(ids)
-            .bind(user)
-            .fetch_all(&mut *tx)
-            .await?;
+    let docs: Vec<(String, String, String, Option<String>, bool)> = sqlx::query_as(
+        "SELECT id, category, title, url, import_id IS NOT NULL FROM documents WHERE id = ANY ($1) AND user_id = $2 ORDER BY saved_at, id",
+    )
+    .bind(ids)
+    .bind(user)
+    .fetch_all(&mut *tx)
+    .await?;
     // By the kind of the job. There are two kinds at most.
     let mut jobs_of: BTreeMap<&str, (Vec<String>, Vec<Option<Value>>)> = BTreeMap::new();
     for (id, category, title, url, imported) in docs {
@@ -1348,11 +1420,20 @@ async fn read_again(tx: &mut PgConnection, user: &UserId, ids: &[String], priori
 /// Adds the job that reads a failed document again from the HTML that the client sent. Wake the worker after the commit.
 async fn enqueue_supplied(tx: &mut PgConnection, user: &UserId, id: &str, url: &str, page: SuppliedPage) -> sqlx::Result<()> {
     let (current, imported, edited): (String, bool, bool) =
-        sqlx::query_as("SELECT title, import_id IS NOT NULL, 'title' = ANY (edited_fields) FROM documents WHERE id = $1 AND user_id = $2").bind(id).bind(user).fetch_one(&mut *tx).await?;
+        sqlx::query_as("SELECT title, import_id IS NOT NULL, 'title' = ANY (edited_fields) FROM documents WHERE id = $1 AND user_id = $2")
+            .bind(id)
+            .bind(user)
+            .fetch_one(&mut *tx)
+            .await?;
     // The address is no title, so the one from the client replaces it at once. A title that the user gave stays.
     let title = page.title.filter(|t| !edited && (current == url || *t == current));
     if let Some(title) = title.as_ref().filter(|t| **t != current) {
-        sqlx::query("UPDATE documents SET title = $1 WHERE id = $2 AND user_id = $3").bind(title).bind(id).bind(user).execute(&mut *tx).await?;
+        sqlx::query("UPDATE documents SET title = $1 WHERE id = $2 AND user_id = $3")
+            .bind(title)
+            .bind(id)
+            .bind(user)
+            .execute(&mut *tx)
+            .await?;
         db::reindex_doc(tx, id).await?;
     }
     let provisional = title.or_else(|| imported.then_some(current));
@@ -1391,11 +1472,19 @@ struct FullTextParams {
 
 /// Asks for the full page of a feed item, if nobody did yet, and says how far that is. The reader calls this when it opens
 /// an item, and again until the state is final. A document that cannot have a full page has the state null.
-async fn ask_full_text(State(state): State<AppState>, user: User, Path(id): Path<String>, Query(p): Query<FullTextParams>) -> ApiResult<Json<Value>> {
+async fn ask_full_text(
+    State(state): State<AppState>,
+    user: User,
+    Path(id): Path<String>,
+    Query(p): Query<FullTextParams>,
+) -> ApiResult<Json<Value>> {
     let retry = p.retry == Some(true);
     // Only the first question for an item, and a new attempt, change something. The others do not wait for a turn.
-    let known: (String, Option<String>) =
-        sqlx::query_as("SELECT category, full_text FROM documents WHERE id = $1 AND user_id = $2").bind(&id).bind(&user.id).fetch_one(&state.db).await?;
+    let known: (String, Option<String>) = sqlx::query_as("SELECT category, full_text FROM documents WHERE id = $1 AND user_id = $2")
+        .bind(&id)
+        .bind(&user.id)
+        .fetch_one(&state.db)
+        .await?;
     if known.0 != "rss" || known.1.as_deref().is_some_and(|s| !(retry && s == "failed")) {
         return Ok(Json(json!({ "full_text": known.1 })));
     }
@@ -1406,7 +1495,11 @@ async fn ask_full_text(State(state): State<AppState>, user: User, Path(id): Path
     if retry {
         asked += full_text::ask(&mut tx, &user.id, ids, Some("failed"), jobs::PRIORITY_NORMAL, Utc::now()).await?;
     }
-    let now: Option<String> = sqlx::query_scalar("SELECT full_text FROM documents WHERE id = $1 AND user_id = $2").bind(&id).bind(&user.id).fetch_one(&mut *tx).await?;
+    let now: Option<String> = sqlx::query_scalar("SELECT full_text FROM documents WHERE id = $1 AND user_id = $2")
+        .bind(&id)
+        .bind(&user.id)
+        .fetch_one(&mut *tx)
+        .await?;
     tx.commit().await?;
     if asked > 0 {
         state.jobs.notify_one();
@@ -1420,7 +1513,11 @@ async fn hurry_pdf_text(State(state): State<AppState>, user: User, Path(id): Pat
     // This changes only `jobs`, so it needs no turn.
     let mut tx = db::begin(&state.db).await?;
     lock_doc(&mut tx, &user.id, &id).await?;
-    let now: Option<String> = sqlx::query_scalar("SELECT pdf_text FROM documents WHERE id = $1 AND user_id = $2").bind(&id).bind(&user.id).fetch_one(&mut *tx).await?;
+    let now: Option<String> = sqlx::query_scalar("SELECT pdf_text FROM documents WHERE id = $1 AND user_id = $2")
+        .bind(&id)
+        .bind(&user.id)
+        .fetch_one(&mut *tx)
+        .await?;
     let job = jobs::hurry_pdf_text(&state, &mut tx, &user.id, &id, Utc::now()).await?;
     tx.commit().await?;
     if job == jobs::TextJob::Waits {
@@ -1434,7 +1531,10 @@ async fn empty_trash(State(state): State<AppState>, user: User) -> ApiResult<Jso
     let mut tx = db::change(&state, &user.id).await?;
     db::lock(&mut tx, db::Lock::ManyDocuments, &user.id).await?;
     let files: Vec<Option<String>> =
-        sqlx::query_scalar("DELETE FROM documents WHERE user_id = $1 AND deleted_at IS NOT NULL RETURNING file_path").bind(&user.id).fetch_all(&mut *tx).await?;
+        sqlx::query_scalar("DELETE FROM documents WHERE user_id = $1 AND deleted_at IS NOT NULL RETURNING file_path")
+            .bind(&user.id)
+            .fetch_all(&mut *tx)
+            .await?;
     tx.commit().await?;
     let n = files.len();
     remove_files(&state, files).await;
@@ -1666,13 +1766,23 @@ async fn create_highlight(
     }
     if body.feed_text {
         let replaced: bool =
-            sqlx::query_scalar("SELECT full_text IS NOT DISTINCT FROM 'done' FROM documents WHERE id = $1 AND user_id = $2").bind(&doc_id).bind(&user.id).fetch_one(&mut *tx).await?;
+            sqlx::query_scalar("SELECT full_text IS NOT DISTINCT FROM 'done' FROM documents WHERE id = $1 AND user_id = $2")
+                .bind(&doc_id)
+                .bind(&user.id)
+                .fetch_one(&mut *tx)
+                .await?;
         if replaced {
             return Err(AppError::conflict("The full article has replaced this text. Select the text again."));
         }
     }
     if body.page.is_none() {
-        let range = TextRange { start: body.start_offset, end: body.end_offset, text: &body.text, text_page: body.text_page, image: image.is_some() };
+        let range = TextRange {
+            start: body.start_offset,
+            end: body.end_offset,
+            text: &body.text,
+            text_page: body.text_page,
+            image: image.is_some(),
+        };
         check_text_offsets(&mut tx, &user.id, &doc_id, range).await?;
     }
     let made = sqlx::query(
@@ -1698,7 +1808,12 @@ async fn create_highlight(
     if made.rows_affected() == 0 {
         return Err(not_valid());
     }
-    sqlx::query("UPDATE documents SET updated_at = $1 WHERE id = $2 AND user_id = $3").bind(now).bind(&doc_id).bind(&user.id).execute(&mut *tx).await?;
+    sqlx::query("UPDATE documents SET updated_at = $1 WHERE id = $2 AND user_id = $3")
+        .bind(now)
+        .bind(&doc_id)
+        .bind(&user.id)
+        .execute(&mut *tx)
+        .await?;
     let highlight = load_highlight(&mut tx, &user.id, &id).await?;
     tx.commit().await?;
     Ok(Json(highlight))
@@ -1730,8 +1845,13 @@ struct TextRange<'a> {
 /// has replaced (see `store_reflow` in jobs.rs), so the words are compared too. The document is locked, and the text cannot change
 /// between this and the write. An article has no such check.
 async fn check_text_offsets(tx: &mut PgConnection, user: &UserId, id: &str, range: TextRange<'_>) -> ApiResult<()> {
-    let (category, state, html): (String, Option<String>, String) =
-        sqlx::query_as("SELECT category, pdf_text, CASE WHEN category = 'pdf' THEN content_html ELSE '' END FROM documents WHERE id = $1 AND user_id = $2").bind(id).bind(user).fetch_one(tx).await?;
+    let (category, state, html): (String, Option<String>, String) = sqlx::query_as(
+        "SELECT category, pdf_text, CASE WHEN category = 'pdf' THEN content_html ELSE '' END FROM documents WHERE id = $1 AND user_id = $2",
+    )
+    .bind(id)
+    .bind(user)
+    .fetch_one(tx)
+    .await?;
     if category != "pdf" {
         return if range.text_page.is_some() { Err(AppError::bad_request("Only a PDF has pages.")) } else { Ok(()) };
     }
@@ -1748,7 +1868,9 @@ async fn check_text_offsets(tx: &mut PgConnection, user: &UserId, id: &str, rang
     let words = |s: &str| s.chars().filter(|c| !c.is_whitespace() && !matches!(c, '\0' | '\u{feff}')).collect::<String>();
     // The new text can be shorter than the old one, so a place outside of it means the same as other words.
     if there.is_none_or(|t| words(&t) != words(range.text)) {
-        return Err(AppError::conflict("Margin has made the text of this PDF again, and it is a little different now. Select the text again."));
+        return Err(AppError::conflict(
+            "Margin has made the text of this PDF again, and it is a little different now. Select the text again.",
+        ));
     }
     Ok(())
 }
@@ -1855,7 +1977,9 @@ async fn update_highlight(
 }
 
 async fn delete_highlight(State(state): State<AppState>, user: User, Path(id): Path<String>) -> ApiResult<Json<Value>> {
-    let done = sqlx::query("DELETE FROM highlights h USING documents d WHERE h.id = $1 AND d.id = h.doc_id AND d.user_id = $2").bind(id).bind(&user.id);
+    let done = sqlx::query("DELETE FROM highlights h USING documents d WHERE h.id = $1 AND d.id = h.doc_id AND d.user_id = $2")
+        .bind(id)
+        .bind(&user.id);
     let mut tx = db::change(&state, &user.id).await?;
     found(done.execute(&mut *tx).await?)?;
     tx.commit().await?;
@@ -1959,7 +2083,8 @@ async fn apply_view(conn: &mut PgConnection, user: &UserId, id: &str, body: View
 }
 
 async fn create_view(State(state): State<AppState>, user: User, Json(body): Json<ViewBody>) -> ApiResult<Json<Value>> {
-    let name = body.name.as_deref().map(str::trim).filter(|n| !n.is_empty()).ok_or_else(|| AppError::bad_request("the view needs a name"))?;
+    let name =
+        body.name.as_deref().map(str::trim).filter(|n| !n.is_empty()).ok_or_else(|| AppError::bad_request("the view needs a name"))?;
     let query = body.query.as_deref().map(str::trim).unwrap_or("");
     filter::check(query).map_err(AppError::bad_request)?;
     let id = uuid::Uuid::new_v4().to_string();
@@ -2008,10 +2133,11 @@ async fn order_views(State(state): State<AppState>, user: User, Json(body): Json
     }
     let mut tx = db::change(&state, &user.id).await?;
     db::lock(&mut tx, db::Lock::ViewOrder, &user.id).await?;
-    let mut others: Vec<String> = sqlx::query_scalar("SELECT id FROM views WHERE user_id = $1 ORDER BY position, created_at, id FOR NO KEY UPDATE")
-        .bind(&user.id)
-        .fetch_all(&mut *tx)
-        .await?;
+    let mut others: Vec<String> =
+        sqlx::query_scalar("SELECT id FROM views WHERE user_id = $1 ORDER BY position, created_at, id FOR NO KEY UPDATE")
+            .bind(&user.id)
+            .fetch_all(&mut *tx)
+            .await?;
     let mut order = vec![];
     for id in &body.ids {
         if let Some(i) = others.iter().position(|o| o == id) {
@@ -2096,9 +2222,7 @@ struct FeedBody {
 async fn add_feed(State(state): State<AppState>, user: User, Json(body): Json<FeedBody>) -> ApiResult<Json<Vec<Value>>> {
     let folder = body.folder.map(typed_folder).transpose()?.flatten();
     let url = with_scheme(&body.url);
-    let (final_url, feed) = feeds::fetch_feed(&state.http, &url)
-        .await
-        .map_err(|e| AppError::bad_request(feeds::error_text(&e)))?;
+    let (final_url, feed) = feeds::fetch_feed(&state.http, &url).await.map_err(|e| AppError::bad_request(feeds::error_text(&e)))?;
     let title = db::clean(feeds::feed_title(&feed, &final_url));
     // Nothing happens if the user has a subscription to this address already.
     let mut tx = db::change(&state, &user.id).await?;
@@ -2112,7 +2236,11 @@ async fn add_feed(State(state): State<AppState>, user: User, Json(body): Json<Fe
         .bind(&user.id)
         .execute(&mut *tx)
         .await?;
-    let id: String = sqlx::query_scalar("SELECT id FROM feeds WHERE url = $1 AND user_id = $2").bind(&final_url).bind(&user.id).fetch_one(&mut *tx).await?;
+    let id: String = sqlx::query_scalar("SELECT id FROM feeds WHERE url = $1 AND user_id = $2")
+        .bind(&final_url)
+        .bind(&user.id)
+        .fetch_one(&mut *tx)
+        .await?;
     tx.commit().await?;
     // A new subscription starts with its 20 most recent items.
     feeds::store_entries(&state, None, &id, &title, &feed, 20).await?;
@@ -2142,12 +2270,27 @@ async fn update_feed(
     db::lock(&mut tx, db::Lock::ManyDocuments, &user.id).await?;
     lock_feed(&mut tx, &user.id, &id).await?;
     if let Some(t) = body.title.and_then(db::clean_or_none) {
-        sqlx::query("UPDATE feeds SET title = $1 WHERE id = $2 AND user_id = $3").bind(&t).bind(&id).bind(&user.id).execute(&mut *tx).await?;
+        sqlx::query("UPDATE feeds SET title = $1 WHERE id = $2 AND user_id = $3")
+            .bind(&t)
+            .bind(&id)
+            .bind(&user.id)
+            .execute(&mut *tx)
+            .await?;
         // An item whose source the user edited keeps it.
-        sqlx::query("UPDATE documents SET site_name = $1 WHERE feed_id = $2 AND user_id = $3 AND NOT 'site_name' = ANY (edited_fields)").bind(&t).bind(&id).bind(&user.id).execute(&mut *tx).await?;
+        sqlx::query("UPDATE documents SET site_name = $1 WHERE feed_id = $2 AND user_id = $3 AND NOT 'site_name' = ANY (edited_fields)")
+            .bind(&t)
+            .bind(&id)
+            .bind(&user.id)
+            .execute(&mut *tx)
+            .await?;
     }
     if let Some(f) = folder {
-        sqlx::query("UPDATE feeds SET folder = $1 WHERE id = $2 AND user_id = $3").bind(f).bind(&id).bind(&user.id).execute(&mut *tx).await?;
+        sqlx::query("UPDATE feeds SET folder = $1 WHERE id = $2 AND user_id = $3")
+            .bind(f)
+            .bind(&id)
+            .bind(&user.id)
+            .execute(&mut *tx)
+            .await?;
     }
     tx.commit().await?;
     Ok(Json(feeds_json(&state, &user.id).await?))
@@ -2165,7 +2308,12 @@ async fn rename_folder(State(state): State<AppState>, user: User, Json(body): Js
     let mut tx = db::change(&state, &user.id).await?;
     // The other changes to feeds take this lock too, so two of them never wait for each other.
     db::lock(&mut tx, db::Lock::ManyDocuments, &user.id).await?;
-    let done = sqlx::query("UPDATE feeds SET folder = $1 WHERE folder = $2 AND user_id = $3").bind(to).bind(body.from).bind(&user.id).execute(&mut *tx).await?;
+    let done = sqlx::query("UPDATE feeds SET folder = $1 WHERE folder = $2 AND user_id = $3")
+        .bind(to)
+        .bind(body.from)
+        .bind(&user.id)
+        .execute(&mut *tx)
+        .await?;
     found(done)?;
     tx.commit().await?;
     Ok(Json(feeds_json(&state, &user.id).await?))
@@ -2177,7 +2325,11 @@ async fn delete_feed(State(state): State<AppState>, user: User, Path(id): Path<S
     // A refresh must not add items between the two deletes.
     lock_feed(&mut tx, &user.id, &id).await?;
     // Items that are still in the Feed go away with the subscription. Items moved to the Library stay.
-    sqlx::query("DELETE FROM documents WHERE feed_id = $1 AND user_id = $2 AND location = 'feed'").bind(&id).bind(&user.id).execute(&mut *tx).await?;
+    sqlx::query("DELETE FROM documents WHERE feed_id = $1 AND user_id = $2 AND location = 'feed'")
+        .bind(&id)
+        .bind(&user.id)
+        .execute(&mut *tx)
+        .await?;
     sqlx::query("DELETE FROM feeds WHERE id = $1 AND user_id = $2").bind(&id).bind(&user.id).execute(&mut *tx).await?;
     tx.commit().await?;
     Ok(Json(feeds_json(&state, &user.id).await?))
@@ -2217,8 +2369,10 @@ async fn mark_feed_seen(State(state): State<AppState>, user: User, Json(body): J
 // ---------------------------------------------------------------- settings
 
 async fn get_settings(State(state): State<AppState>, user: User) -> ApiResult<Json<Value>> {
-    let value: Option<Value> =
-        sqlx::query_scalar("SELECT value FROM user_settings WHERE user_id = $1 AND key = 'client'").bind(&user.id).fetch_optional(&state.db).await?;
+    let value: Option<Value> = sqlx::query_scalar("SELECT value FROM user_settings WHERE user_id = $1 AND key = 'client'")
+        .bind(&user.id)
+        .fetch_optional(&state.db)
+        .await?;
     Ok(Json(value.unwrap_or_else(|| json!({}))))
 }
 
@@ -2251,7 +2405,8 @@ async fn plan_import(conn: &mut PgConnection, user: &UserId, parsed: import::Par
     let urls: Vec<&str> = parsed.items.iter().map(|i| i.url.as_str()).collect();
     let keys: Vec<String> = urls.iter().map(|url| address::key(url)).collect();
     // Before the links are read, so that nothing is missed in between. See `store_links`.
-    let rev: Option<i64> = sqlx::query_scalar("SELECT rev FROM sync_state WHERE user_id = $1").bind(user).fetch_optional(&mut *conn).await?;
+    let rev: Option<i64> =
+        sqlx::query_scalar("SELECT rev FROM sync_state WHERE user_id = $1").bind(user).fetch_optional(&mut *conn).await?;
     let known = format!(
         "SELECT u.url FROM unnest($1::text[], $3::text[]) AS u (url, key)
          WHERE EXISTS (SELECT 1 FROM documents d WHERE {} AND d.user_id = $2 AND d.deleted_at IS NULL AND d.location != 'feed')",
@@ -2262,7 +2417,8 @@ async fn plan_import(conn: &mut PgConnection, user: &UserId, parsed: import::Par
     let new_items: Vec<usize> = (0..parsed.items.len()).filter(|&i| !known.contains(&parsed.items[i].url)).collect();
 
     let urls: Vec<&str> = parsed.feeds.iter().map(|f| f.url.as_str()).collect();
-    let known: Vec<String> = sqlx::query_scalar("SELECT url FROM feeds WHERE url = ANY($1) AND user_id = $2").bind(&urls).bind(user).fetch_all(conn).await?;
+    let known: Vec<String> =
+        sqlx::query_scalar("SELECT url FROM feeds WHERE url = ANY($1) AND user_id = $2").bind(&urls).bind(user).fetch_all(conn).await?;
     let known: HashSet<String> = known.into_iter().collect();
     let new_feeds: Vec<usize> = (0..parsed.feeds.len()).filter(|&i| !known.contains(&parsed.feeds[i].url)).collect();
 
@@ -2407,7 +2563,9 @@ async fn import_file(State(state): State<AppState>, user: User, mut multipart: M
     // Two at once would both count, and store, the same links. The mark goes away with the guard, however the import ends.
     let alone = match dry_run {
         true => None,
-        false => Some(state.imports.try_take(&user.id).ok_or_else(|| AppError::bad_request("An import is still running. Wait until it is done."))?),
+        false => Some(
+            state.imports.try_take(&user.id).ok_or_else(|| AppError::bad_request("An import is still running. Wait until it is done."))?,
+        ),
     };
     let plan = plan_import(&mut *state.db.acquire().await?, &user.id, parsed).await?;
     let mut summary = plan_summary(&plan, &filename, &unread, &allowed);
@@ -2429,7 +2587,8 @@ async fn import_file(State(state): State<AppState>, user: User, mut multipart: M
         let _alone = alone;
         store_import(state, import).await
     })
-    .await.map_err(|e| anyhow::anyhow!("the import stopped: {e}"))??;
+    .await
+    .map_err(|e| anyhow::anyhow!("the import stopped: {e}"))??;
     summary["import_id"] = json!(done.id);
     summary["links"] = json!(done.links);
     summary["feeds"] = json!(done.feeds);
@@ -2484,7 +2643,8 @@ async fn store_import(state: AppState, mut import: NewImport) -> ApiResult<Store
         Err(e) if done.id == 0 => Err(e.into()),
         Err(e) => {
             let count = |n: u64, what: &str| if n == 1 { format!("1 {what}") } else { format!("{n} {what}s") };
-            let stored: Vec<String> = [(done.feeds, "feed"), (done.links, "link")].iter().filter(|(n, _)| *n > 0).map(|(n, what)| count(*n, what)).collect();
+            let stored: Vec<String> =
+                [(done.feeds, "feed"), (done.links, "link")].iter().filter(|(n, _)| *n > 0).map(|(n, what)| count(*n, what)).collect();
             // Everything in the first part was there already.
             let stored = if stored.is_empty() { count(0, "link") } else { stored.join(" and ") };
             tracing::error!("import {} stopped after {stored}: {e}", done.id);
@@ -2523,7 +2683,12 @@ async fn store_parts(state: &AppState, import: &mut NewImport, done: &mut Stored
         let id = import_row(&mut tx, import, done).await?;
         let added = store_feeds(&mut tx, import, feeds, now).await?;
         let late = feeds.len() as u64 - added;
-        sqlx::query("UPDATE imports SET feeds = feeds + $1, existing = existing + $2 WHERE id = $3").bind(added as i64).bind(late as i64).bind(id).execute(&mut *tx).await?;
+        sqlx::query("UPDATE imports SET feeds = feeds + $1, existing = existing + $2 WHERE id = $3")
+            .bind(added as i64)
+            .bind(late as i64)
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
         tx.commit().await?;
         (done.id, done.feeds, done.late_feeds) = (id, done.feeds + added, done.late_feeds + late);
         // The row that was just stored points to the ZIP.
@@ -2539,9 +2704,15 @@ async fn store_parts(state: &AppState, import: &mut NewImport, done: &mut Stored
         let id = import_row(&mut tx, import, done).await?;
         let indexes = import.plan.new_items.iter().copied().enumerate().skip(batch * IMPORT_BATCH).take(IMPORT_BATCH).collect();
         let part = store_links(&mut tx, import, done, id, indexes, now).await?;
-        sqlx::query("UPDATE imports SET links = links + $1, existing = existing + $2 WHERE id = $3").bind(part.links as i64).bind(part.late as i64).bind(id).execute(&mut *tx).await?;
+        sqlx::query("UPDATE imports SET links = links + $1, existing = existing + $2 WHERE id = $3")
+            .bind(part.links as i64)
+            .bind(part.late as i64)
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
         tx.commit().await?;
-        (done.id, done.links, done.late_links, done.with_content) = (id, done.links + part.links, done.late_links + part.late, done.with_content + part.with_content);
+        (done.id, done.links, done.late_links, done.with_content) =
+            (id, done.links + part.links, done.late_links + part.late, done.with_content + part.with_content);
         if let Some(zip) = &mut import.zip {
             zip.keep();
         }
@@ -2558,7 +2729,14 @@ struct Part {
 }
 
 /// Stores these links, each with its place in the import.
-async fn store_links(tx: &mut PgConnection, import: &NewImport, done: &mut StoredImport, import_id: i64, mut links: Vec<(usize, usize)>, now: DateTime<Utc>) -> sqlx::Result<Part> {
+async fn store_links(
+    tx: &mut PgConnection,
+    import: &NewImport,
+    done: &mut StoredImport,
+    import_id: i64,
+    mut links: Vec<(usize, usize)>,
+    now: DateTime<Utc>,
+) -> sqlx::Result<Part> {
     let NewImport { user, plan, unread, allowed, entries, .. } = import;
     // What came to the library since the last part has a higher number. That is little, and the links of the import itself
     // are not in it. To compare each part with the whole library again takes seconds in a large one. Both addresses of a document
@@ -2653,15 +2831,17 @@ async fn store_feeds(tx: &mut PgConnection, import: &NewImport, feeds: &[usize],
         let title = f.title.clone().or_else(|| parser::host_of(&f.url)).unwrap_or_else(|| f.url.clone());
         // A name that is too long is cut. It must not stop the import.
         let folder = f.folder.as_deref().and_then(|n| clean_folder(&n.trim().chars().take(MAX_FOLDER).collect::<String>()));
-        let done = sqlx::query("INSERT INTO feeds (id, url, title, folder, created_at, user_id) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING")
-            .bind(&id)
-            .bind(&f.url)
-            .bind(db::clean(title))
-            .bind(folder)
-            .bind(now)
-            .bind(user)
-            .execute(&mut *tx)
-            .await?;
+        let done = sqlx::query(
+            "INSERT INTO feeds (id, url, title, folder, created_at, user_id) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING",
+        )
+        .bind(&id)
+        .bind(&f.url)
+        .bind(db::clean(title))
+        .bind(folder)
+        .bind(now)
+        .bind(user)
+        .execute(&mut *tx)
+        .await?;
         if done.rows_affected() == 1 {
             added += 1;
             jobs::enqueue_with(tx, user, jobs::REFRESH_FEED, jobs::Target::Feed(&id), None, jobs::PRIORITY_FEED, now).await?;
@@ -2735,7 +2915,8 @@ async fn retry_import_failed(State(state): State<AppState>, user: User, Path(id)
     let (ids, payloads): (Vec<String>, Vec<Option<Value>>) =
         files.into_iter().map(|(id, title, url, _)| (id, Some(jobs::imported_pdf_payload(&title, url.as_deref())))).unzip();
     jobs::enqueue_many(&mut tx, &user.id, jobs::EXTRACT_PDF, &ids, &payloads, jobs::PRIORITY_LOW, now).await?;
-    let (ids, payloads): (Vec<String>, Vec<Option<Value>>) = pages.into_iter().map(|(id, title, ..)| (id, Some(jobs::article_payload(&title)))).unzip();
+    let (ids, payloads): (Vec<String>, Vec<Option<Value>>) =
+        pages.into_iter().map(|(id, title, ..)| (id, Some(jobs::article_payload(&title)))).unzip();
     jobs::enqueue_articles(&mut tx, &user.id, &ids, &payloads, now).await?;
     tx.commit().await?;
     state.jobs.notify_one();
@@ -2748,12 +2929,13 @@ async fn delete_import_failed(State(state): State<AppState>, user: User, Path(id
     let mut tx = db::change(&state, &user.id).await?;
     check_import(&mut tx, &user.id, id).await?;
     db::lock(&mut tx, db::Lock::ManyDocuments, &user.id).await?;
-    let files: Vec<Option<String>> =
-        sqlx::query_scalar("DELETE FROM documents WHERE import_id = $1 AND user_id = $2 AND status = 'failed' AND deleted_at IS NULL RETURNING file_path")
-            .bind(id)
-            .bind(&user.id)
-            .fetch_all(&mut *tx)
-            .await?;
+    let files: Vec<Option<String>> = sqlx::query_scalar(
+        "DELETE FROM documents WHERE import_id = $1 AND user_id = $2 AND status = 'failed' AND deleted_at IS NULL RETURNING file_path",
+    )
+    .bind(id)
+    .bind(&user.id)
+    .fetch_all(&mut *tx)
+    .await?;
     tx.commit().await?;
     let deleted = files.len();
     remove_files(&state, files).await;
@@ -2824,7 +3006,15 @@ mod tests {
         let mut parsed = import::parse(b"https://x.example.com/1\nhttps://x.example.com/2", "links.txt").unwrap();
         parsed.feeds.push(import::FeedItem { url: "https://x.example.com/feed".into(), title: None, folder: None });
         let plan = plan_import(&mut *t.db.pool.acquire().await.unwrap(), &t.db.owner, parsed).await.unwrap();
-        let import = NewImport { user: t.db.owner.clone(), plan, filename: "f".into(), unread: "inbox".into(), allowed: vec![], entries: HashMap::new(), zip: None };
+        let import = NewImport {
+            user: t.db.owner.clone(),
+            plan,
+            filename: "f".into(),
+            unread: "inbox".into(),
+            allowed: vec![],
+            entries: HashMap::new(),
+            zip: None,
+        };
         let done = store_import(t.state.clone(), import).await.unwrap();
         assert_eq!((done.feeds, done.links), (1, 2));
         let kinds: Vec<String> = sqlx::query_scalar("SELECT kind FROM jobs ORDER BY id").fetch_all(&t.db.pool).await.unwrap();
@@ -2840,7 +3030,15 @@ mod tests {
         let plan = plan_import(&mut *t.db.pool.acquire().await.unwrap(), &t.db.owner, parsed).await.unwrap();
         t.doc("late", "Late", "").await;
         t.db.run("UPDATE documents SET url = 'https://x.example.com/1', url_key = url, read_from = 'https://archive.ph/kEUja'").await;
-        let import = NewImport { user: t.db.owner.clone(), plan, filename: "f".into(), unread: "inbox".into(), allowed: vec![], entries: HashMap::new(), zip: None };
+        let import = NewImport {
+            user: t.db.owner.clone(),
+            plan,
+            filename: "f".into(),
+            unread: "inbox".into(),
+            allowed: vec![],
+            entries: HashMap::new(),
+            zip: None,
+        };
         let done = store_import(t.state.clone(), import).await.unwrap();
         assert_eq!((done.links, done.late_links), (1, 2));
     }
@@ -2872,7 +3070,11 @@ mod tests {
                     std::task::Poll::Pending => wait = true,
                 }
             }
-            if wait { std::task::Poll::Pending } else { std::task::Poll::Ready(()) }
+            if wait {
+                std::task::Poll::Pending
+            } else {
+                std::task::Poll::Ready(())
+            }
         })
         .await;
         futures.into_iter().map(|(_, out)| out.unwrap()).collect()
@@ -2916,8 +3118,22 @@ mod tests {
                 let api = &api;
                 async move {
                     match i % 6 {
-                        4 => api.ok("POST", "/api/documents/bulk", json!({ "select": { "list": { "location": "later" } }, "action": { "add_tag": "b" } })).await,
-                        5 => api.ok("POST", "/api/documents/bulk", json!({ "select": { "list": { "location": "feed" } }, "action": { "move": "later" } })).await,
+                        4 => {
+                            api.ok(
+                                "POST",
+                                "/api/documents/bulk",
+                                json!({ "select": { "list": { "location": "later" } }, "action": { "add_tag": "b" } }),
+                            )
+                            .await
+                        }
+                        5 => {
+                            api.ok(
+                                "POST",
+                                "/api/documents/bulk",
+                                json!({ "select": { "list": { "location": "feed" } }, "action": { "move": "later" } }),
+                            )
+                            .await
+                        }
                         0 => api.ok("POST", "/api/documents/bulk-move", json!({ "from": "later", "to": "shortlist" })).await,
                         1 => api.ok("POST", "/api/documents/bulk-move", json!({ "from": "shortlist", "to": "later" })).await,
                         2 => api.ok("PATCH", &one, json!({ "location": "feed", "tags": ["a"] })).await,
@@ -3019,8 +3235,12 @@ mod tests {
     #[tokio::test]
     async fn times_keep_their_form() {
         let api = Api::new().await;
-        api.db.run("INSERT INTO documents (user_id, id, title, published_at, published_time, saved_at, updated_at) VALUES
-            (owner(), 'a', 'A', '2026-11-27T00:00:00+00:00', '2026-11-27T00:00:00Z', '2026-11-27T00:00:00Z', '2026-12-21T13:17:57.3Z')").await;
+        api.db
+            .run(
+                "INSERT INTO documents (user_id, id, title, published_at, published_time, saved_at, updated_at) VALUES
+            (owner(), 'a', 'A', '2026-11-27T00:00:00+00:00', '2026-11-27T00:00:00Z', '2026-11-27T00:00:00Z', '2026-12-21T13:17:57.3Z')",
+            )
+            .await;
         let doc = &api.ok("GET", "/api/documents", json!(null)).await[0];
         assert_eq!(doc["saved_at"], "2026-11-27T00:00:00+00:00");
         assert_eq!(doc["published_at"], "2026-11-27T00:00:00+00:00");
@@ -3050,7 +3270,12 @@ mod tests {
         assert_eq!(api.db.count("SELECT count(*) FROM highlights").await, 0);
         api.ok("DELETE", "/api/documents/c?permanent=true", json!(null)).await;
         assert_eq!(api.db.count("SELECT count(*) FROM document_search").await, 1);
-        for (method, path) in [("GET", "/api/documents/x"), ("PATCH", "/api/documents/x"), ("DELETE", "/api/documents/x?permanent=true"), ("POST", "/api/documents/x/restore")] {
+        for (method, path) in [
+            ("GET", "/api/documents/x"),
+            ("PATCH", "/api/documents/x"),
+            ("DELETE", "/api/documents/x?permanent=true"),
+            ("POST", "/api/documents/x/restore"),
+        ] {
             assert_eq!(api.call(method, path, json!({})).await.0, StatusCode::NOT_FOUND, "{method} {path}");
         }
         let highlight = json!({ "text": "t", "start_offset": 0, "end_offset": 1 });
@@ -3063,7 +3288,8 @@ mod tests {
         api.doc("a", "a", "text").await;
         let sent = json!([" Two Words ", "two words", "b,c", "#c", "\u{1f600}", "", "  ", "n\0ul", "Ä", "x".repeat(600)]);
         let stored = json!(["#c", "b,c", "nul", "two words", "x".repeat(500), "ä", "\u{1f600}"]);
-        let made = api.ok("POST", "/api/documents/a/highlights", json!({ "text": "t", "start_offset": 0, "end_offset": 1, "tags": sent })).await;
+        let made =
+            api.ok("POST", "/api/documents/a/highlights", json!({ "text": "t", "start_offset": 0, "end_offset": 1, "tags": sent })).await;
         assert_eq!(made["tags"], stored);
         let path = format!("/api/highlights/{}", made["id"].as_str().unwrap());
         // Another change leaves the tags as they are.
@@ -3082,8 +3308,19 @@ mod tests {
             api.doc(id, id, "text").await;
         }
         let mut ids = vec![];
-        for (doc, text, tags) in [("a", "1", json!(["idea", "x & y"])), ("b", "2", json!(["idea"])), ("b", "3", json!([])), ("gone", "4", json!(["idea", "lost"]))] {
-            let made = api.ok("POST", &format!("/api/documents/{doc}/highlights"), json!({ "text": text, "start_offset": 0, "end_offset": 1, "tags": tags })).await;
+        for (doc, text, tags) in [
+            ("a", "1", json!(["idea", "x & y"])),
+            ("b", "2", json!(["idea"])),
+            ("b", "3", json!([])),
+            ("gone", "4", json!(["idea", "lost"])),
+        ] {
+            let made = api
+                .ok(
+                    "POST",
+                    &format!("/api/documents/{doc}/highlights"),
+                    json!({ "text": text, "start_offset": 0, "end_offset": 1, "tags": tags }),
+                )
+                .await;
             ids.push(made["id"].as_str().unwrap().to_string());
         }
         api.ok("DELETE", "/api/documents/gone", json!(null)).await;
@@ -3096,13 +3333,19 @@ mod tests {
         };
         let tags = async || api.ok("GET", "/api/highlights/tags", json!(null)).await;
         assert_eq!(tags().await, json!([{ "name": "idea", "count": 2 }, { "name": "x & y", "count": 1 }]));
-        for (query, expected) in [("", "123"), ("?tag=idea", "12"), ("?tag=x%20%26%20y", "1"), ("?tag=ide", ""), ("?tag=lost", ""), ("?tag=%00", "")] {
+        for (query, expected) in
+            [("", "123"), ("?tag=idea", "12"), ("?tag=x%20%26%20y", "1"), ("?tag=ide", ""), ("?tag=lost", ""), ("?tag=%00", "")]
+        {
             assert_eq!(texts(query).await, expected, "{query}");
         }
 
         // The filter comes before the limit of the list: this highlight is older than 500 others.
-        api.db.run("INSERT INTO highlights (id, doc_id, text, tags, start_offset, end_offset, created_at, updated_at)
-            SELECT 'n' || n, 'a', 'n', '{}', 0, 1, now() + interval '1 minute', now() FROM generate_series(1, 500) n").await;
+        api.db
+            .run(
+                "INSERT INTO highlights (id, doc_id, text, tags, start_offset, end_offset, created_at, updated_at)
+            SELECT 'n' || n, 'a', 'n', '{}', 0, 1, now() + interval '1 minute', now() FROM generate_series(1, 500) n",
+            )
+            .await;
         assert_eq!((texts("").await, texts("?tag=x%20%26%20y").await), ("n".repeat(500), "1".into()));
 
         // The tag is gone with its last highlight.
@@ -3122,7 +3365,13 @@ mod tests {
         let api = Api::new().await;
         // Another user has a folder with the same name.
         api.db.user("other").await;
-        for (user, id, folder) in [(api.db.owner.as_str(), "a", Some("News")), (api.db.owner.as_str(), "b", Some("News")), (api.db.owner.as_str(), "c", Some("Tech & more")), (api.db.owner.as_str(), "d", None), ("other", "x", Some("News"))] {
+        for (user, id, folder) in [
+            (api.db.owner.as_str(), "a", Some("News")),
+            (api.db.owner.as_str(), "b", Some("News")),
+            (api.db.owner.as_str(), "c", Some("Tech & more")),
+            (api.db.owner.as_str(), "d", None),
+            ("other", "x", Some("News")),
+        ] {
             sqlx::query("INSERT INTO feeds (user_id, id, url, title, folder, created_at) VALUES ($1, $2, 'https://' || $2 || '.example.com', $2, $3, now())")
                 .bind(user)
                 .bind(id)
@@ -3170,7 +3419,11 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(["a", "b", "c"].map(|id| folder_of(&feeds, id)), ["Daily", "Daily", "Tech & more"]);
         assert_eq!(api.db.count("SELECT count(*) FROM feeds WHERE id = 'x' AND folder = 'News'").await, 1);
-        for (from, to, expected) in [("Daily", " ", StatusCode::BAD_REQUEST), ("Daily", &*"x".repeat(101), StatusCode::BAD_REQUEST), ("News", "Mine", StatusCode::NOT_FOUND)] {
+        for (from, to, expected) in [
+            ("Daily", " ", StatusCode::BAD_REQUEST),
+            ("Daily", &*"x".repeat(101), StatusCode::BAD_REQUEST),
+            ("News", "Mine", StatusCode::NOT_FOUND),
+        ] {
             assert_eq!(rename(from, to).await.0, expected);
         }
         assert_eq!(get("/api/feeds").await, feeds);
@@ -3183,7 +3436,10 @@ mod tests {
     async fn an_import_cuts_the_long_name_of_a_folder() {
         let s = crate::testdb::TestServer::new(TestDb::new().await);
         let token = s.session(&s.db.user("a").await).await;
-        let opml = format!(r#"<opml version="2.0"><body><outline text="{}"><outline type="rss" text="F" xmlUrl="https://x.example.com/rss"/></outline></body></opml>"#, "x".repeat(150));
+        let opml = format!(
+            r#"<opml version="2.0"><body><outline text="{}"><outline type="rss" text="F" xmlUrl="https://x.example.com/rss"/></outline></body></opml>"#,
+            "x".repeat(150)
+        );
         let form = crate::testdb::Send::Form(vec![("file", Some("f.opml"), opml)]);
         assert_eq!(s.send(Some(&token), "POST", "/api/import", form).await.0, 200);
         assert_eq!(s.db.count("SELECT count(*) FROM feeds WHERE length(folder) = 100").await, 1);
@@ -3211,7 +3467,13 @@ mod tests {
         assert_eq!(api.ok("GET", "/api/settings", json!(null)).await, settings);
         assert_eq!(api.call("PUT", "/api/settings", json!({ "a": "\0" })).await.0, StatusCode::BAD_REQUEST);
         // As JavaScript counts, and each line end is one character. A mistake in the template is no reason to refuse it.
-        for (template, status) in [("a\r\n".repeat(4000), StatusCode::OK), ("\u{1f600}".repeat(4000), StatusCode::OK), ("{{".into(), StatusCode::OK), ("a".repeat(8001), StatusCode::BAD_REQUEST), ("\u{1f600}".repeat(4001), StatusCode::BAD_REQUEST)] {
+        for (template, status) in [
+            ("a\r\n".repeat(4000), StatusCode::OK),
+            ("\u{1f600}".repeat(4000), StatusCode::OK),
+            ("{{".into(), StatusCode::OK),
+            ("a".repeat(8001), StatusCode::BAD_REQUEST),
+            ("\u{1f600}".repeat(4001), StatusCode::BAD_REQUEST),
+        ] {
             let (got, answer) = api.call("PUT", "/api/settings", json!({ "notebookTemplate": template })).await;
             assert_eq!(got, status, "{answer}");
             if status != StatusCode::OK {

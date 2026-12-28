@@ -121,7 +121,13 @@ async fn documents(s: &TestServer, user: &str, prefix: &str, n: i64, location: &
 }
 
 async fn feed(s: &TestServer, user: &str, id: &str, url: &str) {
-    sqlx::query("INSERT INTO feeds (user_id, id, url, title, created_at) VALUES ($1, $2, $3, $2, now())").bind(user).bind(id).bind(url).execute(&s.db.pool).await.unwrap();
+    sqlx::query("INSERT INTO feeds (user_id, id, url, title, created_at) VALUES ($1, $2, $3, $2, now())")
+        .bind(user)
+        .bind(id)
+        .bind(url)
+        .execute(&s.db.pool)
+        .await
+        .unwrap();
 }
 
 // ---------------------------------------------------------------- the order of the numbers
@@ -267,7 +273,10 @@ async fn a_long_change_holds_up_nobody_else() {
         let path = format!("/api/documents/d{}", i + 1);
         if i % 3 == 0 {
             let doc = t.call("GET", &path, json!(null)).await;
-            assert_eq!((&doc["seen"], doc["last_opened_at"].is_string(), &doc["content_html"]), (&json!(true), true, &json!("<p>some text</p>")));
+            assert_eq!(
+                (&doc["seen"], doc["last_opened_at"].is_string(), &doc["content_html"]),
+                (&json!(true), true, &json!("<p>some text</p>"))
+            );
             opened.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         } else {
             t.call("PATCH", &path, if i % 3 == 1 { json!({ "reading_progress": 0.5 }) } else { json!({ "seen": true }) }).await;
@@ -295,7 +304,9 @@ async fn a_long_change_holds_up_nobody_else() {
     tokio::join!(requests, others);
     // The marks of the opened documents were stored afterwards.
     for _ in 0..200 {
-        if t.s.db.count("SELECT count(*) FROM documents WHERE user_id = 'a' AND last_opened_at IS NOT NULL AND seen").await == 10 && t.s.state.turns.busy().is_empty() {
+        if t.s.db.count("SELECT count(*) FROM documents WHERE user_id = 'a' AND last_opened_at IS NOT NULL AND seen").await == 10
+            && t.s.state.turns.busy().is_empty()
+        {
             return;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
@@ -348,7 +359,8 @@ async fn the_worker_leaves_a_busy_user_for_later() {
         if path == "/slow" {
             tokio::task::block_in_place(|| std::thread::sleep(Duration::from_millis(500)));
         }
-        net::tests::page("text/html", &format!("<html><head><title>T</title></head><body><article>{words}</article></body></html>")).into_bytes()
+        net::tests::page("text/html", &format!("<html><head><title>T</title></head><body><article>{words}</article></body></html>"))
+            .into_bytes()
     })
     .await;
     let site = format!("http://127.0.0.1:{port}");
@@ -514,7 +526,8 @@ async fn a_job_without_a_turn_runs_again_later() {
         site.asked_for(path).await;
         let started = std::time::Instant::now();
         let long = db::change(&t.s.state, &"a".into()).await.unwrap();
-        t.until("SELECT count(*) FROM jobs WHERE status = 'queued' AND attempts = 0 AND started_at IS NOT NULL AND run_after > now()", 1).await;
+        t.until("SELECT count(*) FROM jobs WHERE status = 'queued' AND attempts = 0 AND started_at IS NOT NULL AND run_after > now()", 1)
+            .await;
         assert!(started.elapsed() < Duration::from_millis(4500), "{path}: {:?}", started.elapsed());
         // Nobody asks again while the user is busy.
         tokio::time::sleep(Duration::from_millis(1500)).await;
@@ -566,7 +579,11 @@ async fn opened_during_a_long_change() {
     long.commit().await.unwrap();
     t.until("SELECT count(*) FROM documents WHERE last_opened_at IS NOT NULL", 2).await;
     assert_eq!(t.s.state.opened.count(), 0);
-    assert_eq!(t.call("GET", "/api/documents?location=inbox", json!(null)).await.as_array().unwrap().iter().find(|d| d["id"] == "d2").unwrap()["last_opened_at"], last);
+    assert_eq!(
+        t.call("GET", "/api/documents?location=inbox", json!(null)).await.as_array().unwrap().iter().find(|d| d["id"] == "d2").unwrap()
+            ["last_opened_at"],
+        last
+    );
     assert_eq!(t.s.db.count("SELECT count(DISTINCT rev) FROM documents WHERE last_opened_at IS NOT NULL").await, 1);
 }
 
@@ -590,7 +607,11 @@ async fn one_import_at_a_time() {
     let t = setup().await;
     let b = t.s.session(&t.s.db.user("b").await).await;
     let import = |token: String, dry_run: bool| {
-        let form = crate::testdb::Send::Form(vec![("location", None, "inbox".into()), ("dry_run", None, dry_run.to_string()), ("file", Some("l.txt"), "https://x.example.com/1".into())]);
+        let form = crate::testdb::Send::Form(vec![
+            ("location", None, "inbox".into()),
+            ("dry_run", None, dry_run.to_string()),
+            ("file", Some("l.txt"), "https://x.example.com/1".into()),
+        ]);
         let s = &t.s;
         async move { s.send(Some(&token), "POST", "/api/import", form).await }
     };
@@ -600,7 +621,10 @@ async fn one_import_at_a_time() {
         while t.s.state.imports.busy().is_empty() {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
-        assert_eq!(import(t.token.clone(), false).await, (400, json!({ "error": "An import is still running. Wait until it is done." }).to_string()));
+        assert_eq!(
+            import(t.token.clone(), false).await,
+            (400, json!({ "error": "An import is still running. Wait until it is done." }).to_string())
+        );
         assert_eq!(import(t.token.clone(), true).await.0, 200);
         assert_eq!(import(b.clone(), false).await.0, 200);
         long.commit().await.unwrap();
@@ -630,7 +654,10 @@ async fn counts_of_an_import_that_is_late() {
         }
         // The plan is made, and the import waits for its turn.
         tokio::time::sleep(Duration::from_millis(300)).await;
-        sqlx::query("INSERT INTO feeds (user_id, id, url, title, created_at) VALUES ('a', 'f', 'https://f.example.com/2', 'F', now())").execute(&mut *long).await.unwrap();
+        sqlx::query("INSERT INTO feeds (user_id, id, url, title, created_at) VALUES ('a', 'f', 'https://f.example.com/2', 'F', now())")
+            .execute(&mut *long)
+            .await
+            .unwrap();
         long.commit().await.unwrap();
     };
     let (answer, ()) = tokio::join!(t.s.send(Some(&t.token), "POST", "/api/import", form), other);
@@ -655,7 +682,14 @@ async fn a_restart_during_a_change() {
     };
     let (done, ()) = tokio::join!(sync::restart_cli(&t.s.db.pool), change);
     done.unwrap();
-    assert_eq!(t.s.db.count("SELECT count(*) FROM documents d JOIN sync_state s ON s.user_id = d.user_id WHERE d.rev >= s.rev OR d.rev >= s.pruned_rev").await, 0);
+    assert_eq!(
+        t.s.db
+            .count(
+                "SELECT count(*) FROM documents d JOIN sync_state s ON s.user_id = d.user_id WHERE d.rev >= s.rev OR d.rev >= s.pruned_rev"
+            )
+            .await,
+        0
+    );
     assert_eq!(t.call("GET", "/api/sync", json!(null)).await["documents"].as_array().unwrap().len(), 2);
 }
 
@@ -687,7 +721,8 @@ async fn every_column_is_decided() {
     .fetch_all(&t.s.db.pool)
     .await
     .unwrap();
-    let mut left_out: Vec<String> = rows.iter().filter(|(_, _, counted)| !counted).map(|(table, column, _)| format!("{table}.{column}")).collect();
+    let mut left_out: Vec<String> =
+        rows.iter().filter(|(_, _, counted)| !counted).map(|(table, column, _)| format!("{table}.{column}")).collect();
     // What every table has, and what never changes.
     left_out.retain(|c| ![".id", ".user_id", ".rev", ".content_rev", ".doc_id"].iter().any(|end| c.ends_with(end)));
     left_out.sort();
@@ -746,7 +781,10 @@ async fn every_column_is_decided() {
         .fetch_all(&t.s.db.pool)
         .await
         .unwrap();
-    assert_eq!(tables, ["doc_tags", "doc_topics", "document_images", "documents", "feeds", "highlights", "shares", "user_settings", "views"]);
+    assert_eq!(
+        tables,
+        ["doc_tags", "doc_topics", "document_images", "documents", "feeds", "highlights", "shares", "user_settings", "views"]
+    );
 }
 
 /// `found_title` is in the row and in no trigger. Each request that changes it gives the row a number for another reason, except one.
@@ -754,7 +792,8 @@ async fn every_column_is_decided() {
 async fn a_title_from_before_without_a_number() {
     let t = setup().await;
     documents(&t.s, "a", "d", 1, "later", None).await;
-    let token = t.call("POST", "/api/account/tokens", json!({ "name": "Job", "scope": "organize" })).await["token"].as_str().unwrap().to_string();
+    let token =
+        t.call("POST", "/api/account/tokens", json!({ "name": "Job", "scope": "organize" })).await["token"].as_str().unwrap().to_string();
     let old = t.call("GET", "/api/documents/d1", json!(null)).await["title"].clone();
     let job = async || {
         let upto = t.upto().await;
@@ -878,7 +917,10 @@ async fn requests_that_change_documents() {
     t.after("POST", "/api/documents/d1/retry", json!(null), changes(&["d1"], &["d1"], &[])).await;
     t.after("DELETE", "/api/documents/d1?permanent=true", json!(null), changes(&[], &[], &["-documents:d1"])).await;
 
-    let saved = t.call("POST", "/api/documents", json!({ "url": "https://x.example.com/new", "tags": ["x"] })).await["id"].as_str().unwrap().to_string();
+    let saved = t.call("POST", "/api/documents", json!({ "url": "https://x.example.com/new", "tags": ["x"] })).await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     // Again: it comes to the top.
     t.after("POST", "/api/documents", json!({ "url": "https://x.example.com/new" }), changes(&[&saved], &[], &[])).await;
 }
@@ -935,7 +977,8 @@ async fn the_same_highlight_twice_at_the_same_time() {
     let t = setup().await;
     documents(&t.s, "a", "d", 1, "inbox", None).await;
     for i in 0..20 {
-        let body = json!({ "id": format!("0b6f7a3e-5a1c-4c55-9d0e-0123456789{i:02}"), "text": "x", "start_offset": i, "end_offset": i + 1 });
+        let body =
+            json!({ "id": format!("0b6f7a3e-5a1c-4c55-9d0e-0123456789{i:02}"), "text": "x", "start_offset": i, "end_offset": i + 1 });
         let make = || t.call("POST", "/api/documents/d1/highlights", body.clone());
         let (one, two, three) = tokio::join!(make(), make(), make());
         assert_eq!((&one, &one), (&two, &three));
@@ -980,7 +1023,10 @@ async fn changes_that_wait_on_a_device_are_safe_to_send_twice() {
     documents(&t.s, "a", "d", 2, "inbox", None).await;
     feed(&t.s, "a", "f", "https://x.example.com/rss").await;
     documents(&t.s, "a", "i", 3, "feed", Some("f")).await;
-    let h = t.call("POST", "/api/documents/d1/highlights", json!({ "text": "x", "start_offset": 0, "end_offset": 3 })).await["id"].as_str().unwrap().to_string();
+    let h = t.call("POST", "/api/documents/d1/highlights", json!({ "text": "x", "start_offset": 0, "end_offset": 3 })).await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let state = async || {
         let page = t.call("GET", "/api/sync", json!(null)).await;
         let mut rows: Vec<Value> = ["documents", "highlights"].iter().flat_map(|k| page[k].as_array().unwrap().clone()).collect();
@@ -1029,13 +1075,20 @@ async fn changes_that_wait_on_a_device_are_safe_to_send_twice() {
 async fn requests_that_change_other_things() {
     let t = setup().await;
     documents(&t.s, "a", "d", 2, "inbox", None).await;
-    let h = t.call("POST", "/api/documents/d1/highlights", json!({ "text": "x", "start_offset": 0, "end_offset": 3 })).await["id"].as_str().unwrap().to_string();
+    let h = t.call("POST", "/api/documents/d1/highlights", json!({ "text": "x", "start_offset": 0, "end_offset": 3 })).await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let (mark, gone) = (format!("highlights:{h}"), format!("-highlights:{h}"));
     // The document has the number of its highlights.
     let start = t.upto().await;
-    let h2 = t.call("POST", "/api/documents/d2/highlights", json!({ "text": "x", "start_offset": 0, "end_offset": 3 })).await["id"].as_str().unwrap().to_string();
+    let h2 = t.call("POST", "/api/documents/d2/highlights", json!({ "text": "x", "start_offset": 0, "end_offset": 3 })).await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     assert_eq!(t.since(start).await, changes(&["d2"], &[], &[&format!("highlights:{h2}")]));
-    t.after("PATCH", &format!("/api/highlights/{h}"), json!({ "note": "n", "tags": ["t"], "color": "blue" }), changes(&[], &[], &[&mark])).await;
+    t.after("PATCH", &format!("/api/highlights/{h}"), json!({ "note": "n", "tags": ["t"], "color": "blue" }), changes(&[], &[], &[&mark]))
+        .await;
     t.after("DELETE", &format!("/api/highlights/{h}"), json!(null), changes(&["d1"], &[], &[&gone])).await;
 
     let v = |view: &Value| view["id"].as_str().unwrap().to_string();
@@ -1043,9 +1096,11 @@ async fn requests_that_change_other_things() {
     let start = t.upto().await;
     let v2 = v(&t.call("POST", "/api/views", json!({ "name": "Two", "query": "tag:b" })).await);
     assert_eq!(t.since(start).await, changes(&[], &[], &[&format!("views:{v2}")]));
-    t.after("PATCH", &format!("/api/views/{v1}"), json!({ "pinned": true, "on_home": true }), changes(&[], &[], &[&format!("views:{v1}")])).await;
+    t.after("PATCH", &format!("/api/views/{v1}"), json!({ "pinned": true, "on_home": true }), changes(&[], &[], &[&format!("views:{v1}")]))
+        .await;
     t.after("PATCH", &format!("/api/views/{v1}"), json!({ "pinned": true }), changes(&[], &[], &[])).await;
-    t.after("POST", "/api/views/order", json!({ "ids": [v2, v1] }), changes(&[], &[], &[&format!("views:{v1}"), &format!("views:{v2}")])).await;
+    t.after("POST", "/api/views/order", json!({ "ids": [v2, v1] }), changes(&[], &[], &[&format!("views:{v1}"), &format!("views:{v2}")]))
+        .await;
     t.after("DELETE", &format!("/api/views/{v1}"), json!(null), changes(&[], &[], &[&format!("-views:{v1}")])).await;
 
     t.after("PUT", "/api/settings", json!({ "theme": "sepia" }), changes(&[], &[], &["settings"])).await;
@@ -1084,7 +1139,10 @@ async fn an_import() {
     assert_eq!(t.since(start).await.documents.len(), 300);
     assert_eq!(t.s.db.count("SELECT count(DISTINCT rev) FROM documents").await, 1);
     let import = serde_json::from_str::<Value>(&text).unwrap()["import_id"].as_i64().unwrap();
-    let one: String = sqlx::query_scalar("UPDATE documents SET status = 'failed' WHERE url LIKE '%/1' RETURNING id").fetch_one(&t.s.db.pool).await.unwrap();
+    let one: String = sqlx::query_scalar("UPDATE documents SET status = 'failed' WHERE url LIKE '%/1' RETURNING id")
+        .fetch_one(&t.s.db.pool)
+        .await
+        .unwrap();
     t.after("POST", &format!("/api/imports/{import}/retry-failed"), json!(null), changes(&[&one], &[&one], &[])).await;
     t.s.db.run("UPDATE documents SET status = 'failed' WHERE url LIKE '%/1'").await;
     t.after("DELETE", &format!("/api/imports/{import}/failed"), json!(null), changes(&[], &[], &[&format!("-documents:{one}")])).await;
@@ -1106,7 +1164,10 @@ async fn an_import_that_stops_halfway() {
     assert_eq!(status, 500);
     assert_eq!(v["error"], json!("The server had a problem with its database after 500 links. What was added is in your library. Import the file again to add the rest."));
     let history = t.call("GET", "/api/imports", json!(null)).await;
-    assert_eq!((history.as_array().unwrap().len(), &history[0]["links"], &history[0]["processing"], &history[0]["existing"]), (1, &json!(500), &json!(500), &json!(0)));
+    assert_eq!(
+        (history.as_array().unwrap().len(), &history[0]["links"], &history[0]["processing"], &history[0]["existing"]),
+        (1, &json!(500), &json!(500), &json!(0))
+    );
     assert_eq!(t.s.db.count("SELECT count(*) FROM jobs").await, 500);
     let first = history[0]["id"].clone();
     t.s.db.run("UPDATE documents SET status = 'failed' WHERE url LIKE '%/7'").await;
@@ -1202,7 +1263,12 @@ async fn what_the_worker_changes() {
     assert_eq!(t.since(before).await, changes(&[], &[], &[]));
 
     // The full article: asking is a change of the document, and only its arrival is new content.
-    sqlx::query("UPDATE documents SET url = $1 WHERE id = $2").bind(format!("{site}/item")).bind(&item).execute(&t.s.db.pool).await.unwrap();
+    sqlx::query("UPDATE documents SET url = $1 WHERE id = $2")
+        .bind(format!("{site}/item"))
+        .bind(&item)
+        .execute(&t.s.db.pool)
+        .await
+        .unwrap();
     t.after("POST", &format!("/api/documents/{item}/full-text"), json!(null), changes(&[&item], &[], &[])).await;
     let before = t.upto().await;
     t.work().await;
@@ -1307,7 +1373,10 @@ async fn rows_that_hang_on_a_document() {
     let of_b = call(&t.s, &b, "GET", "/api/sync", json!(null)).await["upto"].as_i64().unwrap();
     t.after_sql("INSERT INTO doc_tags (doc_id, name) SELECT id, 'z' FROM documents", changes(&["d1", "d2", "d3"], &[], &[])).await;
     let page = call(&t.s, &b, "GET", &format!("/api/sync?since={of_b}"), json!(null)).await;
-    assert_eq!((page["documents"].as_array().unwrap().len(), &page["documents"][0]["id"], &page["documents"][0]["tags"]), (1, &json!("e1"), &json!(["z"])));
+    assert_eq!(
+        (page["documents"].as_array().unwrap().len(), &page["documents"][0]["id"], &page["documents"][0]["tags"]),
+        (1, &json!("e1"), &json!(["z"]))
+    );
 }
 
 // ---------------------------------------------------------------- deletions
@@ -1332,7 +1401,15 @@ async fn deleting_a_user_leaves_nothing() {
     call(&t.s, &b, "DELETE", "/api/documents/bd2?permanent=true", json!(null)).await;
     assert_eq!(t.s.db.count("SELECT count(*) FROM sync_deleted WHERE user_id = 'b'").await, 1);
     t.after("DELETE", "/api/admin/users/b", json!(null), changes(&[], &[], &[])).await;
-    for sql in ["SELECT count(*) FROM sync_state WHERE user_id = 'b'", "SELECT count(*) FROM sync_deleted", "SELECT count(*) FROM documents WHERE user_id = 'b'", "SELECT count(*) FROM shares WHERE user_id = 'b'", "SELECT count(*) FROM topics", "SELECT count(*) FROM doc_topics", "SELECT count(*) FROM organize_log"] {
+    for sql in [
+        "SELECT count(*) FROM sync_state WHERE user_id = 'b'",
+        "SELECT count(*) FROM sync_deleted",
+        "SELECT count(*) FROM documents WHERE user_id = 'b'",
+        "SELECT count(*) FROM shares WHERE user_id = 'b'",
+        "SELECT count(*) FROM topics",
+        "SELECT count(*) FROM doc_topics",
+        "SELECT count(*) FROM organize_log",
+    ] {
         assert_eq!(t.s.db.count(sql).await, 0, "{sql}");
     }
     // The cascade alone, without the statements of the server before it.
@@ -1350,7 +1427,11 @@ async fn deleting_a_user_leaves_nothing() {
         t.s.db.run("DELETE FROM documents WHERE user_id = 'c'").await;
         t.s.db.run("DELETE FROM users WHERE id = 'c'").await;
     }
-    assert_eq!(t.s.db.count("SELECT count(*) FROM sync_state WHERE user_id = 'c'").await + t.s.db.count("SELECT count(*) FROM sync_deleted WHERE user_id = 'c'").await, 0);
+    assert_eq!(
+        t.s.db.count("SELECT count(*) FROM sync_state WHERE user_id = 'c'").await
+            + t.s.db.count("SELECT count(*) FROM sync_deleted WHERE user_id = 'c'").await,
+        0
+    );
 }
 
 #[tokio::test]
@@ -1371,7 +1452,11 @@ async fn old_deletions_are_forgotten() {
     assert_eq!(sync::prune(&t.s.state).await.unwrap(), 2);
     let reset = json!({ "reset": true });
     // Who has not seen the second deletion starts again, also in the middle of a sync.
-    for path in [format!("/api/sync?since={start}"), format!("/api/sync?since={}", revs[0]), format!("/api/sync?next={}", first["next"].as_str().unwrap())] {
+    for path in [
+        format!("/api/sync?since={start}"),
+        format!("/api/sync?since={}", revs[0]),
+        format!("/api/sync?next={}", first["next"].as_str().unwrap()),
+    ] {
         assert_eq!(t.call("GET", &path, json!(null)).await, reset, "{path}");
     }
     assert_eq!(t.since(revs[1]).await, changes(&[], &[], &["-documents:d3"]));
@@ -1388,7 +1473,11 @@ async fn pages_of_deletions() {
     documents(&t.s, "a", "d", 7, "inbox", None).await;
     documents(&t.s, "a", "D-", 7, "inbox", None).await;
     for i in 1..=7 {
-        sqlx::query("INSERT INTO feeds (user_id, id, url, title, created_at) VALUES ('a', $1, $1, 'F', now())").bind(format!("{}{i}", if i % 2 == 0 { "z" } else { "A:" })).execute(&t.s.db.pool).await.unwrap();
+        sqlx::query("INSERT INTO feeds (user_id, id, url, title, created_at) VALUES ('a', $1, $1, 'F', now())")
+            .bind(format!("{}{i}", if i % 2 == 0 { "z" } else { "A:" }))
+            .execute(&t.s.db.pool)
+            .await
+            .unwrap();
     }
     let start = t.upto().await;
     let mut tx = db::change(&t.s.state, &"a".into()).await.unwrap();
@@ -1460,14 +1549,21 @@ async fn pages_while_things_change() {
         assert_eq!(page["upto"], upto);
         let rows = ["documents", "highlights", "feeds", "views"].iter().map(|k| page[k].as_array().unwrap().len()).sum::<usize>();
         assert!(rows <= 9);
-        seen.extend(["documents", "highlights"].iter().flat_map(|k| page[k].as_array().unwrap()).map(|d| d["id"].as_str().unwrap().to_string()));
+        seen.extend(
+            ["documents", "highlights"].iter().flat_map(|k| page[k].as_array().unwrap()).map(|d| d["id"].as_str().unwrap().to_string()),
+        );
         client.apply(&page);
         n += 1;
         // Behind and before the place of the client.
         t.call("PATCH", &format!("/api/documents/d{n}"), json!({ "note": format!("page {n}") })).await;
         t.call("PATCH", &format!("/api/documents/e{}", 31 - n), json!({ "tags": ["late"] })).await;
         t.call("DELETE", &format!("/api/documents/d{}?permanent=true", 50 - n), json!(null)).await;
-        t.call("POST", "/api/documents/bulk", json!({ "select": { "ids": ["d15", "d25", "e5"] }, "action": { "move": if n % 2 == 0 { "inbox" } else { "archive" } } })).await;
+        t.call(
+            "POST",
+            "/api/documents/bulk",
+            json!({ "select": { "ids": ["d15", "d25", "e5"] }, "action": { "move": if n % 2 == 0 { "inbox" } else { "archive" } } }),
+        )
+        .await;
         let Some(next) = page["next"].as_str() else { break };
         page = t.call("GET", &format!("/api/sync?limit=9&next={next}"), json!(null)).await;
     }
@@ -1483,7 +1579,14 @@ async fn pages_while_things_change() {
 async fn parameters_that_are_not_right() {
     let t = setup().await;
     documents(&t.s, "a", "d", 3, "inbox", None).await;
-    for path in ["/api/sync?next=x", "/api/sync?next=", "/api/sync?next=1.2.9.0.", "/api/sync?next=..0.0.a", "/api/sync?since=x", "/api/sync?limit=x"] {
+    for path in [
+        "/api/sync?next=x",
+        "/api/sync?next=",
+        "/api/sync?next=1.2.9.0.",
+        "/api/sync?next=..0.0.a",
+        "/api/sync?since=x",
+        "/api/sync?limit=x",
+    ] {
         assert_eq!(t.s.json(Some(&t.token), "GET", path, json!(null)).await.0, 400, "{path}");
     }
     let one = t.call("GET", "/api/sync?limit=0", json!(null)).await;
@@ -1538,10 +1641,25 @@ async fn the_files_of_many_documents() {
     let small = blobs::put(&t.s.state, b"small".to_vec(), "image/png").await.unwrap();
     let large = blobs::put(&t.s.state, b"a larger one".to_vec(), "image/png").await.unwrap();
     let pdf = blobs::put(&t.s.state, b"%PDF 1".to_vec(), blobs::PDF).await.unwrap();
-    for (doc, user, url, hash) in [("d1", "a", "https://i.example.com/1", &small), ("d1", "a", "https://i.example.com/2", &large), ("x1", "b", "https://i.example.com/3", &large)] {
-        sqlx::query("INSERT INTO document_images (doc_id, user_id, url, hash) VALUES ($1, $2, $3, $4)").bind(doc).bind(user).bind(url).bind(hash).execute(&t.s.db.pool).await.unwrap();
+    for (doc, user, url, hash) in [
+        ("d1", "a", "https://i.example.com/1", &small),
+        ("d1", "a", "https://i.example.com/2", &large),
+        ("x1", "b", "https://i.example.com/3", &large),
+    ] {
+        sqlx::query("INSERT INTO document_images (doc_id, user_id, url, hash) VALUES ($1, $2, $3, $4)")
+            .bind(doc)
+            .bind(user)
+            .bind(url)
+            .bind(hash)
+            .execute(&t.s.db.pool)
+            .await
+            .unwrap();
     }
-    sqlx::query("UPDATE documents SET category = 'pdf', file_hash = $1, file_size = 6 WHERE id IN ('d2', 'x1')").bind(&pdf).execute(&t.s.db.pool).await.unwrap();
+    sqlx::query("UPDATE documents SET category = 'pdf', file_hash = $1, file_size = 6 WHERE id IN ('d2', 'x1')")
+        .bind(&pdf)
+        .execute(&t.s.db.pool)
+        .await
+        .unwrap();
 
     let answer = t.call("POST", "/api/sync/content", json!({ "ids": ["d1", "d2", "x1"] })).await;
     let images = json!([{ "url": "https://i.example.com/1", "hash": small, "size": 5 }, { "url": "https://i.example.com/2", "hash": large, "size": 12 }]);
@@ -1555,7 +1673,13 @@ async fn the_files_of_many_documents() {
     let status = |path: String| async move { t.s.send(Some(&t.token), "GET", &path, crate::testdb::Send::Nothing).await.0 };
     assert_eq!(status(format!("/api/documents/d1/images/{small}")).await, 200);
     assert_eq!(status("/api/documents/d2/file".into()).await, 200);
-    for path in [format!("/api/documents/d1/images/{pdf}"), format!("/api/documents/d2/images/{small}"), format!("/api/documents/x1/images/{large}"), "/api/documents/x1/file".into(), "/api/documents/d1/file".into()] {
+    for path in [
+        format!("/api/documents/d1/images/{pdf}"),
+        format!("/api/documents/d2/images/{small}"),
+        format!("/api/documents/x1/images/{large}"),
+        "/api/documents/x1/file".into(),
+        "/api/documents/d1/file".into(),
+    ] {
         assert_eq!(status(path.clone()).await, 404, "{path}");
     }
 
@@ -1589,7 +1713,12 @@ fn same_rows(what: &str, client: &BTreeMap<String, Value>, server: &BTreeMap<Str
             (Some(c), Some(s)) if c == s => {}
             (Some(c), Some(s)) => {
                 let fields: BTreeSet<&String> = [c, s].iter().flat_map(|r| r.as_object().unwrap().keys()).collect();
-                different.extend(fields.into_iter().filter(|f| c[*f] != s[*f]).map(|f| format!("{id}.{f}: the client has {}, the server {}", c[f], s[f])));
+                different.extend(
+                    fields
+                        .into_iter()
+                        .filter(|f| c[*f] != s[*f])
+                        .map(|f| format!("{id}.{f}: the client has {}, the server {}", c[f], s[f])),
+                );
             }
             (Some(_), None) => different.push(format!("{id}: only the client has it")),
             _ => different.push(format!("{id}: only the server has it")),
@@ -1600,7 +1729,15 @@ fn same_rows(what: &str, client: &BTreeMap<String, Value>, server: &BTreeMap<Str
 
 impl Client {
     fn apply(&mut self, page: &Value) {
-        let deleted = |kind: &str| page["deleted"][kind].as_array().cloned().unwrap_or_default().into_iter().map(|v| v.as_str().unwrap().to_string()).collect::<Vec<_>>();
+        let deleted = |kind: &str| {
+            page["deleted"][kind]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|v| v.as_str().unwrap().to_string())
+                .collect::<Vec<_>>()
+        };
         for id in deleted("documents") {
             self.documents.remove(&id);
             self.content.remove(&id);
@@ -1611,7 +1748,12 @@ impl Client {
                 map.remove(&id);
             }
         }
-        for (kind, map) in [("documents", &mut self.documents), ("highlights", &mut self.highlights), ("feeds", &mut self.feeds), ("views", &mut self.views)] {
+        for (kind, map) in [
+            ("documents", &mut self.documents),
+            ("highlights", &mut self.highlights),
+            ("feeds", &mut self.feeds),
+            ("views", &mut self.views),
+        ] {
             for row in page[kind].as_array().unwrap() {
                 map.insert(row["id"].as_str().unwrap().into(), row.clone());
             }
@@ -1683,7 +1825,14 @@ impl Client {
         };
         let order = |map: &BTreeMap<String, Value>, key: fn(&Value) -> Value| {
             let mut rows: Vec<Value> = map.values().cloned().collect();
-            rows.sort_by_key(|r| (key(r).as_i64(), key(r).as_str().map(str::to_lowercase), r["created_at"].as_str().map(String::from), r["id"].as_str().map(String::from)));
+            rows.sort_by_key(|r| {
+                (
+                    key(r).as_i64(),
+                    key(r).as_str().map(str::to_lowercase),
+                    r["created_at"].as_str().map(String::from),
+                    r["id"].as_str().map(String::from),
+                )
+            });
             json!(rows)
         };
         let views = list(order(&self.views, |v| v["position"].clone()), &["position", "created_at"]);
@@ -1694,11 +1843,13 @@ impl Client {
         assert_eq!(if self.settings.is_null() { json!({}) } else { self.settings.clone() }, settings);
         // With the content, everything is there.
         self.fill(s, token).await;
-        let rows: Vec<(String, String, i64)> = sqlx::query_as("SELECT d.id, d.content_html, d.content_rev FROM documents d JOIN sessions s ON s.user_id = d.user_id WHERE s.token_hash = $1")
-            .bind(auth::hash_token(token))
-            .fetch_all(&s.db.pool)
-            .await
-            .unwrap();
+        let rows: Vec<(String, String, i64)> = sqlx::query_as(
+            "SELECT d.id, d.content_html, d.content_rev FROM documents d JOIN sessions s ON s.user_id = d.user_id WHERE s.token_hash = $1",
+        )
+        .bind(auth::hash_token(token))
+        .fetch_all(&s.db.pool)
+        .await
+        .unwrap();
         assert_eq!(rows.len(), self.documents.len());
         for (id, html, rev) in rows {
             assert_eq!((&self.content[&id]["content_html"], &self.content[&id]["content_rev"]), (&json!(html), &json!(rev)), "{id}");
@@ -1718,7 +1869,11 @@ impl Dice {
     }
 
     fn pick(&mut self, from: &[String]) -> String {
-        if from.is_empty() { "nothing".into() } else { from[self.roll(from.len())].clone() }
+        if from.is_empty() {
+            "nothing".into()
+        } else {
+            from[self.roll(from.len())].clone()
+        }
     }
 }
 
@@ -1741,7 +1896,9 @@ async fn random_step(s: &TestServer, user: &str, token: &str, dice: &mut Dice, s
         4 => ("PATCH", path, json!({ "reading_progress": dice.roll(100) as f64 / 100.0 })),
         5 => ("PATCH", path, json!({ "title": format!("T{step}"), "note": tag })),
         6 => ("GET", path, json!(null)),
-        7 | 8 => ("POST", format!("{path}/highlights"), json!({ "text": format!("h{step}"), "start_offset": 0, "end_offset": 4, "tags": [tag] })),
+        7 | 8 => {
+            ("POST", format!("{path}/highlights"), json!({ "text": format!("h{step}"), "start_offset": 0, "end_offset": 4, "tags": [tag] }))
+        }
         9 => {
             let h = dice.pick(&ids("SELECT id FROM highlights WHERE user_id = $1 ORDER BY id").await);
             ("PATCH", format!("/api/highlights/{h}"), json!({ "note": format!("n{step}") }))
@@ -1755,7 +1912,9 @@ async fn random_step(s: &TestServer, user: &str, token: &str, dice: &mut Dice, s
         13 => bulk(dice, json!({ "move": place })),
         14 => bulk(dice, json!({ "seen": step % 2 == 0 })),
         15 => ("POST", "/api/documents/bulk".into(), json!({ "select": { "ids": some }, "action": { "delete": true } })),
-        16 => ("POST", "/api/documents/bulk".into(), json!({ "select": { "list": { "location": "trash" } }, "action": { "restore": true } })),
+        16 => {
+            ("POST", "/api/documents/bulk".into(), json!({ "select": { "list": { "location": "trash" } }, "action": { "restore": true } }))
+        }
         17 => ("DELETE", path, json!(null)),
         18 => ("POST", format!("{path}/restore"), json!(null)),
         19 => ("DELETE", format!("{path}?permanent=true"), json!(null)),
@@ -1800,7 +1959,12 @@ async fn random_step(s: &TestServer, user: &str, token: &str, dice: &mut Dice, s
             let kind = ["news", "essay"][dice.roll(2)];
             ("PUT", format!("{path}/organize"), json!({ "summary": format!("S{step}"), "kind": kind, "topics": topics }))
         }
-        31 => [("DELETE", "/api/topics/a/b".into(), json!(null)), ("PATCH", "/api/topics/c".into(), json!({ "name": format!("c{step}") })), ("DELETE", "/api/organize".into(), json!(null))][dice.roll(3)].clone(),
+        31 => [
+            ("DELETE", "/api/topics/a/b".into(), json!(null)),
+            ("PATCH", "/api/topics/c".into(), json!({ "name": format!("c{step}") })),
+            ("DELETE", "/api/organize".into(), json!(null)),
+        ][dice.roll(3)]
+        .clone(),
         _ => ("PUT", "/api/settings".into(), json!({ "step": step })),
     };
     let (status, v) = s.json(Some(token), method, &path, body).await;
@@ -1837,7 +2001,10 @@ async fn a_client_has_what_the_lists_say() {
             let mut fresh = Client::default();
             fresh.sync(s, &token, 17).await;
             fresh.is_like_the_lists(s, &token).await;
-            assert!(client.documents.len() > 20 && !client.highlights.is_empty() && !client.views.is_empty(), "the dice left nothing to compare");
+            assert!(
+                client.documents.len() > 20 && !client.highlights.is_empty() && !client.views.is_empty(),
+                "the dice left nothing to compare"
+            );
             client.documents.into_keys().collect::<BTreeSet<_>>()
         }
     };

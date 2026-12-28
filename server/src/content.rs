@@ -165,7 +165,10 @@ pub fn read(zip: &Path, entry: &str, data_dir: &Path) -> Result<Content, ReadErr
     match kind {
         import::ContentKind::Html => {
             let mut bytes = vec![];
-            (&mut file).take(MAX_HTML + 1).read_to_end(&mut bytes).map_err(|e| ReadError::Entry(format!("the entry could not be read ({e})")))?;
+            (&mut file)
+                .take(MAX_HTML + 1)
+                .read_to_end(&mut bytes)
+                .map_err(|e| ReadError::Entry(format!("the entry could not be read ({e})")))?;
             if bytes.len() as u64 > MAX_HTML {
                 return Err(no("the page is too large"));
             }
@@ -251,10 +254,11 @@ pub async fn remove_finished(state: &AppState) {
 /// was cut off. Never call this while the server takes requests: an upload in progress has no import yet.
 pub async fn clean_up(state: &AppState) {
     remove_finished(state).await;
-    let known: Vec<String> = match sqlx::query_scalar("SELECT content_path FROM imports WHERE content_path IS NOT NULL").fetch_all(&state.db).await {
-        Ok(known) => known,
-        Err(e) => return tracing::warn!("could not read the imports: {e}"),
-    };
+    let known: Vec<String> =
+        match sqlx::query_scalar("SELECT content_path FROM imports WHERE content_path IS NOT NULL").fetch_all(&state.db).await {
+            Ok(known) => known,
+            Err(e) => return tracing::warn!("could not read the imports: {e}"),
+        };
     let known: HashSet<PathBuf> = known.iter().map(|rel| state.data_dir.join(rel)).collect();
     let list = |dir: &Path| std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).collect::<Vec<_>>();
     for folder in list(&state.data_dir.join("imports")) {

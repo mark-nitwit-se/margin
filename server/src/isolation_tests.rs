@@ -57,7 +57,13 @@ fn import_file(mark: &str) -> Send {
 
 async fn person(s: &TestServer, name: &str, role: &str) -> Person {
     let id = s.db.user(name).await;
-    sqlx::query("UPDATE users SET role = $1, password_hash = $2 WHERE id = $3").bind(role).bind(password_hash()).bind(&id).execute(&s.db.pool).await.unwrap();
+    sqlx::query("UPDATE users SET role = $1, password_hash = $2 WHERE id = $3")
+        .bind(role)
+        .bind(password_hash())
+        .bind(&id)
+        .execute(&s.db.pool)
+        .await
+        .unwrap();
     db::seed_views(&mut s.db.pool.acquire().await.unwrap(), &id).await.unwrap();
     let token = s.session(&id).await;
     let mark = format!("mark{name}");
@@ -68,7 +74,10 @@ async fn person(s: &TestServer, name: &str, role: &str) -> Person {
     };
     let mut docs = vec![];
     for place in ["ready", "failed", "trashed"] {
-        docs.push(made(s.json(t, "POST", "/api/documents", json!({ "url": format!("https://{mark}.example.com/{place}"), "tags": [mark, "shared"] })).await));
+        docs.push(made(
+            s.json(t, "POST", "/api/documents", json!({ "url": format!("https://{mark}.example.com/{place}"), "tags": [mark, "shared"] }))
+                .await,
+        ));
     }
     let [ready, failed, trashed] = docs.try_into().unwrap();
     let form = Send::Form(vec![("file", Some("paper.pdf"), format!("%PDF {mark}"))]);
@@ -134,7 +143,20 @@ impl Person {
     /// Everything that must not be in an answer to someone else.
     fn secrets(&self) -> Vec<String> {
         let mut all = self.docs();
-        all.extend([&self.mark, &self.highlight, &self.view, &self.feed, &self.session, &self.token, &self.api_token.0, &self.api_token.1, &self.organizer].map(String::clone));
+        all.extend(
+            [
+                &self.mark,
+                &self.highlight,
+                &self.view,
+                &self.feed,
+                &self.session,
+                &self.token,
+                &self.api_token.0,
+                &self.api_token.1,
+                &self.organizer,
+            ]
+            .map(String::clone),
+        );
         all
     }
 }
@@ -173,7 +195,11 @@ async fn everything(s: &TestServer, user: &UserId) -> String {
             out.push_str(&format!("{row}\n"));
         }
     }
-    let files: Vec<String> = sqlx::query_scalar("SELECT file_hash FROM documents WHERE user_id = $1 AND file_hash IS NOT NULL").bind(user).fetch_all(&s.db.pool).await.unwrap();
+    let files: Vec<String> = sqlx::query_scalar("SELECT file_hash FROM documents WHERE user_id = $1 AND file_hash IS NOT NULL")
+        .bind(user)
+        .fetch_all(&s.db.pool)
+        .await
+        .unwrap();
     if out.contains(IMAGE_HASH) {
         out.push_str(&std::fs::read_to_string(blobs::path(&s.state.data_dir, IMAGE_HASH)).expect("the image is still there"));
     }
@@ -203,7 +229,9 @@ fn case(route: &Route, target: &Person) -> Case {
         ("POST", "/auth/sign-out") => Whole(plain(), false),
         ("GET", "/me") => Whole(plain(), false),
         ("PATCH", "/me") => Whole(post(json!({ "name": "New", "id": t.id.as_str(), "email": "x@example.com", "role": "admin" })), false),
-        ("POST", "/me/password") => Whole(post(json!({ "current_password": PASSWORD, "new_password": "another password", "id": t.id.as_str() })), false),
+        ("POST", "/me/password") => {
+            Whole(post(json!({ "current_password": PASSWORD, "new_password": "another password", "id": t.id.as_str() })), false)
+        }
         ("POST", "/me/delete") => Whole(post(json!({ "password": PASSWORD, "id": t.id.as_str() })), false),
         ("GET", "/me/sessions") => Whole(plain(), false),
         ("POST", "/me/sessions/end-others") => Whole(plain(), false),
@@ -225,7 +253,9 @@ fn case(route: &Route, target: &Person) -> Case {
             let day = |days| (chrono::Utc::now().date_naive() + chrono::Days::new(days)).to_string();
             Whole([0, 1].map(|n| (format!("?day={}&user_id={}", day(n), t.id.as_str()), Send::Nothing)).to_vec(), true)
         }
-        ("POST", "/review/{id}") => Id(of(&[&t.highlight]), Send::Json(json!({ "day": chrono::Utc::now().date_naive().to_string(), "action": "done" }))),
+        ("POST", "/review/{id}") => {
+            Id(of(&[&t.highlight]), Send::Json(json!({ "day": chrono::Utc::now().date_naive().to_string(), "action": "done" })))
+        }
         ("GET", "/documents") => {
             let mut all = vec![];
             for q in [
@@ -271,11 +301,24 @@ fn case(route: &Route, target: &Person) -> Case {
             // Also one that failed: the HTML must not become the text of their document.
             ["ready", "failed"]
                 .iter()
-                .map(|p| (String::new(), Send::Json(json!({ "url": format!("https://{}.example.com/{p}", t.mark), "html": "<p>x</p>", "user_id": t.id.as_str() }))))
+                .map(|p| {
+                    (
+                        String::new(),
+                        Send::Json(
+                            json!({ "url": format!("https://{}.example.com/{p}", t.mark), "html": "<p>x</p>", "user_id": t.id.as_str() }),
+                        ),
+                    )
+                })
                 .collect(),
             false,
         ),
-        ("POST", "/documents/upload") => Whole(vec![(String::new(), Send::Form(vec![("file", Some("../../x.pdf"), "%PDF x".into()), ("user_id", None, t.id.as_str().into())]))], false),
+        ("POST", "/documents/upload") => Whole(
+            vec![(
+                String::new(),
+                Send::Form(vec![("file", Some("../../x.pdf"), "%PDF x".into()), ("user_id", None, t.id.as_str().into())]),
+            )],
+            false,
+        ),
         // Lists that name things of the other user, and their ids. That it works for the own library is in `bulk_tests.rs`.
         ("POST", "/documents/bulk") => {
             let mut all = vec![];
@@ -293,8 +336,15 @@ fn case(route: &Route, target: &Person) -> Case {
                 json!({ "list": { "user_id": t.id.as_str() } }),
             ] {
                 for action in [
-                    json!({ "count": true }), json!({ "move": "archive" }), json!({ "move": "feed" }), json!({ "add_tag": "mine" }), json!({ "remove_tag": "shared" }),
-                    json!({ "seen": true }), json!({ "seen": false }), json!({ "delete": true }), json!({ "restore": true }),
+                    json!({ "count": true }),
+                    json!({ "move": "archive" }),
+                    json!({ "move": "feed" }),
+                    json!({ "add_tag": "mine" }),
+                    json!({ "remove_tag": "shared" }),
+                    json!({ "seen": true }),
+                    json!({ "seen": false }),
+                    json!({ "delete": true }),
+                    json!({ "restore": true }),
                 ] {
                     all.push((String::new(), Send::Json(json!({ "select": select, "action": action, "user_id": t.id.as_str() }))));
                 }
@@ -319,28 +369,48 @@ fn case(route: &Route, target: &Person) -> Case {
         ("POST", "/documents/{id}/restore") => Id(t.docs(), Send::Nothing),
         ("POST", "/documents/{id}/retry") => Id(of(&[&t.failed]), Send::Nothing),
         ("POST", "/documents/{id}/pdf-text") => Id(t.docs(), Send::Nothing),
-        ("POST", "/documents/{id}/full-text") => Id(t.docs().into_iter().flat_map(|d| [d.clone(), format!("{d}?retry=true")]).collect(), Send::Nothing),
+        ("POST", "/documents/{id}/full-text") => {
+            Id(t.docs().into_iter().flat_map(|d| [d.clone(), format!("{d}?retry=true")]).collect(), Send::Nothing)
+        }
         ("GET", "/documents/{id}/file") => Id(of(&[&t.pdf]), Send::Nothing),
         // Whoever asks has the same image in a document of their own.
         ("GET", "/documents/{id}/images/{hash}") => Id(of(&[&t.ready]), Send::Nothing),
-        ("GET", "/documents/{id}/share") | ("POST", "/documents/{id}/share") | ("DELETE", "/documents/{id}/share") => Id(t.docs(), Send::Nothing),
+        ("GET", "/documents/{id}/share") | ("POST", "/documents/{id}/share") | ("DELETE", "/documents/{id}/share") => {
+            Id(t.docs(), Send::Nothing)
+        }
         ("PUT", "/documents/{id}/organize") => Id(
             t.docs(),
-            Send::Json(json!({ "version": 2, "title": "Mine", "summary": "Mine", "kind": "essay", "language": "sv", "problem": null, "topics": [], })),
+            Send::Json(
+                json!({ "version": 2, "title": "Mine", "summary": "Mine", "kind": "essay", "language": "sv", "problem": null, "topics": [], }),
+            ),
         ),
         ("GET", "/documents/{id}/organize-log") => Id(vec![format!("{}-old", t.id.as_str())], Send::Nothing),
         // The id is in the body. That it works for the own library is in `organize_tests.rs`, and so are topics of someone else.
         ("POST", "/organize/undo") => Whole(post(json!({ "log_id": t.log, "user_id": t.id.as_str() })), false),
-        ("DELETE", "/organize") => Whole(vec![(format!("?user_id={}", t.id.as_str()), Send::Json(json!({ "user_id": t.id.as_str() })))], false),
+        ("DELETE", "/organize") => {
+            Whole(vec![(format!("?user_id={}", t.id.as_str()), Send::Json(json!({ "user_id": t.id.as_str() })))], false)
+        }
         ("GET", "/topics") => Whole(plain(), true),
         ("POST", "/topics") => Whole(post(json!({ "name": t.topic, "description": "x", "user_id": t.id.as_str() })), false),
-        ("PATCH", "/topics/{*name}") => Id(vec![t.topic.clone(), t.topic.replace('/', "%2F")], Send::Json(json!({ "description": "Mine" }))),
+        ("PATCH", "/topics/{*name}") => {
+            Id(vec![t.topic.clone(), t.topic.replace('/', "%2F")], Send::Json(json!({ "description": "Mine" })))
+        }
         ("DELETE", "/topics/{*name}") => Id(vec![t.topic.clone()], Send::Nothing),
         ("GET", "/documents/{id}/highlights") => Id(t.docs(), Send::Nothing),
         ("POST", "/documents/{id}/highlights") => Id(t.docs(), Send::Json(json!({ "text": "x", "start_offset": 0, "end_offset": 1 }))),
-        ("GET", "/highlights") => Whole(["".into(), "?tag=shared".into(), format!("?tag={}", t.mark), "?limit=1000&offset=0&updated_after=2020-01-01T00:00:00Z".into()].map(|q: String| (q, Send::Nothing)).to_vec(), true),
+        ("GET", "/highlights") => Whole(
+            ["".into(), "?tag=shared".into(), format!("?tag={}", t.mark), "?limit=1000&offset=0&updated_after=2020-01-01T00:00:00Z".into()]
+                .map(|q: String| (q, Send::Nothing))
+                .to_vec(),
+            true,
+        ),
         ("GET", "/highlights/tags") => Whole(plain(), true),
-        ("PATCH", "/highlights/{id}") => Id(of(&[&t.highlight]), Send::Json(json!({ "note": "n", "color": "red", "tags": ["x"], "review": "never", "text": "x", "start_offset": 1, "end_offset": 2 }))),
+        ("PATCH", "/highlights/{id}") => Id(
+            of(&[&t.highlight]),
+            Send::Json(
+                json!({ "note": "n", "color": "red", "tags": ["x"], "review": "never", "text": "x", "start_offset": 1, "end_offset": 2 }),
+            ),
+        ),
         ("DELETE", "/highlights/{id}") => Id(of(&[&t.highlight]), Send::Nothing),
         // Also the ids of what is gone. `after` is a place between two ids, of whomever they are.
         ("GET", "/notebooks") => Whole(
@@ -359,7 +429,9 @@ fn case(route: &Route, target: &Person) -> Case {
         ("GET", "/tags") => Whole(plain(), true),
         ("GET", "/views") => Whole(plain(), true),
         ("POST", "/views") => Whole(
-            post(json!({ "name": "V", "query": "tag:shared OR NOT tag:shared", "show_count": true, "id": t.view, "user_id": t.id.as_str() })),
+            post(
+                json!({ "name": "V", "query": "tag:shared OR NOT tag:shared", "show_count": true, "id": t.view, "user_id": t.id.as_str() }),
+            ),
             false,
         ),
         // The id is skipped. That the order of the user who asks stays too is in `the_order_of_views`.
@@ -373,17 +445,26 @@ fn case(route: &Route, target: &Person) -> Case {
         ("POST", "/feeds/rename-folder") => Whole(post(json!({ "from": t.mark, "to": "Mine", "user_id": t.id.as_str() })), false),
         ("PATCH", "/feeds/{id}") => Id(of(&[&t.feed]), Send::Json(json!({ "title": "Mine", "folder": "Mine" }))),
         ("DELETE", "/feeds/{id}") => Id(of(&[&t.feed]), Send::Nothing),
-        ("POST", "/feed/mark-seen") => {
-            Whole([json!({}), json!({ "feed_id": t.feed }), json!({ "folder": t.mark })].map(|v| (String::new(), Send::Json(v))).to_vec(), false)
-        }
+        ("POST", "/feed/mark-seen") => Whole(
+            [json!({}), json!({ "feed_id": t.feed }), json!({ "folder": t.mark })].map(|v| (String::new(), Send::Json(v))).to_vec(),
+            false,
+        ),
         // `person` has an article that these count and queue. Which ones they take is in `images_tests.rs`.
         ("GET", "/images/missing") => Whole(plain(), false),
         ("POST", "/images/missing") => Whole(plain(), false),
         // The whole library, and the deletions too. A made-up page cannot name a user.
         ("GET", "/sync") => Whole(
-            ["".into(), "?limit=2".into(), "?since=0".into(), format!("?user_id={}", t.id.as_str()), "?next=0.99999999999999.0.0.".into(), format!("?next=.99999999999999.4.0.{}", t.ready), format!("?since=1&next=.1.4.0.{}", t.ready)]
-                .map(|q: String| (q, Send::Nothing))
-                .to_vec(),
+            [
+                "".into(),
+                "?limit=2".into(),
+                "?since=0".into(),
+                format!("?user_id={}", t.id.as_str()),
+                "?next=0.99999999999999.0.0.".into(),
+                format!("?next=.99999999999999.4.0.{}", t.ready),
+                format!("?since=1&next=.1.4.0.{}", t.ready),
+            ]
+            .map(|q: String| (q, Send::Nothing))
+            .to_vec(),
             true,
         ),
         // Only the number of the own last change. Whose changes it tells is in `events_tests.rs`.
@@ -399,7 +480,10 @@ fn case(route: &Route, target: &Person) -> Case {
         // Numbers only. The files themselves are in `exports_tests.rs`: a ticket has no place for the id of someone else.
         ("GET", "/exports") => Whole(vec![(format!("?user_id={}", t.id.as_str()), Send::Nothing)], false),
         ("POST", "/exports") => Whole(
-            ["documents", "feeds", "highlights", "files"].iter().flat_map(|what| post(json!({ "what": what, "user_id": t.id.as_str() }))).collect(),
+            ["documents", "feeds", "highlights", "files"]
+                .iter()
+                .flat_map(|what| post(json!({ "what": what, "user_id": t.id.as_str() })))
+                .collect(),
             false,
         ),
         (method, path) => panic!("{method} {path} is not in the isolation tests. Say in `case` how to try it."),
@@ -436,7 +520,12 @@ async fn try_all_routes(role: &str) {
         // A route that shows the library to an API token shows it that of its owner only.
         let reads = route.access == Access::UserOrToken(Scope::Read);
         let organizes = reads || route.access == Access::UserOrToken(Scope::Organize);
-        let keys = |p: &Person| [Some(p.token.clone()), reads.then(|| p.api_token.0.clone()), organizes.then(|| p.organizer.clone())].into_iter().flatten().collect::<Vec<_>>();
+        let keys = |p: &Person| {
+            [Some(p.token.clone()), reads.then(|| p.api_token.0.clone()), organizes.then(|| p.organizer.clone())]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+        };
         match case(route, &alice) {
             Case::Id(ids, body) => {
                 assert!(route.path.contains("{id}") || route.path.contains("{*name}"), "{name}");
@@ -464,7 +553,8 @@ async fn try_all_routes(role: &str) {
                     let (status, text) = s.send(Some(&key), method, &path, body.clone()).await;
                     assert!(matches!(status, 200 | 400 | 404), "{name}{query}: {status} {text}");
                     // An answer can repeat what the request said, but never an id.
-                    let said = matches!(&body, Send::Json(v) if v.to_string().contains(&alice.mark)) || matches!(&body, Send::Form(f) if f.iter().any(|x| x.2.contains(&alice.mark)));
+                    let said = matches!(&body, Send::Json(v) if v.to_string().contains(&alice.mark))
+                        || matches!(&body, Send::Form(f) if f.iter().any(|x| x.2.contains(&alice.mark)));
                     for secret in alice.secrets().into_iter().filter(|x| !said || *x != alice.mark) {
                         assert!(!text.contains(&secret), "{name}{query} shows {secret} of another user: {text}");
                     }
@@ -472,7 +562,11 @@ async fn try_all_routes(role: &str) {
                     own += text.contains(&bob.mark) as usize;
                     if route.path == "/import" {
                         let v: Value = serde_json::from_str(&text).unwrap();
-                        assert_eq!((&v["links"], &v["existing_links"]), (&json!(2), &json!(0)), "the links of another user are not known here");
+                        assert_eq!(
+                            (&v["links"], &v["existing_links"]),
+                            (&json!(2), &json!(0)),
+                            "the links of another user are not known here"
+                        );
                     }
                 }
                 assert!(!shows || own >= keys(&bob).len(), "{name} shows nothing at all, so this test shows nothing");
@@ -540,7 +634,11 @@ async fn every_other_route_needs_a_session() {
     let gone = person(&s, "gone", "admin").await;
     s.db.run("UPDATE users SET disabled_at = now() WHERE id = 'gone'").await;
     let old = s.session(&alice.id).await;
-    sqlx::query("UPDATE sessions SET expires_at = now() WHERE token_hash = $1").bind(auth::hash_token(&old)).execute(&s.db.pool).await.unwrap();
+    sqlx::query("UPDATE sessions SET expires_at = now() WHERE token_hash = $1")
+        .bind(auth::hash_token(&old))
+        .execute(&s.db.pool)
+        .await
+        .unwrap();
     // Someone who can read the database has only this.
     let hash: String = auth::hash_token(&alice.token).iter().map(|b| format!("{b:02x}")).collect();
     let before = everything(&s, &alice.id).await;
@@ -550,7 +648,9 @@ async fn every_other_route_needs_a_session() {
         let path = path_with(prefix, route, &id);
         let bodies = [Send::Nothing, Send::Json(json!({ "name": "x", "role": "member", "url": "https://x.example.com" }))];
         for body in bodies {
-            for token in [None, Some(""), Some("wrong"), Some("setup-token"), Some(old.as_str()), Some(gone.token.as_str()), Some(hash.as_str())] {
+            for token in
+                [None, Some(""), Some("wrong"), Some("setup-token"), Some(old.as_str()), Some(gone.token.as_str()), Some(hash.as_str())]
+            {
                 let (status, text) = s.send(token, route.method.as_str(), &path, body.clone()).await;
                 assert_eq!(status, 401, "{} {path} with {token:?}: {text}", route.method);
             }
@@ -586,7 +686,10 @@ fn routes_are_added_in_one_place() {
     // The page of a public link has no gate. Its routes are the only ones beside, and all under `/s`.
     assert_eq!(include_str!("main.rs").matches(".merge(").count(), 1);
     let shares = include_str!("shares.rs");
-    assert_eq!((shares.matches(".route(").count(), shares.matches(".route(\"/s\"").count() + shares.matches(".route(\"/s/").count()), (3, 3));
+    assert_eq!(
+        (shares.matches(".route(").count(), shares.matches(".route(\"/s\"").count() + shares.matches(".route(\"/s/").count()),
+        (3, 3)
+    );
 }
 
 #[tokio::test]
@@ -599,7 +702,16 @@ async fn a_new_user_starts_with_nothing_but_the_built_in_views() {
     let get = |path: &'static str| s.json(Some(&token), "GET", path, json!(null));
     let counts = get("/api/counts").await.1;
     assert!(counts.as_object().unwrap().values().all(|n| n == 0), "{counts}");
-    for path in ["/api/documents", "/api/documents?location=trash", "/api/documents?q=common", "/api/highlights", "/api/highlights/tags", "/api/tags", "/api/feeds", "/api/imports"] {
+    for path in [
+        "/api/documents",
+        "/api/documents?location=trash",
+        "/api/documents?q=common",
+        "/api/highlights",
+        "/api/highlights/tags",
+        "/api/tags",
+        "/api/feeds",
+        "/api/imports",
+    ] {
         assert_eq!(get(path).await, (200, json!([])), "{path}");
     }
     assert_eq!(get("/api/settings").await.1, json!({}));
@@ -637,7 +749,10 @@ async fn bulk_changes_do_their_work_for_the_user_who_asks() {
     assert_eq!(post("/api/documents/bulk", json!({ "select": both, "action": { "add_tag": "new" } })).await.1["count"], 4);
     assert_eq!(post("/api/trash/empty", json!({})).await.1["deleted"], 1);
     let counts = s.json(Some(&alice.token), "GET", "/api/counts", json!(null)).await.1;
-    assert_eq!((&counts["inbox"], &counts["trash"], &counts["feed_unseen"], &counts["feeds_pending"]), (&json!(5), &json!(1), &json!(1), &json!(1)));
+    assert_eq!(
+        (&counts["inbox"], &counts["trash"], &counts["feed_unseen"], &counts["feeds_pending"]),
+        (&json!(5), &json!(1), &json!(1), &json!(1))
+    );
     // The count of a view is about the own library only.
     let views = s.json(Some(&bob.token), "GET", "/api/views", json!(null)).await.1;
     assert_eq!(views[4]["count"], 2);
@@ -647,7 +762,8 @@ async fn bulk_changes_do_their_work_for_the_user_who_asks() {
 #[tokio::test(flavor = "multi_thread")]
 async fn background_work_stays_with_its_user() {
     let rss = |n: usize| {
-        let items: String = (0..n).map(|i| format!("<item><title>Item {i}</title><link>https://items.example.com/{i}</link></item>")).collect();
+        let items: String =
+            (0..n).map(|i| format!("<item><title>Item {i}</title><link>https://items.example.com/{i}</link></item>")).collect();
         net::tests::page("application/rss+xml", &format!("<rss version=\"2.0\"><channel><title>News</title>{items}</channel></rss>"))
     };
     let polls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -658,7 +774,13 @@ async fn background_work_stays_with_its_user() {
             let n = count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             rss(2 + n)
         }
-        _ => net::tests::page("text/html", &format!("<html><head><title>Page {path}</title></head><body><article><p>{}</p></article></body></html>", "Words of the page. ".repeat(60))),
+        _ => net::tests::page(
+            "text/html",
+            &format!(
+                "<html><head><title>Page {path}</title></head><body><article><p>{}</p></article></body></html>",
+                "Words of the page. ".repeat(60)
+            ),
+        ),
     })
     .await;
     let s = TestServer::new(TestDb::new().await);

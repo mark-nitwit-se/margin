@@ -123,7 +123,12 @@ async fn each_field_is_saved_and_cleared() {
         let (status, doc) = t.patch(&id, json!({ *f: " " })).await;
         assert_eq!((status, &doc[f]), (200, &json!(null)));
     }
-    assert_eq!(t.s.db.count("SELECT count(*) FROM documents WHERE published_time IS NULL AND author IS NULL AND cardinality(edited_fields) = 6").await, 1);
+    assert_eq!(
+        t.s.db
+            .count("SELECT count(*) FROM documents WHERE published_time IS NULL AND author IS NULL AND cardinality(edited_fields) = 6")
+            .await,
+        1
+    );
     assert_eq!((t.found("my+author").await, t.found("my+title").await), (0, 1));
     // A time is good too, and other changes do not mark anything.
     assert_eq!(t.patch(&id, json!({ "published_at": "2026-01-05T10:00:00+02:00" })).await.0, 200);
@@ -146,7 +151,11 @@ async fn values_that_are_not_good() {
         ("author", "x".repeat(201), "The author is too long. It can have 200 characters."),
         ("site_name", "x".repeat(201), "The source is too long. It can have 200 characters."),
         ("excerpt", "x".repeat(2001), "The summary from the page is too long. It can have 2,000 characters."),
-        ("image_url", format!("https://x.example.com/{}", "x".repeat(2000)), "The address of the cover image is too long. It can have 2,000 characters."),
+        (
+            "image_url",
+            format!("https://x.example.com/{}", "x".repeat(2000)),
+            "The address of the cover image is too long. It can have 2,000 characters.",
+        ),
         ("image_url", "javascript:alert(1)".into(), address),
         ("image_url", "data:image/png;base64,AA".into(), address),
         ("image_url", "/a.png".into(), address),
@@ -165,7 +174,12 @@ async fn values_that_are_not_good() {
         assert_eq!(after[f], before[f]);
     }
     // The limits count characters, not bytes.
-    for (field, value) in [("title", "é".repeat(500)), ("author", "é".repeat(200)), ("excerpt", "é".repeat(2000)), ("image_url", "HTTPS://x.example.com/a.png".into())] {
+    for (field, value) in [
+        ("title", "é".repeat(500)),
+        ("author", "é".repeat(200)),
+        ("excerpt", "é".repeat(2000)),
+        ("image_url", "HTTPS://x.example.com/a.png".into()),
+    ] {
         assert_eq!(t.patch(&id, json!({ field: value })).await.0, 200, "{field}");
     }
 
@@ -216,7 +230,12 @@ async fn a_value_as_it_was_found_does_not_count_as_edited() {
     ] {
         assert_eq!(t.patch(&id, json!({ field: value, "as_found": [field] })).await, (400, json!({ "error": error })), "{field}");
     }
-    let (status, doc) = t.patch(&id, json!({ "excerpt": format!(" \0{}", "é".repeat(20_000)), "image_url": address("a.png"), "as_found": ["excerpt", "image_url"] })).await;
+    let (status, doc) = t
+        .patch(
+            &id,
+            json!({ "excerpt": format!(" \0{}", "é".repeat(20_000)), "image_url": address("a.png"), "as_found": ["excerpt", "image_url"] }),
+        )
+        .await;
     assert_eq!((status, &doc["excerpt"], &doc["image_url"]), (200, &json!("é".repeat(20_000)), &json!(address("a.png"))));
     assert_eq!(doc["edited_fields"], json!(["author"]));
 
@@ -269,7 +288,8 @@ async fn reading_a_page_leaves_what_the_user_edited() {
 
     // The page comes from the extension after a failure.
     t.s.db.run("UPDATE documents SET status = 'failed', error = 'x', content_html = ''").await;
-    let html = format!("<html><head><title>Sent title</title></head><body><article><p>{}</p></article></body></html>", "Sent words. ".repeat(100));
+    let html =
+        format!("<html><head><title>Sent title</title></head><body><article><p>{}</p></article></body></html>", "Sent words. ".repeat(100));
     let sent = t.ok("POST", "/api/documents/html", json!({ "url": url, "title": "Tab title", "html": html })).await;
     assert_eq!((&sent["id"], &sent["title"]), (&json!(cleared), &json!(url)));
     t.work().await;
@@ -283,7 +303,11 @@ async fn a_feed_leaves_what_the_user_edited() {
     let feed = feeds[0]["id"].as_str().unwrap().to_string();
     let id: String = sqlx::query_scalar("SELECT id FROM documents WHERE feed_id = $1").bind(&feed).fetch_one(&t.s.db.pool).await.unwrap();
     // The page of the item, for the full article.
-    sqlx::query("UPDATE documents SET url = 'http://127.0.0.1:1/item', saved_at = '2025-01-01' WHERE id = $1").bind(&id).execute(&t.s.db.pool).await.unwrap();
+    sqlx::query("UPDATE documents SET url = 'http://127.0.0.1:1/item', saved_at = '2025-01-01' WHERE id = $1")
+        .bind(&id)
+        .execute(&t.s.db.pool)
+        .await
+        .unwrap();
     t.patch(&id, mine()).await;
 
     // The feed is read again, and gets a new name.
@@ -295,7 +319,12 @@ async fn a_feed_leaves_what_the_user_edited() {
     assert_eq!(t.doc(&id).await["site_name"], "Newer name");
 
     // The full article, once with all fields edited and once with empty ones.
-    sqlx::query("UPDATE documents SET url = $1 WHERE id = $2").bind(format!("{}/item", t.site)).bind(&id).execute(&t.s.db.pool).await.unwrap();
+    sqlx::query("UPDATE documents SET url = $1 WHERE id = $2")
+        .bind(format!("{}/item", t.site))
+        .bind(&id)
+        .execute(&t.s.db.pool)
+        .await
+        .unwrap();
     for values in [mine(), json!({ "title": "T", "author": "", "site_name": "", "excerpt": "", "image_url": "", "published_at": "" })] {
         t.patch(&id, values.clone()).await;
         t.s.db.run("UPDATE documents SET full_text = NULL, word_count = 2").await;

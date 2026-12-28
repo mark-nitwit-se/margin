@@ -36,7 +36,8 @@ fn lists() -> Vec<Value> {
 }
 
 fn sorted(v: &Value) -> Vec<String> {
-    let mut ids: Vec<String> = v.as_array().unwrap_or_else(|| panic!("{v}")).iter().map(|x| x.as_str().or(x["id"].as_str()).unwrap().to_string()).collect();
+    let mut ids: Vec<String> =
+        v.as_array().unwrap_or_else(|| panic!("{v}")).iter().map(|x| x.as_str().or(x["id"].as_str()).unwrap().to_string()).collect();
     ids.sort();
     ids
 }
@@ -73,7 +74,8 @@ impl Setup {
             }
         }
         let mut conn = s.db.pool.acquire().await.unwrap();
-        let ids: Vec<String> = sqlx::query_scalar("SELECT id FROM documents WHERE word_count % 40 = 0").fetch_all(&mut *conn).await.unwrap();
+        let ids: Vec<String> =
+            sqlx::query_scalar("SELECT id FROM documents WHERE word_count % 40 = 0").fetch_all(&mut *conn).await.unwrap();
         for id in ids {
             db::index_doc(&mut conn, &id, "T", None, "a zebra in a read-later app").await.unwrap();
         }
@@ -180,7 +182,14 @@ async fn only_a_restore_touches_the_trash() {
     assert_eq!(trash.len(), 9);
     for select in [json!({ "list": { "location": "trash" } }), json!({ "ids": trash })] {
         assert_eq!(t.bulk(select.clone(), json!({ "count": true })).await["count"], 9);
-        for action in [json!({ "move": "archive" }), json!({ "add_tag": "x" }), json!({ "remove_tag": "red" }), json!({ "seen": true }), json!({ "seen": false }), json!({ "delete": true })] {
+        for action in [
+            json!({ "move": "archive" }),
+            json!({ "add_tag": "x" }),
+            json!({ "remove_tag": "red" }),
+            json!({ "seen": true }),
+            json!({ "seen": false }),
+            json!({ "delete": true }),
+        ] {
             assert_eq!(t.bulk(select.clone(), action).await["count"], 0);
         }
         assert_eq!(t.all().await, start);
@@ -224,20 +233,41 @@ async fn a_request_that_is_not_clear_changes_nothing() {
     let t = Setup::new().await;
     let list = json!({ "list": { "location": "inbox" } });
     for action in [
-        json!({ "move": "feed" }), json!({ "move": "trash" }), json!({ "move": "" }), json!({ "add_tag": " " }), json!({ "remove_tag": "\u{0}" }),
-        json!({ "delete": false }), json!({ "restore": false }), json!({ "count": false }), json!({ "seen": "yes" }), json!({ "burn": true }),
-        json!({}), json!(null), json!("delete"), json!({ "delete": true, "move": "later" }),
+        json!({ "move": "feed" }),
+        json!({ "move": "trash" }),
+        json!({ "move": "" }),
+        json!({ "add_tag": " " }),
+        json!({ "remove_tag": "\u{0}" }),
+        json!({ "delete": false }),
+        json!({ "restore": false }),
+        json!({ "count": false }),
+        json!({ "seen": "yes" }),
+        json!({ "burn": true }),
+        json!({}),
+        json!(null),
+        json!("delete"),
+        json!({ "delete": true, "move": "later" }),
     ] {
         t.refused(json!({ "select": list, "action": action })).await;
     }
     for select in [
         // Without the check, these would be the whole library.
-        json!({ "list": { "loction": "inbox" } }), json!({ "list": { "location": "inbox", "user_id": "b" } }),
-        json!({ "list": { "seen": "no" } }), json!({ "list": { "filter": "tag:(" } }), json!({ "list": null }),
-        json!({ "list": { "location": null } }), json!({ "list": { "location": "inbox", "tag": null } }),
-        json!({ "list": { "q": "???" } }), json!({ "list": { "q": "" } }), json!({ "list": { "q": " & ", "location": "inbox" } }),
-        json!({ "list": { "filter": "" } }), json!({ "list": { "filter": " \n" } }),
-        json!({}), json!(null), json!({ "ids": "a5" }), json!({ "ids": ["a5"], "list": {} }),
+        json!({ "list": { "loction": "inbox" } }),
+        json!({ "list": { "location": "inbox", "user_id": "b" } }),
+        json!({ "list": { "seen": "no" } }),
+        json!({ "list": { "filter": "tag:(" } }),
+        json!({ "list": null }),
+        json!({ "list": { "location": null } }),
+        json!({ "list": { "location": "inbox", "tag": null } }),
+        json!({ "list": { "q": "???" } }),
+        json!({ "list": { "q": "" } }),
+        json!({ "list": { "q": " & ", "location": "inbox" } }),
+        json!({ "list": { "filter": "" } }),
+        json!({ "list": { "filter": " \n" } }),
+        json!({}),
+        json!(null),
+        json!({ "ids": "a5" }),
+        json!({ "ids": ["a5"], "list": {} }),
     ] {
         t.refused(json!({ "select": select, "action": { "delete": true } })).await;
     }
@@ -256,11 +286,18 @@ async fn all_documents_of_a_long_list_change() {
     // More than one answer of the list can have.
     let answer = t.bulk(json!({ "list": { "tag": "many" } }), json!({ "move": "archive" })).await;
     assert_eq!((&answer["count"], answer["changed"]["inbox"].as_array().unwrap().len()), (&json!(1200), 1200));
-    assert_eq!(t.s.db.count("SELECT count(*) FROM documents d JOIN doc_tags t ON t.doc_id = d.id WHERE t.name = 'many' AND location = 'archive'").await, 1200);
+    assert_eq!(
+        t.s.db
+            .count("SELECT count(*) FROM documents d JOIN doc_tags t ON t.doc_id = d.id WHERE t.name = 'many' AND location = 'archive'")
+            .await,
+        1200
+    );
     assert_eq!(different(&start, &t.all().await).len(), 1200);
     t.bulk(json!({ "ids": answer["changed"]["inbox"] }), json!({ "move": "inbox" })).await;
 
-    for (action, back) in [(json!({ "add_tag": "x" }), json!({ "remove_tag": "x" })), (json!({ "delete": true }), json!({ "restore": true }))] {
+    for (action, back) in
+        [(json!({ "add_tag": "x" }), json!({ "remove_tag": "x" })), (json!({ "delete": true }), json!({ "restore": true }))]
+    {
         let answer = t.bulk(json!({ "list": { "filter": "title:T", "location": "inbox" } }), action).await;
         assert_eq!(answer["count"], 12000);
         assert_eq!(t.bulk(json!({ "ids": answer["changed"] }), back).await["count"], 12000);
@@ -271,15 +308,25 @@ async fn all_documents_of_a_long_list_change() {
 async fn a_feed_item_that_moves_to_the_library_gets_its_jobs() {
     let t = Setup::new().await;
     t.s.db.run("DELETE FROM documents WHERE location = 'feed' AND id NOT IN ('a4', 'a9')").await;
-    t.s.db.run("UPDATE documents SET status = 'ready', content_html = '<img src=\"https://x.example.com/1.png\">' WHERE location = 'feed'").await;
+    t.s.db
+        .run("UPDATE documents SET status = 'ready', content_html = '<img src=\"https://x.example.com/1.png\">' WHERE location = 'feed'")
+        .await;
     t.s.db.run("INSERT INTO highlights (id, doc_id, text, start_offset, end_offset, created_at, updated_at) VALUES ('h', 'a9', 'x', 0, 1, now(), now())").await;
     t.bulk(json!({ "list": { "location": "inbox" } }), json!({ "move": "later" })).await;
     assert_eq!(t.s.db.count("SELECT count(*) FROM jobs").await, 0);
     let answer = t.bulk(json!({ "list": { "location": "feed" } }), json!({ "move": "archive" })).await;
     assert_eq!(answer["count"], 2);
     // The one with a highlight keeps its text, so only its images are copied.
-    assert_eq!(t.s.db.count("SELECT count(*) FROM jobs WHERE kind = 'fetch_full_text' AND doc_id = 'a4' AND priority = 10 AND user_id = 'a'").await, 1);
-    assert_eq!(t.s.db.count("SELECT count(*) FROM jobs WHERE kind = 'fetch_images' AND doc_id = 'a9' AND priority = 12 AND user_id = 'a'").await, 1);
+    assert_eq!(
+        t.s.db
+            .count("SELECT count(*) FROM jobs WHERE kind = 'fetch_full_text' AND doc_id = 'a4' AND priority = 10 AND user_id = 'a'")
+            .await,
+        1
+    );
+    assert_eq!(
+        t.s.db.count("SELECT count(*) FROM jobs WHERE kind = 'fetch_images' AND doc_id = 'a9' AND priority = 12 AND user_id = 'a'").await,
+        1
+    );
     assert_eq!(t.s.db.count("SELECT count(*) FROM jobs").await, 2);
     // Back to the Feed, and to the library again: the jobs that wait are enough.
     t.bulk(json!({ "ids": answer["changed"]["feed"] }), json!({ "move": "feed" })).await;
@@ -308,7 +355,17 @@ async fn a_restore_adds_the_jobs_that_were_lost_in_the_trash() {
     assert_eq!(answer["count"], 8);
     let many: String = sqlx::query_scalar(added).fetch_one(&t.s.db.pool).await.unwrap();
     let names: Vec<&str> = many.split(", ").map(|j| j.split(" {").next().unwrap()).collect();
-    assert_eq!(names, ["article fetch_article 10 -", "images fetch_images 12 -", "imported fetch_article 10", "pdf extract_pdf 10", "text fetch_full_text 10 -"], "{many}");
+    assert_eq!(
+        names,
+        [
+            "article fetch_article 10 -",
+            "images fetch_images 12 -",
+            "imported fetch_article 10",
+            "pdf extract_pdf 10",
+            "text fetch_full_text 10 -"
+        ],
+        "{many}"
+    );
 
     // One by one gives the same jobs, with the priority of something done by hand.
     t.s.db.run("DELETE FROM jobs WHERE id > 5").await;

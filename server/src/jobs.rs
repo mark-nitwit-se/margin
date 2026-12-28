@@ -16,7 +16,9 @@
 //! (`state.jobs.notify_one()`) after the commit, not before: it cannot see the job until then.
 
 use crate::auth::UserId;
-use crate::{address, archive, blobs, content, db, feeds, fetch, full_text, hackernews, images, import, net, parser, pdf, reflow, AppState};
+use crate::{
+    address, archive, blobs, content, db, feeds, fetch, full_text, hackernews, images, import, net, parser, pdf, reflow, AppState,
+};
 use chrono::{DateTime, Duration, Utc};
 use serde_json::{json, Value};
 use sqlx::{AssertSqlSafe, Connection, PgConnection, Row};
@@ -135,7 +137,14 @@ pub enum Target<'a> {
 }
 
 /// Adds a job for a document, with normal priority. It can run at once.
-pub async fn enqueue(conn: &mut PgConnection, user: &UserId, kind: &str, doc_id: &str, payload: Option<&Value>, now: DateTime<Utc>) -> sqlx::Result<i64> {
+pub async fn enqueue(
+    conn: &mut PgConnection,
+    user: &UserId,
+    kind: &str,
+    doc_id: &str,
+    payload: Option<&Value>,
+    now: DateTime<Utc>,
+) -> sqlx::Result<i64> {
     enqueue_with(conn, user, kind, Target::Doc(doc_id), payload, PRIORITY_NORMAL, now).await
 }
 
@@ -169,7 +178,14 @@ pub async fn enqueue_with(
 }
 
 /// Adds a `read_html` job for a document, with the HTML that it reads. The job deletes the HTML when it ends.
-pub async fn enqueue_html(conn: &mut PgConnection, user: &UserId, doc_id: &str, html: &str, payload: &Value, now: DateTime<Utc>) -> sqlx::Result<()> {
+pub async fn enqueue_html(
+    conn: &mut PgConnection,
+    user: &UserId,
+    doc_id: &str,
+    html: &str,
+    payload: &Value,
+    now: DateTime<Utc>,
+) -> sqlx::Result<()> {
     let job = enqueue(&mut *conn, user, READ_HTML, doc_id, Some(payload), now).await?;
     sqlx::query("INSERT INTO supplied_html (job_id, html) VALUES ($1, $2)").bind(job).bind(html).execute(conn).await?;
     Ok(())
@@ -182,7 +198,13 @@ async fn drop_html(conn: &mut PgConnection, job: i64) -> sqlx::Result<()> {
 }
 
 /// Adds a `fetch_article` job with low priority for each document, in this order.
-pub async fn enqueue_articles(conn: &mut PgConnection, user: &UserId, ids: &[String], payloads: &[Option<Value>], now: DateTime<Utc>) -> sqlx::Result<()> {
+pub async fn enqueue_articles(
+    conn: &mut PgConnection,
+    user: &UserId,
+    ids: &[String],
+    payloads: &[Option<Value>],
+    now: DateTime<Utc>,
+) -> sqlx::Result<()> {
     enqueue_many(conn, user, FETCH_ARTICLE, ids, payloads, PRIORITY_LOW, now).await
 }
 
@@ -226,7 +248,13 @@ const NEEDS_IMAGES: &str = "d.user_id = $2 AND d.status = 'ready' AND d.location
 
 /// Adds a `fetch_images` job for each of these documents that needs one (see `NEEDS_IMAGES`). Wake the worker after the
 /// commit.
-pub async fn enqueue_images(conn: &mut PgConnection, user: &UserId, ids: &[String], priority: i64, now: DateTime<Utc>) -> sqlx::Result<u64> {
+pub async fn enqueue_images(
+    conn: &mut PgConnection,
+    user: &UserId,
+    ids: &[String],
+    priority: i64,
+    now: DateTime<Utc>,
+) -> sqlx::Result<u64> {
     let sql = format!("{ADD_IMAGE_JOBS} WHERE {NEEDS_IMAGES} AND d.id = ANY ($5) ORDER BY d.saved_at DESC, d.id");
     let done = sqlx::query(AssertSqlSafe(sql)).bind(FETCH_IMAGES).bind(user).bind(priority).bind(now).bind(ids).execute(conn).await?;
     Ok(done.rows_affected())
@@ -234,7 +262,13 @@ pub async fn enqueue_images(conn: &mut PgConnection, user: &UserId, ids: &[Strin
 
 /// The same for a document whose text was replaced. A job that is done was for the images of the old text, so it does not
 /// count. One that still waits reads the new text.
-pub async fn enqueue_images_of_new_text(conn: &mut PgConnection, user: &UserId, id: &str, priority: i64, now: DateTime<Utc>) -> sqlx::Result<()> {
+pub async fn enqueue_images_of_new_text(
+    conn: &mut PgConnection,
+    user: &UserId,
+    id: &str,
+    priority: i64,
+    now: DateTime<Utc>,
+) -> sqlx::Result<()> {
     let sql = format!(
         "{ADD_IMAGE_JOBS} WHERE d.id = $5 AND d.user_id = $2 AND d.location != 'feed' AND strpos(d.content_html, '<img ') > 0
             AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.doc_id = d.id AND j.kind = $1 AND j.status IN ('queued', 'running'))"
@@ -263,13 +297,27 @@ pub async fn count_missing_images(conn: &mut PgConnection, user: &UserId) -> sql
 
 /// Adds the job of each of these documents again after a restore from the Trash, if the job came by while the document was
 /// there and did nothing.
-pub async fn enqueue_images_again(conn: &mut PgConnection, user: &UserId, ids: &[String], priority: i64, now: DateTime<Utc>) -> sqlx::Result<()> {
+pub async fn enqueue_images_again(
+    conn: &mut PgConnection,
+    user: &UserId,
+    ids: &[String],
+    priority: i64,
+    now: DateTime<Utc>,
+) -> sqlx::Result<()> {
     let sql = format!(
         "{ADD_IMAGE_JOBS} WHERE d.user_id = $2 AND d.id = ANY ($5)
             AND (SELECT j.error FROM jobs j WHERE j.doc_id = d.id AND j.kind = $1 ORDER BY j.id DESC LIMIT 1) = $6
          ORDER BY d.saved_at DESC, d.id"
     );
-    sqlx::query(AssertSqlSafe(sql)).bind(FETCH_IMAGES).bind(user).bind(priority).bind(now).bind(ids).bind(images::DELETED).execute(conn).await?;
+    sqlx::query(AssertSqlSafe(sql))
+        .bind(FETCH_IMAGES)
+        .bind(user)
+        .bind(priority)
+        .bind(now)
+        .bind(ids)
+        .bind(images::DELETED)
+        .execute(conn)
+        .await?;
     Ok(())
 }
 
@@ -307,21 +355,25 @@ pub async fn complete(conn: &mut PgConnection, id: i64, note: Option<&str>, now:
 /// Puts a job back in the queue because the server stops. The run does not count as an attempt.
 /// A job that finished in the meantime stays as it is.
 pub async fn put_back_job(conn: &mut PgConnection, id: i64) -> sqlx::Result<()> {
-    sqlx::query("UPDATE jobs SET status = 'queued', started_at = NULL, attempts = greatest(attempts - 1, 0) WHERE id = $1 AND status = 'running'")
-        .bind(id)
-        .execute(conn)
-        .await?;
+    sqlx::query(
+        "UPDATE jobs SET status = 'queued', started_at = NULL, attempts = greatest(attempts - 1, 0) WHERE id = $1 AND status = 'running'",
+    )
+    .bind(id)
+    .execute(conn)
+    .await?;
     Ok(())
 }
 
 /// Puts a job back in the queue because the library of its user is busy, or because its result could not be recorded. It can
 /// run again at `at`. The run does not count as an attempt, but the user had their turn: `started_at` stays.
 pub async fn give_way(conn: &mut PgConnection, id: i64, at: DateTime<Utc>) -> sqlx::Result<()> {
-    sqlx::query("UPDATE jobs SET status = 'queued', attempts = greatest(attempts - 1, 0), run_after = $1 WHERE id = $2 AND status = 'running'")
-        .bind(at)
-        .bind(id)
-        .execute(conn)
-        .await?;
+    sqlx::query(
+        "UPDATE jobs SET status = 'queued', attempts = greatest(attempts - 1, 0), run_after = $1 WHERE id = $2 AND status = 'running'",
+    )
+    .bind(at)
+    .bind(id)
+    .execute(conn)
+    .await?;
     Ok(())
 }
 
@@ -367,7 +419,9 @@ pub async fn fail(conn: &mut PgConnection, id: i64, error: &str, retryable: bool
 /// each of these counts as a hard stop (`stops`). Call this before the worker starts, and `give_up_after_stops` before this.
 /// This assumes that no other server uses the database: it would take the running jobs of that server too.
 pub async fn reset_running(conn: &mut PgConnection) -> sqlx::Result<u64> {
-    let done = sqlx::query("UPDATE jobs SET status = 'queued', started_at = NULL, stops = stops + 1 WHERE status = 'running'").execute(conn).await?;
+    let done = sqlx::query("UPDATE jobs SET status = 'queued', started_at = NULL, stops = stops + 1 WHERE status = 'running'")
+        .execute(conn)
+        .await?;
     Ok(done.rows_affected())
 }
 
@@ -399,12 +453,14 @@ pub async fn give_up_after_stops(conn: &mut PgConnection, now: DateTime<Utc>) ->
             give_up(&mut tx, job, why, now).await?;
             continue;
         }
-        sqlx::query("UPDATE documents SET status = 'ready', error = NULL, updated_at = $1 WHERE id = $2 AND user_id = $3 AND status = 'processing'")
-            .bind(db::now())
-            .bind(job.doc())
-            .bind(&job.user_id)
-            .execute(&mut *tx)
-            .await?;
+        sqlx::query(
+            "UPDATE documents SET status = 'ready', error = NULL, updated_at = $1 WHERE id = $2 AND user_id = $3 AND status = 'processing'",
+        )
+        .bind(db::now())
+        .bind(job.doc())
+        .bind(&job.user_id)
+        .execute(&mut *tx)
+        .await?;
         store_reflow(&mut tx, &job.user_id, job.doc(), None, "failed").await?;
     }
     tx.commit().await?;
@@ -593,7 +649,11 @@ impl Job {
 
     /// The priority for the images of the page that this job reads: after the other pages of the same kind.
     pub fn image_priority(&self) -> i64 {
-        if self.priority < PRIORITY_FEED { PRIORITY_IMAGES } else { PRIORITY_IMAGES_LOW }
+        if self.priority < PRIORITY_FEED {
+            PRIORITY_IMAGES
+        } else {
+            PRIORITY_IMAGES_LOW
+        }
     }
 
     /// If an API token sent the page of this `read_html` job.
@@ -630,7 +690,13 @@ async fn record(state: &AppState, job: &Job, outcome: &Outcome, ms: u128) -> sql
             let next = fail(&mut tx, job.id, &msg, true, now).await?;
             tx.commit().await?;
             if let FailOutcome::Retry(at) = next {
-                tracing::warn!("jobs: {} for {} failed (attempt {}): {msg} Next attempt at {}", job.kind, job.target(), job.attempts, db::ts(at));
+                tracing::warn!(
+                    "jobs: {} for {} failed (attempt {}): {msg} Next attempt at {}",
+                    job.kind,
+                    job.target(),
+                    job.attempts,
+                    db::ts(at)
+                );
             }
             return Ok(());
         }
@@ -656,7 +722,12 @@ async fn give_up(conn: &mut PgConnection, job: &Job, msg: &str, now: DateTime<Ut
     }
     // A feed keeps its row. Its `last_error` was set when the fetch failed, if the user was not busy then.
     if let Some(feed_id) = &job.feed_id {
-        sqlx::query("UPDATE feeds SET last_error = coalesce(last_error, $1) WHERE id = $2 AND user_id = $3").bind(msg).bind(feed_id).bind(&job.user_id).execute(&mut *conn).await?;
+        sqlx::query("UPDATE feeds SET last_error = coalesce(last_error, $1) WHERE id = $2 AND user_id = $3")
+            .bind(msg)
+            .bind(feed_id)
+            .bind(&job.user_id)
+            .execute(&mut *conn)
+            .await?;
     }
     if let Some(doc_id) = job.doc_id.as_ref().filter(|_| job.kind == REFLOW_PDF) {
         // Nobody could read the file, so this says nothing about the PDF.
@@ -664,7 +735,12 @@ async fn give_up(conn: &mut PgConnection, job: &Job, msg: &str, now: DateTime<Ut
     }
     // An article is good without its images, and one that has the bytes of a PDF stays as it is (`refetch_pdf`).
     if let Some(doc_id) = job.doc_id.as_ref().filter(|_| !matches!(job.kind.as_str(), FETCH_IMAGES | REFETCH_PDF)) {
-        sqlx::query("UPDATE documents SET status = 'failed', error = $1, updated_at = $2 WHERE id = $3").bind(msg).bind(db::now()).bind(doc_id).execute(conn).await?;
+        sqlx::query("UPDATE documents SET status = 'failed', error = $1, updated_at = $2 WHERE id = $3")
+            .bind(msg)
+            .bind(db::now())
+            .bind(doc_id)
+            .execute(conn)
+            .await?;
     }
     Ok(())
 }
@@ -749,7 +825,11 @@ pub enum Read {
 fn fetch_failed(url: &str, e: &anyhow::Error) -> Outcome {
     tracing::debug!("fetch {url}: {e:#}");
     let (msg, retry) = classify_fetch_error(e);
-    if retry { Outcome::Retry(msg) } else { Outcome::Fail(msg) }
+    if retry {
+        Outcome::Retry(msg)
+    } else {
+        Outcome::Fail(msg)
+    }
 }
 
 /// Fetches a page and finds the article in it, or the start of a PDF. The error says how the job ends.
@@ -866,7 +946,8 @@ async fn store_fetched_pdf(state: &AppState, job: &Job, url: &str, file: &blobs:
 async fn refetch_pdf(state: &AppState, job: &Job) -> Outcome {
     let work = async {
         let sql = format!("SELECT url FROM documents d WHERE id = $1 AND user_id = $2 AND {PDF_AS_TEXT}");
-        let url: Option<Option<String>> = sqlx::query_scalar(AssertSqlSafe(sql)).bind(job.doc()).bind(&job.user_id).fetch_optional(&state.db).await?;
+        let url: Option<Option<String>> =
+            sqlx::query_scalar(AssertSqlSafe(sql)).bind(job.doc()).bind(&job.user_id).fetch_optional(&state.db).await?;
         let Some(Some(url)) = url else {
             refetch_tried(state, job, Only::WithHighlights).await?;
             return Ok(Outcome::Done(Some("nothing to do any more".into())));
@@ -976,7 +1057,9 @@ async fn refetch_tried(state: &AppState, job: &Job, only: Only) -> sqlx::Result<
 async fn fetch_discussion(state: &AppState, job: &Job, url: &str) -> Option<Article> {
     let first = hackernews::first_page(url)?;
     let found = match fetch::fetch(&state.http, &first).await {
-        Ok(fetch::Fetched { url, body: fetch::Body::Html(html) }) => hackernews::read(Some(&state.http), &url, Arc::new(html)).await.map(|parsed| Article { page_url: url, parsed, original: None }),
+        Ok(fetch::Fetched { url, body: fetch::Body::Html(html) }) => {
+            hackernews::read(Some(&state.http), &url, Arc::new(html)).await.map(|parsed| Article { page_url: url, parsed, original: None })
+        }
         Ok(_) => None,
         // Without the address, as below.
         Err(e) => {
@@ -995,11 +1078,12 @@ async fn fetch_discussion(state: &AppState, job: &Job, url: &str) -> Option<Arti
 async fn read_html(state: &AppState, job: &Job) -> Outcome {
     let work = async {
         let Some((url, _)) = live_doc(state, job.doc()).await? else { return Ok(None) };
-        let html: Option<String> = sqlx::query_scalar("SELECT s.html FROM supplied_html s JOIN jobs j ON j.id = s.job_id WHERE j.id = $1 AND j.user_id = $2")
-            .bind(job.id)
-            .bind(&job.user_id)
-            .fetch_optional(&state.db)
-            .await?;
+        let html: Option<String> =
+            sqlx::query_scalar("SELECT s.html FROM supplied_html s JOIN jobs j ON j.id = s.job_id WHERE j.id = $1 AND j.user_id = $2")
+                .bind(job.id)
+                .bind(&job.user_id)
+                .fetch_optional(&state.db)
+                .await?;
         Ok::<_, sqlx::Error>(Some((url, html)))
     };
     let (url, html) = match work.await {
@@ -1018,7 +1102,9 @@ async fn read_html(state: &AppState, job: &Job) -> Outcome {
     }
     // It came as text, so the bytes of the file are lost. "Try again" fetches the address, and that can give a PDF.
     if fetch::is_binary(html.as_bytes()) {
-        return Outcome::Fail("What was sent to Margin is a file and not a web page. Try again to let Margin fetch the address itself.".into());
+        return Outcome::Fail(
+            "What was sent to Margin is a file and not a web page. Try again to let Margin fetch the address itself.".into(),
+        );
     }
     // Nothing is fetched from here on, so a discussion that the site did not give has only the page that was sent.
     // `url` is where the page is from, because only a document that failed is read again, and one with `read_from` never fails:
@@ -1077,7 +1163,11 @@ async fn store_article(state: &AppState, job: &Job, url: &str, article: Article,
         // As if the client had sent the page of the original (`enqueue_supplied` in api.rs). `title` is the one from the client, if any.
         let first = if to.imported { Some(to.title.clone()) } else { job.first_title() };
         let found = article_title(&to.title, &to.url, first.as_deref(), &page_title);
-        if found == to.url && title != url { title } else { found }
+        if found == to.url && title != url {
+            title
+        } else {
+            found
+        }
     } else {
         let found = article_title(&title, url, job.first_title().as_deref(), &page_title);
         // A page without a title still has its address there.
@@ -1175,7 +1265,13 @@ async fn failed_original(conn: &mut PgConnection, job: &Job, url: &str, original
          ORDER BY url = $1 DESC, saved_at DESC, id LIMIT 1 FOR NO KEY UPDATE",
         address::same("$2", "$1")
     );
-    let row = sqlx::query(AssertSqlSafe(sql)).bind(original).bind(address::key(original)).bind(&job.user_id).bind(job.doc()).fetch_optional(conn).await?;
+    let row = sqlx::query(AssertSqlSafe(sql))
+        .bind(original)
+        .bind(address::key(original))
+        .bind(&job.user_id)
+        .bind(job.doc())
+        .fetch_optional(conn)
+        .await?;
     let Some(row) = row.filter(|row| row.get("reads_again")) else { return Ok(None) };
     sqlx::FromRow::from_row(&row).map(Some)
 }
@@ -1199,7 +1295,11 @@ async fn fill_original(conn: &mut PgConnection, job: &Job, url: &str, to: &Faile
     .bind(job.first_location())
     .execute(&mut *conn)
     .await?;
-    sqlx::query("INSERT INTO doc_tags (doc_id, name) SELECT $1, name FROM doc_tags WHERE doc_id = $2 ON CONFLICT DO NOTHING").bind(&to.id).bind(job.doc()).execute(conn).await?;
+    sqlx::query("INSERT INTO doc_tags (doc_id, name) SELECT $1, name FROM doc_tags WHERE doc_id = $2 ON CONFLICT DO NOTHING")
+        .bind(&to.id)
+        .bind(job.doc())
+        .execute(conn)
+        .await?;
     Ok(())
 }
 
@@ -1285,7 +1385,11 @@ async fn refresh_feed(state: &AppState, job: &Job) -> Outcome {
             tracing::debug!("feed {url}: {e:#}");
             feeds::set_error(state, Some(PATIENCE.0), &job.user_id, feed_id, &e).await;
             let (msg, retry) = classify_fetch_error(&e);
-            if retry { Outcome::Retry(msg) } else { Outcome::Fail(feeds::error_text(&e)) }
+            if retry {
+                Outcome::Retry(msg)
+            } else {
+                Outcome::Fail(feeds::error_text(&e))
+            }
         }
     }
 }
@@ -1467,7 +1571,13 @@ pub fn extract_pdf_cli(path: &str) -> i32 {
     };
     match pdf::extract(&bytes) {
         Ok(t) => {
-            let found = PdfOutput { title: t.title, text: cap_text(t.text, MAX_PDF_TEXT), pages: t.pages, failed_pages: t.failed_pages, view: PdfView::default() };
+            let found = PdfOutput {
+                title: t.title,
+                text: cap_text(t.text, MAX_PDF_TEXT),
+                pages: t.pages,
+                failed_pages: t.failed_pages,
+                view: PdfView::default(),
+            };
             print_line(&found);
             let whole = t.failed_pages == 0;
             print_line(&layout(LAYOUT_TIME, whole, move || reflow::reflow(t.pieces, &t.heights, t.cut, MAX_PDF_TEXT)));
@@ -1569,7 +1679,9 @@ async fn read_pdf(state: &AppState, config: &Config, job: &Job) -> Result<PdfOut
     };
     let why = match out.status {
         None => format!("took more than {}s and was stopped", config.pdf_timeout.as_secs()),
-        Some(status) if !status.success() => format!("failed ({status}): {}", String::from_utf8_lossy(&out.stderr).trim().lines().last().unwrap_or("")),
+        Some(status) if !status.success() => {
+            format!("failed ({status}): {}", String::from_utf8_lossy(&out.stderr).trim().lines().last().unwrap_or(""))
+        }
         Some(_) => "gave output that is not valid".into(),
     };
     let Some(parsed) = parsed else {
@@ -1646,7 +1758,11 @@ async fn extract_pdf(state: &AppState, config: &Config, job: &Job) -> Outcome {
         Err(NoOutput::End(outcome)) => return outcome,
         Err(NoOutput::Unreadable(note)) => return pdf_without_text(state, job, &note).await,
     };
-    let parsed = PdfOutput { title: parsed.title.map(db::clean).filter(|t| !t.is_empty()), text: cap_text(db::clean(parsed.text), MAX_PDF_TEXT), ..parsed };
+    let parsed = PdfOutput {
+        title: parsed.title.map(db::clean).filter(|t| !t.is_empty()),
+        text: cap_text(db::clean(parsed.text), MAX_PDF_TEXT),
+        ..parsed
+    };
     match store_pdf_text(state, job, &title, parsed).await {
         Ok(note) => Outcome::Done(note),
         Err(e) => Outcome::Retry(format!("Margin could not store the text ({e}).")),
@@ -1718,9 +1834,15 @@ async fn store_reflow(conn: &mut PgConnection, user: &UserId, id: &str, html: Op
     let has_text = |state: &str| matches!(state, "done" | "truncated");
     let html = html.unwrap_or("");
     // Also for a document whose text stays: its search text was tried.
-    sqlx::query("UPDATE documents SET pdf_search_version = $1 WHERE id = $2 AND user_id = $3 AND category = 'pdf'").bind(reflow::REFLOW_VERSION).bind(id).bind(user).execute(&mut *conn).await?;
+    sqlx::query("UPDATE documents SET pdf_search_version = $1 WHERE id = $2 AND user_id = $3 AND category = 'pdf'")
+        .bind(reflow::REFLOW_VERSION)
+        .bind(id)
+        .bind(user)
+        .execute(&mut *conn)
+        .await?;
     let sql = format!("SELECT pdf_text, content_html FROM documents WHERE id = $2 AND user_id = $3 AND category = 'pdf' AND (pdf_text IS NULL OR pdf_text = 'failed' OR {OLD_TEXT})");
-    let old: Option<(Option<String>, String)> = sqlx::query_as(AssertSqlSafe(sql)).bind(reflow::REFLOW_VERSION).bind(id).bind(user).fetch_optional(&mut *conn).await?;
+    let old: Option<(Option<String>, String)> =
+        sqlx::query_as(AssertSqlSafe(sql)).bind(reflow::REFLOW_VERSION).bind(id).bind(user).fetch_optional(&mut *conn).await?;
     let Some((old_state, old)) = old else { return Ok(Stored::Old) };
     let stored = match old_state.as_deref().is_some_and(has_text) {
         true if !has_text(state) => Stored::Old,
@@ -1741,7 +1863,12 @@ async fn store_reflow(conn: &mut PgConnection, user: &UserId, id: &str, html: Op
             .execute(conn)
             .await?;
     } else {
-        sqlx::query("UPDATE documents SET pdf_text_version = $1 WHERE id = $2 AND user_id = $3").bind(reflow::REFLOW_VERSION).bind(id).bind(user).execute(conn).await?;
+        sqlx::query("UPDATE documents SET pdf_text_version = $1 WHERE id = $2 AND user_id = $3")
+            .bind(reflow::REFLOW_VERSION)
+            .bind(id)
+            .bind(user)
+            .execute(conn)
+            .await?;
     }
     Ok(stored)
 }
@@ -1749,7 +1876,13 @@ async fn store_reflow(conn: &mut PgConnection, user: &UserId, id: &str, html: Op
 /// Replaces the search text of a PDF that is ready, and what is made from it: the number of words, and the excerpt if it is the start
 /// of the old search text. The title stays. A text with clearly less than the old one changes nothing. The document must be locked.
 async fn store_search_text(conn: &mut PgConnection, user: &UserId, id: &str, text: &str) -> sqlx::Result<()> {
-    let old: Option<String> = sqlx::query_scalar("SELECT s.body FROM document_search s JOIN documents d ON d.id = s.doc_id WHERE d.id = $1 AND d.user_id = $2").bind(id).bind(user).fetch_optional(&mut *conn).await?.flatten();
+    let old: Option<String> =
+        sqlx::query_scalar("SELECT s.body FROM document_search s JOIN documents d ON d.id = s.doc_id WHERE d.id = $1 AND d.user_id = $2")
+            .bind(id)
+            .bind(user)
+            .fetch_optional(&mut *conn)
+            .await?
+            .flatten();
     let old = old.unwrap_or_default();
     if text.trim().is_empty() || text == old || much_shorter(text, &old) {
         return Ok(());
@@ -1775,7 +1908,11 @@ async fn store_search_text(conn: &mut PgConnection, user: &UserId, id: &str, tex
 /// There is no text view, but not because of the PDF: its file is missing, or the reader could not start. Without a version, this is
 /// no attempt of this version: the next start looks again, and `hurry_pdf_text` does when somebody asks. A text that is there stays.
 async fn not_tried(conn: &mut PgConnection, user: &UserId, id: &str) -> sqlx::Result<()> {
-    sqlx::query("UPDATE documents SET pdf_text = 'failed' WHERE id = $1 AND user_id = $2 AND category = 'pdf' AND pdf_text IS NULL").bind(id).bind(user).execute(conn).await?;
+    sqlx::query("UPDATE documents SET pdf_text = 'failed' WHERE id = $1 AND user_id = $2 AND category = 'pdf' AND pdf_text IS NULL")
+        .bind(id)
+        .bind(user)
+        .execute(conn)
+        .await?;
     Ok(())
 }
 
@@ -1833,7 +1970,8 @@ async fn old_pdfs(state: &AppState) -> sqlx::Result<Vec<OldPdf>> {
 
 /// Those of `pdfs` whose file is there. A disk can be slow, so this does not run on the threads that answer requests.
 async fn with_files(state: &AppState, pdfs: &[OldPdf]) -> std::collections::HashSet<String> {
-    let files: Vec<_> = pdfs.iter().filter_map(|p| Some((p.id.clone(), file_of(state, p.file_hash.as_deref(), p.file_path.as_deref())?))).collect();
+    let files: Vec<_> =
+        pdfs.iter().filter_map(|p| Some((p.id.clone(), file_of(state, p.file_hash.as_deref(), p.file_path.as_deref())?))).collect();
     let look = tokio::task::spawn_blocking(move || files.into_iter().filter(|(_, path)| path.exists()).map(|(id, _)| id).collect());
     look.await.unwrap_or_default()
 }
@@ -1915,13 +2053,21 @@ pub enum TextJob {
 
 /// A user waits for the text view of this PDF: its job runs before everything that nobody waits for. If the job is not there any more
 /// it is added, but only for a file that is there. The document must be locked. Wake the worker after this.
-pub async fn hurry_pdf_text(state: &AppState, conn: &mut PgConnection, user: &UserId, id: &str, now: DateTime<Utc>) -> sqlx::Result<TextJob> {
+pub async fn hurry_pdf_text(
+    state: &AppState,
+    conn: &mut PgConnection,
+    user: &UserId,
+    id: &str,
+    now: DateTime<Utc>,
+) -> sqlx::Result<TextJob> {
     type Row = (String, String, Option<String>, Option<i32>, Option<String>, Option<String>);
-    let row: Option<Row> = sqlx::query_as("SELECT category, status, pdf_text, pdf_text_version, file_hash, file_path FROM documents WHERE id = $1 AND user_id = $2")
-        .bind(id)
-        .bind(user)
-        .fetch_optional(&mut *conn)
-        .await?;
+    let row: Option<Row> = sqlx::query_as(
+        "SELECT category, status, pdf_text, pdf_text_version, file_hash, file_path FROM documents WHERE id = $1 AND user_id = $2",
+    )
+    .bind(id)
+    .bind(user)
+    .fetch_optional(&mut *conn)
+    .await?;
     let Some((category, status, text, version, hash, old)) = row else { return Ok(TextJob::Nothing) };
     // As in `old_pdfs`, but only for a PDF without a text.
     let open = match text.as_deref() {
@@ -1993,7 +2139,11 @@ async fn store_pdf_text(state: &AppState, job: &Job, title: &str, text: PdfOutpu
 async fn pdf_without_text(state: &AppState, job: &Job, note: &str) -> Outcome {
     let store = async {
         let mut tx = change_with_result(state, job).await?;
-        sqlx::query("UPDATE documents SET status = 'ready', error = NULL, updated_at = $1 WHERE id = $2").bind(db::now()).bind(job.doc()).execute(&mut *tx).await?;
+        sqlx::query("UPDATE documents SET status = 'ready', error = NULL, updated_at = $1 WHERE id = $2")
+            .bind(db::now())
+            .bind(job.doc())
+            .execute(&mut *tx)
+            .await?;
         store_reflow(&mut tx, &job.user_id, job.doc(), None, "failed").await?;
         tx.commit().await
     };
@@ -2175,7 +2325,10 @@ mod tests {
     async fn feed_jobs_belong_to_a_feed_and_go_away_with_it() {
         let db = db().await;
         let conn = &mut *db.pool.acquire().await.unwrap();
-        db.run("INSERT INTO feeds (user_id, id, url, title, created_at) VALUES (owner(), 'f', 'https://f.example.com/rss', 'F', '2026-01-01')").await;
+        db.run(
+            "INSERT INTO feeds (user_id, id, url, title, created_at) VALUES (owner(), 'f', 'https://f.example.com/rss', 'F', '2026-01-01')",
+        )
+        .await;
         let link = enqueue_with(conn, &db.owner, FETCH_ARTICLE, Target::Doc("a"), None, PRIORITY_LOW, t0()).await.unwrap();
         let id = enqueue_with(conn, &db.owner, REFRESH_FEED, Target::Feed("f"), None, PRIORITY_FEED, t0()).await.unwrap();
         // An imported feed goes before the older links of an import.
@@ -2202,7 +2355,13 @@ mod tests {
     }
 
     fn output(text: &str, pages: usize, failed_pages: usize) -> PdfOutput {
-        PdfOutput { title: Some("From the PDF".into()), text: text.into(), pages, failed_pages, view: PdfView { html: Some(format!("<p>{text}</p>")), state: "done".into() } }
+        PdfOutput {
+            title: Some("From the PDF".into()),
+            text: text.into(),
+            pages,
+            failed_pages,
+            view: PdfView { html: Some(format!("<p>{text}</p>")), state: "done".into() },
+        }
     }
 
     /// The title of a PDF after its text was read. The PDF itself says "From the PDF".
@@ -2227,7 +2386,11 @@ mod tests {
             let note = text.note();
             assert!(note.is_some());
             assert_eq!(store_pdf_text(&state, &job, title, text).await.unwrap(), note);
-            let stored: Option<String> = sqlx::query_scalar("SELECT error FROM jobs WHERE id = $1 AND status = 'done'").bind(job.id).fetch_one(&db.pool).await.unwrap();
+            let stored: Option<String> = sqlx::query_scalar("SELECT error FROM jobs WHERE id = $1 AND status = 'done'")
+                .bind(job.id)
+                .fetch_one(&db.pool)
+                .await
+                .unwrap();
             assert_eq!(stored, note);
             let now: String = sqlx::query_scalar("SELECT title FROM documents WHERE id = 'a'").fetch_one(&db.pool).await.unwrap();
             assert_eq!(now, expected);
@@ -2245,16 +2408,25 @@ mod tests {
         for (doc, expected) in [("a", ("file name", Some("Mine"), Some("Quokka"))), ("b", ("From the PDF", Some("words"), None))] {
             let job = {
                 let conn = &mut *db.pool.acquire().await.unwrap();
-                enqueue(conn, &db.owner, EXTRACT_PDF, doc, Some(&pdf_payload(if doc == "a" { "file name" } else { "b" })), t0()).await.unwrap();
+                enqueue(conn, &db.owner, EXTRACT_PDF, doc, Some(&pdf_payload(if doc == "a" { "file name" } else { "b" })), t0())
+                    .await
+                    .unwrap();
                 claim_next(conn, t0(), &[]).await.unwrap().unwrap()
             };
             store_pdf_text(&state, &job, if doc == "a" { "file name" } else { "b" }, output("words", 1, 0)).await.unwrap();
             let row: (String, Option<String>, Option<String>) =
-                sqlx::query_as("SELECT title, excerpt, author FROM documents WHERE id = $1 AND status = 'ready'").bind(doc).fetch_one(&db.pool).await.unwrap();
+                sqlx::query_as("SELECT title, excerpt, author FROM documents WHERE id = $1 AND status = 'ready'")
+                    .bind(doc)
+                    .fetch_one(&db.pool)
+                    .await
+                    .unwrap();
             assert_eq!((row.0.as_str(), row.1.as_deref(), row.2.as_deref()), expected);
         }
         // The search keeps the author.
-        assert_eq!(db.count("SELECT count(*) FROM document_search WHERE doc_id = 'a' AND tsv @@ to_tsquery('simple', 'quokka & words')").await, 1);
+        assert_eq!(
+            db.count("SELECT count(*) FROM document_search WHERE doc_id = 'a' AND tsv @@ to_tsquery('simple', 'quokka & words')").await,
+            1
+        );
         let _ = std::fs::remove_dir_all(&state.data_dir);
     }
 
@@ -2265,10 +2437,17 @@ mod tests {
         let state = crate::testdb::state(&db);
         db.run("UPDATE documents SET category = 'pdf', title = 'a', excerpt = 'Old', word_count = 7, reading_progress = 0.4, furthest_progress = 0.6, updated_at = '2020-01-01' WHERE id = 'a'").await;
         type Row = (String, Option<String>, Option<i32>, i64);
-        let row = || async { sqlx::query_as::<_, Row>("SELECT content_html, pdf_text, pdf_text_version, content_rev FROM documents WHERE id = 'a'").fetch_one(&db.pool).await.unwrap() };
+        let row = || async {
+            sqlx::query_as::<_, Row>("SELECT content_html, pdf_text, pdf_text_version, content_rev FROM documents WHERE id = 'a'")
+                .fetch_one(&db.pool)
+                .await
+                .unwrap()
+        };
         let store = |html: Option<&'static str>, state: &'static str| {
             let db = &db;
-            async move { store_reflow(&mut *db.pool.acquire().await.unwrap(), &db.owner, "a", html, state).await.unwrap(); }
+            async move {
+                store_reflow(&mut *db.pool.acquire().await.unwrap(), &db.owner, "a", html, state).await.unwrap();
+            }
         };
         let older = || db.run("UPDATE documents SET pdf_text_version = 0 WHERE id = 'a'");
         let before = row().await;
@@ -2327,7 +2506,11 @@ mod tests {
             async move {
                 db.run("UPDATE documents SET category = 'pdf', content_html = '<p>0123456789</p>', pdf_text = 'done', pdf_text_version = 1, pdf_search_version = 1 WHERE id = 'a'").await;
                 let stored = store_reflow(&mut *db.pool.acquire().await.unwrap(), &db.owner, "a", Some(html), "done").await.unwrap();
-                let row: (String, i32, i32) = sqlx::query_as("SELECT content_html, pdf_text_version, pdf_search_version FROM documents WHERE id = 'a'").fetch_one(&db.pool).await.unwrap();
+                let row: (String, i32, i32) =
+                    sqlx::query_as("SELECT content_html, pdf_text_version, pdf_search_version FROM documents WHERE id = 'a'")
+                        .fetch_one(&db.pool)
+                        .await
+                        .unwrap();
                 // It counts as the attempt of this version.
                 assert_eq!((row.1, row.2), (reflow::REFLOW_VERSION, reflow::REFLOW_VERSION));
                 (stored, row.0)
@@ -2358,8 +2541,14 @@ mod tests {
             let db = &db;
             async move { store_search_text(&mut *db.pool.acquire().await.unwrap(), &db.owner, "a", text).await.unwrap() }
         };
-        let row = || async { sqlx::query_as::<_, (String, Option<String>, i64)>("SELECT title, excerpt, word_count FROM documents WHERE id = 'a'").fetch_one(&db.pool).await.unwrap() };
-        let found = "SELECT count(*) FROM document_search WHERE doc_id = 'a' AND tsv @@ to_tsquery('simple', 'quokka & mine & seller & walls')";
+        let row = || async {
+            sqlx::query_as::<_, (String, Option<String>, i64)>("SELECT title, excerpt, word_count FROM documents WHERE id = 'a'")
+                .fetch_one(&db.pool)
+                .await
+                .unwrap()
+        };
+        let found =
+            "SELECT count(*) FROM document_search WHERE doc_id = 'a' AND tsv @@ to_tsquery('simple', 'quokka & mine & seller & walls')";
         // The excerpt goes along if the server made it from the old text and the user did not edit it.
         for (excerpt, edited, after) in [(old, "", new), (old, "excerpt", old), ("Of an import", "", "Of an import")] {
             reset(excerpt, edited).await;
@@ -2374,7 +2563,9 @@ mod tests {
         }
         assert_eq!((db.count(found).await, db.count("SELECT rev FROM documents WHERE id = 'a'").await), (1, rev));
         // Not the document of another user.
-        store_search_text(&mut *db.pool.acquire().await.unwrap(), &UserId::from("nobody"), "a", "other words that are long enough").await.unwrap();
+        store_search_text(&mut *db.pool.acquire().await.unwrap(), &UserId::from("nobody"), "a", "other words that are long enough")
+            .await
+            .unwrap();
         assert_eq!(db.count(found).await, 1);
 
         // A highlight holds the view. The search text is made again once for each version, and the view when the highlight is gone.
@@ -2382,9 +2573,15 @@ mod tests {
         db.run("INSERT INTO highlights (id, doc_id, text, start_offset, end_offset, created_at, updated_at) VALUES ('t', 'a', 'x', 0, 1, now(), now())").await;
         assert_eq!(enqueue_old_pdfs(&state, t0()).await.unwrap().queued, 1);
         db.run("DELETE FROM jobs").await;
-        assert_eq!(store_reflow(&mut *db.pool.acquire().await.unwrap(), &db.owner, "a", Some("<p>new</p>"), "done").await.unwrap(), Stored::Old);
+        assert_eq!(
+            store_reflow(&mut *db.pool.acquire().await.unwrap(), &db.owner, "a", Some("<p>new</p>"), "done").await.unwrap(),
+            Stored::Old
+        );
         assert_eq!(enqueue_old_pdfs(&state, t0()).await.unwrap().queued, 0);
-        assert_eq!(db.count("SELECT count(*) FROM documents WHERE id = 'a' AND content_html = '<p>x</p>' AND pdf_text_version = 1").await, 1);
+        assert_eq!(
+            db.count("SELECT count(*) FROM documents WHERE id = 'a' AND content_html = '<p>x</p>' AND pdf_text_version = 1").await,
+            1
+        );
         db.run("DELETE FROM highlights").await;
         assert_eq!(enqueue_old_pdfs(&state, t0()).await.unwrap().queued, 1);
         let _ = std::fs::remove_dir_all(&state.data_dir);
@@ -2414,7 +2611,16 @@ mod tests {
         let conn = &mut *db.pool.acquire().await.unwrap();
         enqueue_with(conn, &db.owner, FETCH_IMAGES, Target::Doc("b"), None, PRIORITY_IMAGES_LOW, t0()).await.unwrap();
         // Somebody opened this one.
-        for (doc, job) in [("trash", TextJob::Waits), ("trash", TextJob::Waits), ("lost", TextJob::NoFile), ("nofile", TextJob::NoFile), ("bad", TextJob::Nothing), ("has0", TextJob::Nothing), ("scan", TextJob::Nothing), ("text", TextJob::Nothing)] {
+        for (doc, job) in [
+            ("trash", TextJob::Waits),
+            ("trash", TextJob::Waits),
+            ("lost", TextJob::NoFile),
+            ("nofile", TextJob::NoFile),
+            ("bad", TextJob::Nothing),
+            ("has0", TextJob::Nothing),
+            ("scan", TextJob::Nothing),
+            ("text", TextJob::Nothing),
+        ] {
             assert_eq!(hurry_pdf_text(&state, conn, &db.owner, doc, t0()).await.unwrap(), job, "{doc}");
         }
         let mut order = vec![];
@@ -2451,13 +2657,20 @@ mod tests {
             assert_eq!(enqueue_old_pdfs(&state, t0()).await.unwrap(), missing);
             assert_eq!(db.count("SELECT sum(rev)::bigint FROM documents").await, revs, "a start that finds nothing new changes no row");
             assert_eq!(db.count("SELECT count(*) FROM jobs").await, 0);
-            assert_eq!(db.count("SELECT count(*) FROM documents WHERE category = 'pdf' AND pdf_text = 'failed' AND pdf_text_version IS NULL").await, count as i64 - 1);
+            assert_eq!(
+                db.count("SELECT count(*) FROM documents WHERE category = 'pdf' AND pdf_text = 'failed' AND pdf_text_version IS NULL")
+                    .await,
+                count as i64 - 1
+            );
             assert_eq!(db.count("SELECT count(*) FROM documents WHERE id = 'p2' AND pdf_text = 'done' AND pdf_text_version = 0").await, 1);
             for i in 1..=count {
                 std::fs::write(state.data_dir.join(format!("f{i}")), "x").unwrap();
             }
             // Somebody asks before the next start.
-            assert_eq!(hurry_pdf_text(&state, &mut *db.pool.acquire().await.unwrap(), &db.owner, "p1", t0()).await.unwrap(), TextJob::Waits);
+            assert_eq!(
+                hurry_pdf_text(&state, &mut *db.pool.acquire().await.unwrap(), &db.owner, "p1", t0()).await.unwrap(),
+                TextJob::Waits
+            );
             assert_eq!(enqueue_old_pdfs(&state, t0()).await.unwrap(), OldPdfs { queued: count - 1, ..Default::default() });
             store_reflow(&mut *db.pool.acquire().await.unwrap(), &db.owner, "p1", Some("<p>y</p>"), "done").await.unwrap();
             assert_eq!(db.count("SELECT count(*) FROM documents WHERE id = 'p1' AND pdf_text = 'done' AND pdf_text_version = 2").await, 1);
@@ -2479,7 +2692,13 @@ mod tests {
         let outcome = run_job(&state, &Config::from_env(), &job).await;
         assert!(matches!(&outcome, Outcome::Fail(why) if why.contains("missing")));
         record(&state, &job, &outcome, 0).await.unwrap();
-        assert_eq!(db.count("SELECT count(*) FROM documents WHERE id = 'p' AND status = 'ready' AND pdf_text = 'failed' AND pdf_text_version IS NULL").await, 1);
+        assert_eq!(
+            db.count(
+                "SELECT count(*) FROM documents WHERE id = 'p' AND status = 'ready' AND pdf_text = 'failed' AND pdf_text_version IS NULL"
+            )
+            .await,
+            1
+        );
         std::fs::write(state.data_dir.join("f"), "x").unwrap();
         assert_eq!(enqueue_old_pdfs(&state, t0()).await.unwrap(), OldPdfs { queued: 1, ..Default::default() });
         let _ = std::fs::remove_dir_all(&state.data_dir);
@@ -2490,7 +2709,8 @@ mod tests {
         let db = db().await;
         let conn = &mut *db.pool.acquire().await.unwrap();
         db.run("UPDATE documents SET category = 'pdf', status = 'processing' WHERE id = 'a'").await;
-        db.run("UPDATE documents SET category = 'pdf', pdf_text = 'done', content_html = '<p>x</p>', pdf_text_version = 0 WHERE id = 'b'").await;
+        db.run("UPDATE documents SET category = 'pdf', pdf_text = 'done', content_html = '<p>x</p>', pdf_text_version = 0 WHERE id = 'b'")
+            .await;
         for (kind, doc) in [(EXTRACT_PDF, "a"), (REFLOW_PDF, "b"), (FETCH_IMAGES, "c")] {
             enqueue(conn, &db.owner, kind, doc, None, t0()).await.unwrap();
         }
@@ -2513,7 +2733,10 @@ mod tests {
         let db = db().await;
         let conn = &mut *db.pool.acquire().await.unwrap();
         db.run("UPDATE documents SET status = 'processing' WHERE id IN ('a', 'b')").await;
-        db.run("UPDATE documents SET status = 'ready', category = 'rss', content_html = '<p>feed</p>', full_text = 'pending' WHERE id = 'c'").await;
+        db.run(
+            "UPDATE documents SET status = 'ready', category = 'rss', content_html = '<p>feed</p>', full_text = 'pending' WHERE id = 'c'",
+        )
+        .await;
         for (kind, doc) in [(FETCH_ARTICLE, "a"), (READ_HTML, "b"), (FETCH_FULL_TEXT, "c")] {
             let id = enqueue(conn, &db.owner, kind, doc, None, t0()).await.unwrap();
             if kind == READ_HTML {
@@ -2601,7 +2824,10 @@ mod tests {
     #[test]
     fn the_note_of_a_pdf_with_bad_pages() {
         let note = |json: &str| serde_json::from_str::<PdfOutput>(json).unwrap().note();
-        assert_eq!(note(r#"{"title":null,"text":"a","pages":58,"failed_pages":2}"#).as_deref(), Some("2 of 58 pages gave no text or only a part of it"));
+        assert_eq!(
+            note(r#"{"title":null,"text":"a","pages":58,"failed_pages":2}"#).as_deref(),
+            Some("2 of 58 pages gave no text or only a part of it")
+        );
         assert_eq!(note(r#"{"title":null,"text":"a","pages":58,"failed_pages":0}"#), None);
         assert_eq!(note(r#"{"title":null,"text":"a"}"#), None);
     }

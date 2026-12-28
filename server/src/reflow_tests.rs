@@ -70,7 +70,10 @@ fn a_page_begins_with_a_mark_that_has_no_text() {
     let divided = html(vec![end(&format!("{} exam-", &FULL[..52])), vec![], lines(50.0, 100.0, &["ple of it that goes on.", FULL])]);
     assert!(divided.contains("example <span data-page=\"2\" data-empty=\"1\"></span><span data-page=\"3\"></span>of it that"), "{divided}");
     let with_heights = reflow(vec![end("home."), vec![]], &[842, 595], false, 10_000).unwrap().html;
-    assert!(with_heights.starts_with("<span data-page=\"1\" data-height=\"842\"></span><p>") && with_heights.ends_with("<span data-page=\"2\" data-height=\"595\" data-empty=\"1\"></span>"));
+    assert!(
+        with_heights.starts_with("<span data-page=\"1\" data-height=\"842\"></span><p>")
+            && with_heights.ends_with("<span data-page=\"2\" data-height=\"595\" data-empty=\"1\"></span>")
+    );
 }
 
 #[test]
@@ -126,7 +129,11 @@ fn rows_of_a_table_are_no_headers() {
     let page = |n: usize| {
         let row = |i: usize, shop: &str| {
             let y = 40.0 + 12.0 * i as f64;
-            vec![piece(50.0, y, 10.0, &format!("{:02} Mar", (n * 7 + i * 3) % 28 + 1)), piece(150.0, y, 10.0, shop), piece(450.0, y, 10.0, &format!("{}.{:02}", n * 37 + i * 11 + 3, (n * 13 + i) % 100))]
+            vec![
+                piece(50.0, y, 10.0, &format!("{:02} Mar", (n * 7 + i * 3) % 28 + 1)),
+                piece(150.0, y, 10.0, shop),
+                piece(450.0, y, 10.0, &format!("{}.{:02}", n * 37 + i * 11 + 3, (n * 13 + i) % 100)),
+            ]
         };
         (0..50).flat_map(|i| row(i, if i % 5 == 0 { "Corner Shop" } else { "Some Other Place" })).collect::<Vec<_>>()
     };
@@ -182,15 +189,26 @@ fn the_number_of_a_page_in_a_line() {
 fn lists() {
     let new = format!("The {}", &FULL[4..]);
     let bullets = lines(50.0, 100.0, &[&new, "home:", "• First thing", "• Second thing that", "• Third"]);
-    assert_eq!(plain_html(vec![bullets]), format!("<p>{new} home:</p><ul><li>First thing</li><li>Second thing that</li><li>Third</li></ul>"));
+    assert_eq!(
+        plain_html(vec![bullets]),
+        format!("<p>{new} home:</p><ul><li>First thing</li><li>Second thing that</li><li>Third</li></ul>")
+    );
     // An item goes on below its text.
     let mut numbers = lines(50.0, 100.0, &["3. Third", "4. Fourth thing", "", "5. Fifth"]);
     numbers.push(piece(65.0, 124.0, 10.0, "goes on"));
     assert_eq!(plain_html(vec![numbers]), "<ol start=\"3\"><li>Third</li><li>Fourth thing goes on</li><li>Fifth</li></ol>");
     // A number alone is none, and neither is one in a sentence.
-    assert_eq!(plain_html(vec![lines(50.0, 100.0, &["1. Of the parties, and what they", "do"])]), "<p>1. Of the parties, and what they do</p>");
+    assert_eq!(
+        plain_html(vec![lines(50.0, 100.0, &["1. Of the parties, and what they", "do"])]),
+        "<p>1. Of the parties, and what they do</p>"
+    );
     let year = format!("{} in", &FULL[..56]);
-    assert_eq!(plain_html(vec![lines(50.0, 100.0, &[&year, "12. That was all of it, and then it went on for a long time.", FULL])]).matches("<p>").count(), 1);
+    assert_eq!(
+        plain_html(vec![lines(50.0, 100.0, &[&year, "12. That was all of it, and then it went on for a long time.", FULL])])
+            .matches("<p>")
+            .count(),
+        1
+    );
     // Letters stay as they are.
     let letters = plain_html(vec![lines(50.0, 100.0, &["a) one", "b) two", "c) three"])]);
     assert_eq!(letters, "<p>a) one</p><p>b) two</p><p>c) three</p>");
@@ -203,12 +221,20 @@ fn lists() {
 fn headings() {
     let new = format!("The {}", &FULL[4..]);
     let body = |y: f64| lines(50.0, y, &[&new, FULL, "home."]);
-    let page = [vec![piece(50.0, 40.0, 20.0, "A Large Title"), piece(50.0, 64.0, 20.0, "On Two Lines")], body(100.0), vec![piece(50.0, 160.0, 14.0, "A section")], body(180.0)].concat();
+    let page = [
+        vec![piece(50.0, 40.0, 20.0, "A Large Title"), piece(50.0, 64.0, 20.0, "On Two Lines")],
+        body(100.0),
+        vec![piece(50.0, 160.0, 14.0, "A section")],
+        body(180.0),
+    ]
+    .concat();
     let text = plain_html(vec![page]);
     assert_eq!(text, format!("<h2>A Large Title On Two Lines</h2><p>{new} {FULL} home.</p><h3>A section</h3><p>{new} {FULL} home.</p>"));
 
     // The author is no heading.
-    let title = [vec![piece(150.0, 40.0, 20.0, "Title"), piece(160.0, 70.0, 13.0, "Ann Example"), piece(50.0, 90.0, 13.0, "First")], body(110.0)].concat();
+    let title =
+        [vec![piece(150.0, 40.0, 20.0, "Title"), piece(160.0, 70.0, 13.0, "Ann Example"), piece(50.0, 90.0, 13.0, "First")], body(110.0)]
+            .concat();
     assert!(plain_html(vec![title]).starts_with("<h2>Title</h2><p>Ann Example</p><h3>First</h3><p>The"));
 
     // In the size of the text, only with space around it and in title case.
@@ -224,7 +250,9 @@ fn headings() {
 #[test]
 fn columns_are_read_one_after_the_other() {
     let left = &FULL[..40];
-    let side = |x: f64, word: &str| -> Vec<Piece> { (0..8).map(|i| piece(x, 140.0 + 12.0 * i as f64, 10.0, &format!("{word}{i} {}", &left[4..]))).collect() };
+    let side = |x: f64, word: &str| -> Vec<Piece> {
+        (0..8).map(|i| piece(x, 140.0 + 12.0 * i as f64, 10.0, &format!("{word}{i} {}", &left[4..]))).collect()
+    };
     // In the PDF they can be line by line.
     let mut page: Vec<Piece> = side(50.0, "l").into_iter().zip(side(270.0, "r")).flat_map(|(a, b)| [a, b]).collect();
     let wide = format!("{FULL} and this line goes over both");
@@ -235,7 +263,11 @@ fn columns_are_read_one_after_the_other() {
 
     // The cells of a table do not fill their column.
     let rows = ["Oslo", "Rome", "Bern", "Kyiv", "Riga", "Baku"];
-    let table: Vec<Piece> = rows.iter().enumerate().flat_map(|(i, t)| [piece(50.0, 100.0 + 12.0 * i as f64, 10.0, t), piece(350.0, 100.0 + 12.0 * i as f64, 10.0, "1234")]).collect();
+    let table: Vec<Piece> = rows
+        .iter()
+        .enumerate()
+        .flat_map(|(i, t)| [piece(50.0, 100.0 + 12.0 * i as f64, 10.0, t), piece(350.0, 100.0 + 12.0 * i as f64, 10.0, "1234")])
+        .collect();
     assert_eq!(plain_html(vec![table]), rows.map(|t| format!("<p>{t}\u{2003}1234</p>")).concat());
 }
 
@@ -265,12 +297,17 @@ fn a_very_long_text_is_cut_and_a_scan_has_none() {
     let mut few = pages[..3].to_vec();
     few.resize(50, vec![]);
     let few = reflow(few, &[], true, 100_000).unwrap();
-    assert!(few.truncated && few.html.ends_with("home.</p>\n<span data-page=\"50\" data-last=\"1\"></span>") && !few.html.contains("empty"));
+    assert!(
+        few.truncated && few.html.ends_with("home.</p>\n<span data-page=\"50\" data-last=\"1\"></span>") && !few.html.contains("empty")
+    );
 
     assert_eq!(reflow(vec![vec![], vec![]], &[800, 800], false, 1000), None);
     assert_eq!(reflow(vec![], &[], false, 1000), None);
     // The stamp of a scanner, and dirt.
-    assert_eq!(reflow(vec![vec![piece(50.0, 780.0, 9.0, "Made with a scanner"), piece(90.0, 200.0, 9.0, "~ .")]; 4], &[], false, 1000), None);
+    assert_eq!(
+        reflow(vec![vec![piece(50.0, 780.0, 9.0, "Made with a scanner"), piece(90.0, 200.0, 9.0, "~ .")]; 4], &[], false, 1000),
+        None
+    );
 }
 
 #[test]
@@ -322,7 +359,10 @@ fn a_first_block_that_is_too_long_is_cut_too() {
 
 #[test]
 fn two_lines_with_a_gap_are_two_paragraphs() {
-    let page = vec![piece(72.0, 82.0, 12.0, "A plain text file."), piece(72.0, 110.0, 12.0, "It was made by the print system, with one line for each line.")];
+    let page = vec![
+        piece(72.0, 82.0, 12.0, "A plain text file."),
+        piece(72.0, 110.0, 12.0, "It was made by the print system, with one line for each line."),
+    ];
     assert_eq!(plain_html(vec![page]), "<p>A plain text file.</p><p>It was made by the print system, with one line for each line.</p>");
     // Double spacing is one text.
     let wide: Vec<Piece> = (0..12).map(|i| piece(50.0, 100.0 + 24.0 * i as f64, 12.0, FULL)).collect();
@@ -353,11 +393,14 @@ fn hostile_pages_take_no_long_time() {
         reflow(vec![page], &[], false, 100_000);
     });
     quick("many letters on one line", &|| {
-        let page: Vec<Piece> = (0..200_000_i64).map(|i| piece((i % 5000) as f64 * 2.8, 100.0 + (i % 7) as f64, if i % 2 == 0 { 10.0 } else { 5.0 }, "a")).collect();
+        let page: Vec<Piece> = (0..200_000_i64)
+            .map(|i| piece((i % 5000) as f64 * 2.8, 100.0 + (i % 7) as f64, if i % 2 == 0 { 10.0 } else { 5.0 }, "a"))
+            .collect();
         reflow(vec![page], &[], false, 1_000_000);
     });
     quick("many letters everywhere", &|| {
-        let page: Vec<Piece> = (0..200_000_i64).map(|i| piece((i * 7919 % 14_000) as f64, (i * 104_729 % 14_000) as f64, 10.0, "a")).collect();
+        let page: Vec<Piece> =
+            (0..200_000_i64).map(|i| piece((i * 7919 % 14_000) as f64, (i * 104_729 % 14_000) as f64, 10.0, "a")).collect();
         reflow(vec![page], &[], false, 1_000_000);
     });
     quick("many pages", &|| {
@@ -372,7 +415,11 @@ fn hostile_pages_take_no_long_time() {
 
 #[test]
 fn a_recorder_keeps_no_more_than_its_limits() {
-    let put = |r: &mut Recorder, n: usize| (0..n).for_each(|i| r.character((50.0 + 20.0 * (i % 20) as f64, 700.0 - 12.0 * (i / 20) as f64), 800.0, (10.0, 0.0), 10.0, (0.5, 0.0), "ab"));
+    let put = |r: &mut Recorder, n: usize| {
+        (0..n).for_each(|i| {
+            r.character((50.0 + 20.0 * (i % 20) as f64, 700.0 - 12.0 * (i / 20) as f64), 800.0, (10.0, 0.0), 10.0, (0.5, 0.0), "ab")
+        })
+    };
     for limits in [Limits { text: 100, pieces: 1000 }, Limits { text: 1000, pieces: 50 }] {
         let mut r = Recorder::new(limits);
         for _ in 0..2 {
@@ -410,7 +457,19 @@ fn a_letter_twice_and_a_letter_drawn_twice() {
     // "seller 100%", in a small size: two narrow letters are less than two points apart.
     let mut x = 50.0;
     let mut word = vec![];
-    for (c, w) in [("s", 0.42), ("e", 0.52), ("l", 0.24), ("l", 0.24), ("e", 0.52), ("r", 0.35), (" ", 0.2), ("1", 0.5), ("0", 0.5), ("0", 0.5), ("%", 0.8)] {
+    for (c, w) in [
+        ("s", 0.42),
+        ("e", 0.52),
+        ("l", 0.24),
+        ("l", 0.24),
+        ("e", 0.52),
+        ("r", 0.35),
+        (" ", 0.2),
+        ("1", 0.5),
+        ("0", 0.5),
+        ("0", 0.5),
+        ("%", 0.8),
+    ] {
         word.push((x, 100.0, 6.0, w, c));
         x += 6.0 * w;
     }
@@ -466,14 +525,20 @@ fn words_that_only_have_a_gap_between_them() {
 #[test]
 fn two_fonts_on_one_line() {
     // The bold words are drawn after the others, and one is a little larger.
-    let page = vec![piece(50.0, 100.0, 10.0, "The"), piece(115.0, 100.0, 10.0, "eats the green"), piece(70.0, 100.0, 11.0, "wombat"), piece(190.0, 100.2, 10.0, "leaves.")];
+    let page = vec![
+        piece(50.0, 100.0, 10.0, "The"),
+        piece(115.0, 100.0, 10.0, "eats the green"),
+        piece(70.0, 100.0, 11.0, "wombat"),
+        piece(190.0, 100.2, 10.0, "leaves."),
+    ];
     assert_eq!(plain_html(vec![page]), "<p>The wombat eats the green leaves.</p>");
 }
 
 #[test]
 fn a_large_first_letter() {
     let page = |lines: &[&str], cap: f64| {
-        let mut page: Vec<Piece> = lines.iter().enumerate().map(|(i, t)| piece(if i < 3 { 72.0 } else { 50.0 }, 100.0 + 12.0 * i as f64, 10.0, t)).collect();
+        let mut page: Vec<Piece> =
+            lines.iter().enumerate().map(|(i, t)| piece(if i < 3 { 72.0 } else { 50.0 }, 100.0 + 12.0 * i as f64, 10.0, t)).collect();
         // It is drawn last, and it stands on the third line.
         page.push(piece(50.0, 124.0, cap, "T"));
         page
@@ -487,7 +552,20 @@ fn a_large_first_letter() {
 
 /// Lines of a column from the top, each as wide as the column.
 fn column(x: f64, y: f64, count: usize, word: &str) -> Vec<Piece> {
-    (0..count).map(|i| piece(x, y + 12.0 * i as f64, 10.0, &if i == 0 { format!("The {word} runs on and on and") } else { format!("so the {word} runs on and on{}", if i + 1 == count { "." } else { "" }) })).collect()
+    (0..count)
+        .map(|i| {
+            piece(
+                x,
+                y + 12.0 * i as f64,
+                10.0,
+                &if i == 0 {
+                    format!("The {word} runs on and on and")
+                } else {
+                    format!("so the {word} runs on and on{}", if i + 1 == count { "." } else { "" })
+                },
+            )
+        })
+        .collect()
 }
 
 #[test]
@@ -524,7 +602,13 @@ fn a_table_with_sentences_in_a_column_is_read_by_rows() {
     let mut page = vec![];
     for i in 0..8 {
         let y = 100.0 + 24.0 * i as f64;
-        page.extend([piece(50.0, y, 10.0, "1111"), piece(90.0, y, 10.0, "Some Odd Animal"), piece(190.0, y, 10.0, "Leaves"), piece(250.0, y, 10.0, "Whatever it finds in the"), piece(250.0, y + 12.0, 10.0, "garden behind the old house")]);
+        page.extend([
+            piece(50.0, y, 10.0, "1111"),
+            piece(90.0, y, 10.0, "Some Odd Animal"),
+            piece(190.0, y, 10.0, "Leaves"),
+            piece(250.0, y, 10.0, "Whatever it finds in the"),
+            piece(250.0, y + 12.0, 10.0, "garden behind the old house"),
+        ]);
     }
     let html = plain_html(vec![page]);
     assert_eq!(html.matches("1111\u{2003}Some Odd Animal\u{2003}Leaves\u{2003}Whatever").count(), 8, "{html}");

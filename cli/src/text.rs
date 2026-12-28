@@ -7,7 +7,8 @@ fn is_direction(c: char) -> bool {
 
 /// The text on one line.
 pub fn one_line(text: &str) -> String {
-    let text: String = text.chars().filter(|c| !is_direction(*c)).map(|c| if c.is_control() || c.is_whitespace() { ' ' } else { c }).collect();
+    let text: String =
+        text.chars().filter(|c| !is_direction(*c)).map(|c| if c.is_control() || c.is_whitespace() { ' ' } else { c }).collect();
     text.split(' ').filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")
 }
 
@@ -32,7 +33,11 @@ pub fn reading_time(words: i64) -> String {
         return String::new();
     }
     let minutes = ((words as f64 / 230.0).round() as i64).max(1);
-    if minutes < 60 { format!("{minutes} min") } else { format!("{}h {}m", minutes / 60, minutes % 60) }
+    if minutes < 60 {
+        format!("{minutes} min")
+    } else {
+        format!("{}h {}m", minutes / 60, minutes % 60)
+    }
 }
 
 /// The stored HTML of an article as plain text. The server has cleaned the HTML, so this only has to take the tags away:
@@ -65,7 +70,10 @@ pub fn from_html(html: &str) -> String {
             // What is in these is not text.
             "script" | "style" | "template" if !closing => {
                 let end = format!("</{name}");
-                let from = rest.char_indices().map(|(i, _)| i).find(|i| rest.get(*i..*i + end.len()).is_some_and(|t| t.eq_ignore_ascii_case(&end)));
+                let from = rest
+                    .char_indices()
+                    .map(|(i, _)| i)
+                    .find(|i| rest.get(*i..*i + end.len()).is_some_and(|t| t.eq_ignore_ascii_case(&end)));
                 rest = from.map_or("", |i| after_tag(&rest[i..]));
             }
             "br" => out.new_line(1),
@@ -79,13 +87,17 @@ pub fn from_html(html: &str) -> String {
                 out.new_line(2);
                 out.pre = if closing { out.pre.saturating_sub(1) } else { out.pre + 1 };
             }
-            "p" | "div" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "ul" | "ol" | "dl" | "table" | "blockquote" | "figure" | "figcaption" | "section" | "article" | "header" | "footer" | "aside"
-            | "hr" => out.new_line(2),
+            "p" | "div" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "ul" | "ol" | "dl" | "table" | "blockquote" | "figure"
+            | "figcaption" | "section" | "article" | "header" | "footer" | "aside" | "hr" => out.new_line(2),
             _ => {}
         }
     }
     let text = lines(out.text.trim());
-    if text.is_empty() { text } else { text + "\n" }
+    if text.is_empty() {
+        text
+    } else {
+        text + "\n"
+    }
 }
 
 /// What comes after the tag at the start. A `>` in a value with quotes does not end the tag.

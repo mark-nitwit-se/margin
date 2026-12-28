@@ -27,7 +27,12 @@ async fn the_furthest_place_goes_back_only_when_the_user_says_so() {
         ("more than 1", json!({ "furthest_progress": 7 }), 0.0, 1.0),
         ("set here, with the place", json!({ "reading_progress": 0.3, "furthest_here": true }), 0.3, 0.3),
         ("the same again", json!({ "reading_progress": 0.3, "furthest_here": true }), 0.3, 0.3),
-        ("set here goes before a furthest place", json!({ "reading_progress": 0.4, "furthest_progress": 0.9, "furthest_here": true }), 0.4, 0.4),
+        (
+            "set here goes before a furthest place",
+            json!({ "reading_progress": 0.4, "furthest_progress": 0.9, "furthest_here": true }),
+            0.4,
+            0.4,
+        ),
         ("back again", json!({ "reading_progress": 0.1, "furthest_progress": 0 }), 0.1, 0.4),
         ("set here, at the place that the server has", json!({ "furthest_here": true }), 0.1, 0.1),
         ("not set here", json!({ "reading_progress": 0.2, "furthest_here": false }), 0.2, 0.2),
@@ -38,7 +43,11 @@ async fn the_furthest_place_goes_back_only_when_the_user_says_so() {
         assert_eq!((d["reading_progress"].as_f64(), d["furthest_progress"].as_f64()), (Some(place), Some(furthest)), "{name}");
         // The answer is what is stored.
         let (_, stored) = s.json(Some(&token), "GET", "/api/documents/d", json!(null)).await;
-        assert_eq!((&stored["reading_progress"], &stored["furthest_progress"]), (&d["reading_progress"], &d["furthest_progress"]), "{name}");
+        assert_eq!(
+            (&stored["reading_progress"], &stored["furthest_progress"]),
+            (&d["reading_progress"], &d["furthest_progress"]),
+            "{name}"
+        );
     }
 }
 
@@ -58,24 +67,32 @@ async fn the_migration_fills_the_furthest_place_without_a_change_for_the_sync() 
     let db = TestDb::before(17).await;
     let owner = db.owner.as_str().to_string();
     for (id, progress) in [("none", 0.0), ("some", 0.4), ("all", 1.0)] {
-        sqlx::query("INSERT INTO documents (user_id, id, title, saved_at, updated_at, reading_progress) VALUES ($1, $2, 'T', now(), now(), $3)")
-            .bind(&owner)
-            .bind(id)
-            .bind(progress)
-            .execute(&db.pool)
-            .await
-            .unwrap();
+        sqlx::query(
+            "INSERT INTO documents (user_id, id, title, saved_at, updated_at, reading_progress) VALUES ($1, $2, 'T', now(), now(), $3)",
+        )
+        .bind(&owner)
+        .bind(id)
+        .bind(progress)
+        .execute(&db.pool)
+        .await
+        .unwrap();
     }
     let numbers = async || -> Vec<(String, i64, i64)> {
         let mut all = sqlx::query_as("SELECT id, rev, content_rev FROM documents ORDER BY id").fetch_all(&db.pool).await.unwrap();
-        all.extend(sqlx::query_as::<_, (String, i64, i64)>("SELECT user_id, rev, pruned_rev FROM sync_state ORDER BY user_id").fetch_all(&db.pool).await.unwrap());
+        all.extend(
+            sqlx::query_as::<_, (String, i64, i64)>("SELECT user_id, rev, pruned_rev FROM sync_state ORDER BY user_id")
+                .fetch_all(&db.pool)
+                .await
+                .unwrap(),
+        );
         all
     };
     let before = numbers().await;
     assert!(before.len() == 4 && before.iter().all(|(_, rev, _)| *rev > 0), "{before:?}");
     crate::db::migrate(&db.pool).await.unwrap();
     assert_eq!(numbers().await, before);
-    let filled: Vec<(String, f64)> = sqlx::query_as("SELECT id, furthest_progress FROM documents ORDER BY id").fetch_all(&db.pool).await.unwrap();
+    let filled: Vec<(String, f64)> =
+        sqlx::query_as("SELECT id, furthest_progress FROM documents ORDER BY id").fetch_all(&db.pool).await.unwrap();
     assert_eq!(filled, [("all".to_string(), 1.0), ("none".to_string(), 0.0), ("some".to_string(), 0.4)]);
     // From now on a new furthest place is a change.
     db.run("UPDATE documents SET furthest_progress = 0.5 WHERE id = 'some'").await;

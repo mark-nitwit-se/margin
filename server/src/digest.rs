@@ -51,7 +51,11 @@ pub async fn get_digest(State(state): State<AppState>, user: User, Query(p): Que
     // Two requests at once, such as from two tabs, must not make two selections.
     db::lock(&mut tx, db::Lock::Digest, &user.id).await?;
     let stored: Option<(Vec<String>, Vec<String>)> =
-        sqlx::query_as("SELECT feed_ids, later_ids FROM digests WHERE user_id = $1 AND day = $2").bind(&user.id).bind(day).fetch_optional(&mut *tx).await?;
+        sqlx::query_as("SELECT feed_ids, later_ids FROM digests WHERE user_id = $1 AND day = $2")
+            .bind(&user.id)
+            .bind(day)
+            .fetch_optional(&mut *tx)
+            .await?;
     let (feed, later) = match stored {
         Some(ids) => ids,
         None => select(&mut tx, &user.id, day).await?,
@@ -126,12 +130,14 @@ mod tests {
         }
 
         async fn feed(&self, user: &str, feed: &str) {
-            sqlx::query("INSERT INTO feeds (user_id, id, url, title, created_at) VALUES ($1, $2, 'https://x.example.com/' || $2, $2, now())")
-                .bind(user)
-                .bind(feed)
-                .execute(&self.s.db.pool)
-                .await
-                .unwrap();
+            sqlx::query(
+                "INSERT INTO feeds (user_id, id, url, title, created_at) VALUES ($1, $2, 'https://x.example.com/' || $2, $2, now())",
+            )
+            .bind(user)
+            .bind(feed)
+            .execute(&self.s.db.pool)
+            .await
+            .unwrap();
         }
 
         /// Adds a document that was saved some hours ago. One with a feed is in the Feed, one without is in Later.
@@ -163,7 +169,9 @@ mod tests {
         async fn ids(&self, day: NaiveDate) -> (Vec<String>, Vec<String>) {
             let (status, v) = self.get(&day.to_string()).await;
             assert_eq!((status, &v["day"]), (200, &json!(day.to_string())), "{v}");
-            let of = |from: &str| v["items"].as_array().unwrap().iter().filter(|d| d["from"] == from).map(|d| d["id"].as_str().unwrap().to_string()).collect();
+            let of = |from: &str| {
+                v["items"].as_array().unwrap().iter().filter(|d| d["from"] == from).map(|d| d["id"].as_str().unwrap().to_string()).collect()
+            };
             (of("feed"), of("later"))
         }
     }
@@ -289,7 +297,10 @@ mod tests {
         assert_eq!(t.ids(today()).await, first);
         let v = t.get(&today().to_string()).await.1;
         let find = |id: &str| v["items"].as_array().unwrap().iter().find(|d| d["id"] == id).unwrap().clone();
-        assert_eq!((&find("g-item")["seen"], &find("f-item")["location"], &find("a-later-0")["location"]), (&json!(true), &json!("later"), &json!("archive")));
+        assert_eq!(
+            (&find("g-item")["seen"], &find("f-item")["location"], &find("a-later-0")["location"]),
+            (&json!(true), &json!("later"), &json!("archive"))
+        );
 
         // In the Trash, back again, and then deleted for good.
         let without = (first.0.clone(), first.1.iter().filter(|id| *id != "a-later-0").cloned().collect::<Vec<_>>());
@@ -351,7 +362,14 @@ mod tests {
         let t = std::sync::Arc::new(Setup::new().await);
         t.later("a", 40).await;
         let ask = || {
-            let calls: Vec<_> = (0..8).map(|_| tokio::spawn({ let t = t.clone(); async move { t.ids(today()).await } })).collect();
+            let calls: Vec<_> = (0..8)
+                .map(|_| {
+                    tokio::spawn({
+                        let t = t.clone();
+                        async move { t.ids(today()).await }
+                    })
+                })
+                .collect();
             async move {
                 let mut answers = vec![];
                 for call in calls {

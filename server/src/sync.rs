@@ -133,7 +133,8 @@ pub async fn snapshot(pool: &PgPool) -> sqlx::Result<Transaction<'static, Postgr
 }
 
 pub async fn sync(State(state): State<AppState>, user: User, Query(p): Query<SyncParams>) -> ApiResult<Json<Answer>> {
-    let rest = p.next.as_deref().map(|n| Rest::parse(n).ok_or_else(|| AppError::bad_request("This is not a page of a sync."))).transpose()?;
+    let rest =
+        p.next.as_deref().map(|n| Rest::parse(n).ok_or_else(|| AppError::bad_request("This is not a page of a sync."))).transpose()?;
     let since = rest.as_ref().map_or(p.since, |r| r.since);
     // Clients ask often, and most of the time there is nothing. That takes this one query.
     if rest.is_none() && since.is_some() {
@@ -191,7 +192,8 @@ async fn read_page(conn: &mut PgConnection, user: &UserId, mut rest: Rest, limit
 
 /// The rows of one part after `place`, in the order of `rev` and `id`. Each row has these two.
 async fn read_part(conn: &mut PgConnection, user: &UserId, part: Part, place: &Place, upto: i64, limit: i64) -> sqlx::Result<Vec<PgRow>> {
-    let changed = |t: &str| format!("WHERE {t}.user_id = $1 AND {t}.rev <= $2 AND ({t}.rev, {t}.id) > ($3, $4) ORDER BY {t}.rev, {t}.id LIMIT $5");
+    let changed =
+        |t: &str| format!("WHERE {t}.user_id = $1 AND {t}.rev <= $2 AND ({t}.rev, {t}.id) > ($3, $4) ORDER BY {t}.rev, {t}.id LIMIT $5");
     let sql = match part {
         // With the name of the table, `id` is the column. Without it, ORDER BY takes the `id` of the answer.
         Part::Deleted => "SELECT x.rev, x.kind || ':' || x.id AS id FROM sync_deleted x
@@ -321,7 +323,11 @@ pub async fn content(State(state): State<AppState>, user: User, Json(body): Json
     .fetch_all(&mut *tx)
     .await?;
     for r in rows {
-        images.entry(r.try_get("doc_id")?).or_default().push(api::DocImage { url: r.try_get("url")?, hash: r.try_get("hash")?, size: r.try_get("size")? });
+        images.entry(r.try_get("doc_id")?).or_default().push(api::DocImage {
+            url: r.try_get("url")?,
+            hash: r.try_get("hash")?,
+            size: r.try_get("size")?,
+        });
     }
     let rows = sqlx::query(
         "SELECT id, content_rev, CASE WHEN id = ANY ($3) THEN '' ELSE content_html END AS content_html, full_text, pdf_text, file_size, file_hash, category = 'pdf' AND (file_hash IS NOT NULL OR file_path IS NOT NULL) AS has_file
@@ -342,7 +348,11 @@ pub async fn content(State(state): State<AppState>, user: User, Json(body): Json
             content_html: r.try_get("content_html")?,
             full_text: r.try_get("full_text")?,
             pdf_text: r.try_get("pdf_text")?,
-            file: if r.try_get("has_file")? { Some(DocFile { size: r.try_get("file_size")?, hash: r.try_get("file_hash")? }) } else { None },
+            file: if r.try_get("has_file")? {
+                Some(DocFile { size: r.try_get("file_size")?, hash: r.try_get("file_hash")? })
+            } else {
+                None
+            },
         });
     }
     Ok(Json(Content { documents, rest }))
@@ -352,19 +362,26 @@ pub async fn content(State(state): State<AppState>, user: User, Json(body): Json
 
 /// Forgets deletions that are older than `REMEMBER_DAYS`. Returns how many.
 pub async fn prune(state: &AppState) -> sqlx::Result<u64> {
-    let users: Vec<UserId> = sqlx::query_scalar("SELECT DISTINCT user_id FROM sync_deleted WHERE deleted_at < now() - make_interval(days => $1)")
-        .bind(REMEMBER_DAYS)
-        .fetch_all(&state.db)
-        .await?;
+    let users: Vec<UserId> =
+        sqlx::query_scalar("SELECT DISTINCT user_id FROM sync_deleted WHERE deleted_at < now() - make_interval(days => $1)")
+            .bind(REMEMBER_DAYS)
+            .fetch_all(&state.db)
+            .await?;
     let mut total = 0;
     for user in users {
         let mut tx = db::change(state, &user).await?;
-        let gone: Vec<i64> = sqlx::query_scalar("DELETE FROM sync_deleted WHERE user_id = $1 AND deleted_at < now() - make_interval(days => $2) RETURNING rev")
+        let gone: Vec<i64> = sqlx::query_scalar(
+            "DELETE FROM sync_deleted WHERE user_id = $1 AND deleted_at < now() - make_interval(days => $2) RETURNING rev",
+        )
+        .bind(&user)
+        .bind(REMEMBER_DAYS)
+        .fetch_all(&mut *tx)
+        .await?;
+        sqlx::query("UPDATE sync_state SET pruned_rev = greatest(pruned_rev, $1) WHERE user_id = $2")
+            .bind(gone.iter().max())
             .bind(&user)
-            .bind(REMEMBER_DAYS)
-            .fetch_all(&mut *tx)
+            .execute(&mut *tx)
             .await?;
-        sqlx::query("UPDATE sync_state SET pruned_rev = greatest(pruned_rev, $1) WHERE user_id = $2").bind(gone.iter().max()).bind(&user).execute(&mut *tx).await?;
         tx.commit().await?;
         total += gone.len() as u64;
     }
@@ -378,7 +395,8 @@ pub async fn prune(state: &AppState) -> sqlx::Result<u64> {
 pub async fn notice_a_copy(pool: &PgPool) -> sqlx::Result<()> {
     // A restore makes a new database, which has another number. The id of the PostgreSQL installation tells two machines
     // apart, if this role may read it. That is a query of its own: PostgreSQL checks the right even in a CASE that skips it.
-    let mut this: String = sqlx::query_scalar("SELECT oid::text FROM pg_database WHERE datname = current_database()").fetch_one(pool).await?;
+    let mut this: String =
+        sqlx::query_scalar("SELECT oid::text FROM pg_database WHERE datname = current_database()").fetch_one(pool).await?;
     if sqlx::query_scalar("SELECT has_function_privilege('pg_control_system()', 'execute')").fetch_one(pool).await? {
         let machine: String = sqlx::query_scalar("SELECT system_identifier::text FROM pg_control_system()").fetch_one(pool).await?;
         this = format!("{machine}/{this}");

@@ -52,7 +52,9 @@ fn range(text: &str, start: i64, end: i64) -> Value {
 async fn a_note_of_spaces_is_no_note() {
     let t = setup().await;
     let with = |note: Value| json!({ "text": "two", "start_offset": 4, "end_offset": 7, "note": note });
-    for (note, stored) in [(json!(""), json!(null)), (json!(" \n\0 "), json!(null)), (json!(null), json!(null)), (json!(" n\n"), json!("n"))] {
+    for (note, stored) in
+        [(json!(""), json!(null)), (json!(" \n\0 "), json!(null)), (json!(null), json!(null)), (json!(" n\n"), json!("n"))]
+    {
         let h = t.make("art", with(note.clone())).await;
         assert_eq!((&h["note"], &t.row(h["id"].as_str().unwrap()).await["note"]), (&stored, &stored), "{note}");
         // An edit does the same.
@@ -69,7 +71,10 @@ async fn a_new_range() {
     let since = t.call("GET", "/api/sync", json!(null)).await.1["upto"].clone();
 
     let (status, changed) = t.call("PATCH", &path(&h), range("two\0 three", 4, 13)).await;
-    assert_eq!((status, &changed["text"], &changed["start_offset"], &changed["end_offset"]), (200, &json!("two three"), &json!(4), &json!(13)));
+    assert_eq!(
+        (status, &changed["text"], &changed["start_offset"], &changed["end_offset"]),
+        (200, &json!("two three"), &json!(4), &json!(13))
+    );
     // The rest stays.
     for field in ["id", "doc_id", "note", "color", "tags", "page", "text_page", "image", "created_at"] {
         assert_eq!(changed[field], h[field], "{field}");
@@ -83,7 +88,10 @@ async fn a_new_range() {
     both["color"] = json!("pink");
     both["add_tags"] = json!(["y"]);
     let changed = t.call("PATCH", &path(&h), both.clone()).await.1;
-    assert_eq!((&changed["text"], &changed["color"], &changed["tags"], &changed["note"]), (&json!("one"), &json!("pink"), &json!(["x", "y"]), &json!("n")));
+    assert_eq!(
+        (&changed["text"], &changed["color"], &changed["tags"], &changed["note"]),
+        (&json!("one"), &json!("pink"), &json!(["x", "y"]), &json!("n"))
+    );
     // Twice is the same.
     assert_eq!(t.call("PATCH", &path(&h), both).await.1["text"], "one");
     // And a change of something else leaves the range.
@@ -135,7 +143,8 @@ async fn a_new_range_in_a_pdf() {
 
     // The text is "one twothree".
     let h = t.make("pdf", json!({ "text": "one", "start_offset": 0, "end_offset": 3, "text_page": 1 })).await;
-    let (status, changed) = t.call("PATCH", &path(&h), json!({ "text": "three", "start_offset": 7, "end_offset": 12, "text_page": 2 })).await;
+    let (status, changed) =
+        t.call("PATCH", &path(&h), json!({ "text": "three", "start_offset": 7, "end_offset": 12, "text_page": 2 })).await;
     assert_eq!((status, &changed["text_page"], &changed["start_offset"]), (200, &json!(2), &json!(7)));
     // Two paragraphs, with the space that a client writes between them.
     assert_eq!(t.call("PATCH", &path(&h), range("two three", 4, 12)).await.1["text_page"], json!(null));
@@ -151,7 +160,10 @@ async fn a_highlight_of_an_image() {
     let t = setup().await;
     let body = json!({ "text": "A cat", "start_offset": 3, "end_offset": 3, "image": CAT, "note": "n" });
     let h = t.make("art", body.clone()).await;
-    assert_eq!((&h["image"], &h["start_offset"], &h["end_offset"], &h["text"], &h["note"]), (&json!(CAT), &json!(3), &json!(3), &json!("A cat"), &json!("n")));
+    assert_eq!(
+        (&h["image"], &h["start_offset"], &h["end_offset"], &h["text"], &h["note"]),
+        (&json!(CAT), &json!(3), &json!(3), &json!("A cat"), &json!("n"))
+    );
     for (path, list) in [("/api/documents/art/highlights", ""), ("/api/highlights", ""), ("/api/sync", "/highlights")] {
         let answer = t.call("GET", path, json!(null)).await.1;
         assert_eq!(answer.pointer(&format!("{list}/0/image")).unwrap(), CAT, "{path}");
@@ -160,12 +172,19 @@ async fn a_highlight_of_an_image() {
     let hash = || async { t.call("GET", "/api/highlights", json!(null)).await.1[0].get("image_hash").cloned() };
     assert_eq!(hash().await, Some(json!(null)));
     t.s.db.run("INSERT INTO blobs (hash, size, media_type, created_at) VALUES ('abc', 1, 'image/png', now())").await;
-    sqlx::query("INSERT INTO document_images (doc_id, user_id, url, hash) VALUES ('art', 'a', $1, 'abc')").bind(CAT).execute(&t.s.db.pool).await.unwrap();
+    sqlx::query("INSERT INTO document_images (doc_id, user_id, url, hash) VALUES ('art', 'a', $1, 'abc')")
+        .bind(CAT)
+        .execute(&t.s.db.pool)
+        .await
+        .unwrap();
     assert_eq!(hash().await, Some(json!("abc")));
 
     // The note, the colour and the tags change as those of others, and the range does not.
     let changed = t.call("PATCH", &path(&h), json!({ "color": "pink", "tags": ["x"], "note": "" })).await.1;
-    assert_eq!((&changed["color"], &changed["tags"], &changed["note"], &changed["image"]), (&json!("pink"), &json!(["x"]), &json!(null), &json!(CAT)));
+    assert_eq!(
+        (&changed["color"], &changed["tags"], &changed["note"], &changed["image"]),
+        (&json!("pink"), &json!(["x"]), &json!(null), &json!(CAT))
+    );
     assert_eq!(t.call("PATCH", &path(&h), range("one", 0, 3)).await.0, 400);
 
     let count = t.s.db.count("SELECT count(*) FROM highlights").await;
@@ -213,7 +232,16 @@ async fn how_often_it_is_reviewed() {
         assert_eq!(synced["highlights"][0]["review"], stored);
     }
     // The list of those that the review never shows.
-    let never = async || t.call("GET", "/api/highlights?review=never", json!(null)).await.1.as_array().unwrap().iter().map(|h| h["id"].clone()).collect::<Vec<_>>();
+    let never = async || {
+        t.call("GET", "/api/highlights?review=never", json!(null))
+            .await
+            .1
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|h| h["id"].clone())
+            .collect::<Vec<_>>()
+    };
     assert_eq!(never().await, Vec::<Value>::new());
     t.call("PATCH", &path(&h), json!({ "review": "never" })).await;
     assert_eq!(never().await, [id]);
@@ -222,11 +250,22 @@ async fn how_often_it_is_reviewed() {
     assert_eq!(t.call("PATCH", &path(&h), json!({ "color": "blue" })).await.1["review"], json!("rarely"));
     let before = t.row(id).await;
     for review in ["", "Often", "always"] {
-        assert_eq!(t.call("PATCH", &path(&h), json!({ "review": review, "color": "pink" })).await, (400, json!({ "error": "review must be often, normal, rarely or never" })));
+        assert_eq!(
+            t.call("PATCH", &path(&h), json!({ "review": review, "color": "pink" })).await,
+            (400, json!({ "error": "review must be often, normal, rarely or never" }))
+        );
     }
     assert_eq!(t.s.json(Some(&t.b), "PATCH", &path(&h), json!({ "review": "never" })).await.0, 404);
     assert_eq!(t.row(id).await, before);
     // A new one can have it, for the undo of a deletion.
-    assert_eq!(t.make("art", json!({ "text": "one", "start_offset": 0, "end_offset": 3, "review": "never" })).await["review"], json!("never"));
-    assert_eq!(t.call("POST", "/api/documents/art/highlights", json!({ "text": "one", "start_offset": 0, "end_offset": 3, "review": "x" })).await.0, 400);
+    assert_eq!(
+        t.make("art", json!({ "text": "one", "start_offset": 0, "end_offset": 3, "review": "never" })).await["review"],
+        json!("never")
+    );
+    assert_eq!(
+        t.call("POST", "/api/documents/art/highlights", json!({ "text": "one", "start_offset": 0, "end_offset": 3, "review": "x" }))
+            .await
+            .0,
+        400
+    );
 }

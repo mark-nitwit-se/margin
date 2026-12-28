@@ -40,7 +40,9 @@ async fn setup() -> Setup {
             "/same" => article(420, ""),
             // Bytes that are not text, as in a PDF.
             "/binary" => article(600, &"\u{1}a \u{1} ".repeat(300)).into_iter().map(|b| if b == 1 { 0xff } else { b }).collect(),
-            "/new.png" | "/old.png" => [b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n\x89PNG\r\n\x1a\n".as_slice(), path.as_bytes()].concat(),
+            "/new.png" | "/old.png" => {
+                [b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n\x89PNG\r\n\x1a\n".as_slice(), path.as_bytes()].concat()
+            }
             "/busy" => b"HTTP/1.1 503 Busy\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
             _ => b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
         }
@@ -127,7 +129,10 @@ impl Setup {
     async fn has_feed_text(&self, id: &str, state: &str) {
         let d = self.doc(id).await;
         assert_eq!((&d["full_text"], &d["status"], &d["error"]), (&json!(state), &json!("ready"), &json!(null)), "{id}");
-        assert!(d["content_html"].as_str().unwrap().starts_with("<p>short ") && d["excerpt"] == "From the feed" && d["reading_progress"] == 0.9, "{d}");
+        assert!(
+            d["content_html"].as_str().unwrap().starts_with("<p>short ") && d["excerpt"] == "From the feed" && d["reading_progress"] == 0.9,
+            "{d}"
+        );
     }
 }
 
@@ -137,7 +142,12 @@ async fn a_summary_is_replaced_by_its_page() {
     t.item("one", "/long", 20).await;
     assert_eq!(t.doc("one").await["full_text"], json!(null));
     assert_eq!((t.ask("one").await, t.ask("one").await), (json!("pending"), json!("pending")));
-    assert_eq!(t.s.db.count("SELECT count(*) FROM jobs WHERE kind = 'fetch_full_text' AND doc_id = 'one' AND user_id = 'a' AND priority = 0").await, 1);
+    assert_eq!(
+        t.s.db
+            .count("SELECT count(*) FROM jobs WHERE kind = 'fetch_full_text' AND doc_id = 'one' AND user_id = 'a' AND priority = 0")
+            .await,
+        1
+    );
     let waiting = t.doc("one").await;
     assert_eq!((&waiting["status"], &waiting["word_count"]), (&json!("ready"), &json!(20)));
     assert_eq!((t.found("zebra").await, t.found("short").await), (0, 1));
@@ -178,7 +188,14 @@ async fn a_page_that_is_not_better_is_not_used() {
         assert_eq!(t.ask(id).await, "kept");
     }
     assert_eq!(t.s.db.count(TEXT_JOBS).await, 4);
-    assert_eq!(t.s.db.count("SELECT count(*) FROM jobs WHERE doc_id = 'full' AND status = 'done' AND error = '601 words on the page, 580 in the feed'").await, 1);
+    assert_eq!(
+        t.s.db
+            .count(
+                "SELECT count(*) FROM jobs WHERE doc_id = 'full' AND status = 'done' AND error = '601 words on the page, 580 in the feed'"
+            )
+            .await,
+        1
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -336,9 +353,13 @@ async fn a_client_with_the_old_text_changes_nothing() {
     let (status, v) = t.highlight("one", true).await;
     assert_eq!((status, v["error"].as_str().unwrap().contains("full article")), (409, true));
     t.call("PATCH", "/api/documents/one", json!({ "reading_progress": 0.7, "furthest_here": true, "feed_text": true })).await;
-    t.call("PATCH", "/api/documents/one", json!({ "reading_progress": 0.8, "furthest_progress": 1.0, "feed_text": true, "note": "n" })).await;
+    t.call("PATCH", "/api/documents/one", json!({ "reading_progress": 0.8, "furthest_progress": 1.0, "feed_text": true, "note": "n" }))
+        .await;
     let d = t.doc("one").await;
-    assert_eq!((&d["reading_progress"], &d["furthest_progress"], &d["note"], &d["highlight_count"]), (&json!(0.0), &json!(0.0), &json!("n"), &json!(0)));
+    assert_eq!(
+        (&d["reading_progress"], &d["furthest_progress"], &d["note"], &d["highlight_count"]),
+        (&json!(0.0), &json!(0.0), &json!("n"), &json!(0))
+    );
     // With the new text both work.
     assert_eq!(t.highlight("one", false).await.0, 200);
     t.call("PATCH", "/api/documents/one", json!({ "reading_progress": 0.5 })).await;
@@ -366,7 +387,10 @@ async fn a_move_to_the_library_asks_and_the_images_come_after() {
     assert_eq!(t.s.db.count(IMAGE_JOBS).await, 3);
     for (id, image) in [("done", "/new.png"), ("kept", "/old.png"), ("failed", "/old.png")] {
         let d = t.doc(id).await;
-        assert_eq!((&d["full_text"], &d["images"][0]["url"], d["images"].as_array().unwrap().len()), (&json!(id), &json!(format!("{}{image}", t.site)), 1));
+        assert_eq!(
+            (&d["full_text"], &d["images"][0]["url"], d["images"].as_array().unwrap().len()),
+            (&json!(id), &json!(format!("{}{image}", t.site)), 1)
+        );
     }
     for to in ["feed", "archive"] {
         t.move_to("done", to).await;
@@ -378,7 +402,10 @@ async fn a_move_to_the_library_asks_and_the_images_come_after() {
     t.call("POST", "/api/documents/failed/full-text?retry=true", json!(null)).await;
     t.work().await;
     let d = t.doc("failed").await;
-    assert_eq!((&d["full_text"], &d["images"][0]["url"], d["images"].as_array().unwrap().len()), (&json!("done"), &json!(format!("{}/new.png", t.site)), 1));
+    assert_eq!(
+        (&d["full_text"], &d["images"][0]["url"], d["images"].as_array().unwrap().len()),
+        (&json!("done"), &json!(format!("{}/new.png", t.site)), 1)
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -389,7 +416,10 @@ async fn a_bulk_move_has_a_low_priority() {
     t.item("marked", "/long", 20).await;
     t.highlight("marked", true).await;
     assert_eq!(t.call("POST", "/api/documents/bulk-move", json!({ "from": "feed", "to": "archive" })).await["moved"], 3);
-    assert_eq!(t.s.db.count("SELECT count(*) FROM jobs WHERE kind = 'fetch_full_text' AND doc_id IN ('one', 'two') AND priority = 10").await, 2);
+    assert_eq!(
+        t.s.db.count("SELECT count(*) FROM jobs WHERE kind = 'fetch_full_text' AND doc_id IN ('one', 'two') AND priority = 10").await,
+        2
+    );
     // This one keeps its text, so its images do not have to wait.
     assert_eq!(t.s.db.count("SELECT count(*) FROM jobs WHERE kind = 'fetch_images' AND doc_id = 'marked' AND priority = 12").await, 1);
     assert_eq!(t.s.db.count("SELECT count(*) FROM jobs").await, 3);
@@ -443,5 +473,10 @@ async fn nothing_waits_for_ever_after_a_restart() {
         assert_eq!(t.doc(id).await["full_text"], state, "{id}");
     }
     let owner = UserId::from("a");
-    assert_eq!(full_text::ask(&mut t.s.db.pool.acquire().await.unwrap(), &owner, &["lost".into()], Some("failed"), 0, chrono::Utc::now()).await.unwrap(), 1);
+    assert_eq!(
+        full_text::ask(&mut t.s.db.pool.acquire().await.unwrap(), &owner, &["lost".into()], Some("failed"), 0, chrono::Utc::now())
+            .await
+            .unwrap(),
+        1
+    );
 }

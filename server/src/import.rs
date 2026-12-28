@@ -124,7 +124,18 @@ pub struct Item {
 
 impl Item {
     fn new(url: String) -> Self {
-        Item { url, title: None, tags: vec![], note: None, saved_at: None, place: Place::Unread, image: None, source_id: None, progress: None, seen: None }
+        Item {
+            url,
+            title: None,
+            tags: vec![],
+            note: None,
+            saved_at: None,
+            place: Place::Unread,
+            image: None,
+            source_id: None,
+            progress: None,
+            seen: None,
+        }
     }
 }
 
@@ -220,7 +231,9 @@ fn parse_text(text: &str, filename: &str, out: &mut Parsed, seen: &mut HashSet<S
         parse_opml(text, out);
         return Ok(Format::Opml);
     }
-    if head.trim_start().starts_with('<') && (head.contains("<html") || head.contains("<!doctype") || head.contains("<a ") || head.contains("<dl")) {
+    if head.trim_start().starts_with('<')
+        && (head.contains("<html") || head.contains("<!doctype") || head.contains("<a ") || head.contains("<dl"))
+    {
         let pocket = head.contains("pocket export") || head.contains("time_added");
         let n = parse_html_links(text, out, seen);
         if n == 0 && out.invalid == 0 {
@@ -246,7 +259,8 @@ pub enum ContentKind {
 }
 
 /// Says that a ZIP with content came without its list of links.
-pub const CONTENT_ALONE: &str = "This ZIP file has the content of a Readwise Reader export. Choose it together with the CSV export of Readwise Reader.";
+pub const CONTENT_ALONE: &str =
+    "This ZIP file has the content of a Readwise Reader export. Choose it together with the CSV export of Readwise Reader.";
 
 /// The id and the kind of an entry in the content ZIP of Readwise Reader: `Library/<title> (<id>).html`, or `.pdf`.
 /// Anything else, such as an EPUB file, gives nothing.
@@ -310,7 +324,12 @@ fn parse_zip(bytes: &[u8], max_total: u64) -> Result<Parsed, String> {
         }
         let Ok(name) = entry.name().map(|n| n.to_lowercase()) else { continue };
         // Pocket puts the highlights in annotations/*.json. Margin reads only the lists of links.
-        if !(name.ends_with(".csv") || name.ends_with(".html") || name.ends_with(".htm") || name.ends_with(".opml") || name.ends_with(".txt")) {
+        if !(name.ends_with(".csv")
+            || name.ends_with(".html")
+            || name.ends_with(".htm")
+            || name.ends_with(".opml")
+            || name.ends_with(".txt"))
+        {
             continue;
         }
         if name.starts_with("__macosx/") || name.rsplit('/').next().is_some_and(|n| n.starts_with("._")) {
@@ -373,7 +392,11 @@ fn get<'a>(rec: &'a csv::StringRecord, i: Option<usize>) -> &'a str {
 /// The same for a cell with text. Margin puts a mark before a text that a spreadsheet would run as a formula. In the file
 /// of another app, such a mark belongs to the text.
 fn get_text(rec: &csv::StringRecord, i: Option<usize>, format: Format) -> String {
-    if format == Format::Margin { exports::read_text_cell(get(rec, i)) } else { get(rec, i).to_string() }
+    if format == Format::Margin {
+        exports::read_text_cell(get(rec, i))
+    } else {
+        get(rec, i).to_string()
+    }
 }
 
 fn opt(s: &str) -> Option<String> {
@@ -383,14 +406,21 @@ fn opt(s: &str) -> Option<String> {
 /// True if the first line is the header of the CSV that Margin exports.
 fn is_margin_csv(text: &str) -> bool {
     let first = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
-    let names = [',', ';', '\t'].map(|separator| Cols { names: first.split(separator).map(|name| norm_header(name.trim().trim_matches('"'))).collect() });
+    let names = [',', ';', '\t']
+        .map(|separator| Cols { names: first.split(separator).map(|name| norm_header(name.trim().trim_matches('"'))).collect() });
     names.iter().any(Cols::is_margin)
 }
 
 /// Reads a CSV file with a column of addresses. Returns `None` when the text is not such a file.
 fn parse_csv(text: &str, out: &mut Parsed, seen: &mut HashSet<String>) -> Option<Format> {
     let first = text.lines().find(|l| !l.trim().is_empty())?;
-    let delim = if first.matches('\t').count() > first.matches(',').count() { b'\t' } else if first.matches(';').count() > first.matches(',').count() { b';' } else { b',' };
+    let delim = if first.matches('\t').count() > first.matches(',').count() {
+        b'\t'
+    } else if first.matches(';').count() > first.matches(',').count() {
+        b';'
+    } else {
+        b','
+    };
     let mut rdr = csv::ReaderBuilder::new().delimiter(delim).flexible(true).has_headers(true).from_reader(text.as_bytes());
     let cols = Cols { names: rdr.headers().ok()?.iter().map(norm_header).collect() };
     let url = cols.find(&["url", "link", "href", "address", "uri"])?;
@@ -412,7 +442,8 @@ fn parse_csv(text: &str, out: &mut Parsed, seen: &mut HashSet<String>) -> Option
     let title = cols.find(&["title", "name"]);
     let tags = cols.find(&["tags", "document tags", "tag", "labels"]);
     let note = cols.find(&["note", "notes", "description", "comment"]);
-    let date = cols.find(&["time added", "saved date", "saved", "saved at", "created", "created at", "date", "timestamp", "added", "date added"]);
+    let date =
+        cols.find(&["time added", "saved date", "saved", "saved at", "created", "created at", "date", "timestamp", "added", "date added"]);
     let place = cols.find(&["location", "status", "folder", "state"]);
     let image = cols.find(&["cover", "image", "image url"]);
     let selection = cols.find(&["selection"]);
@@ -420,7 +451,8 @@ fn parse_csv(text: &str, out: &mut Parsed, seen: &mut HashSet<String>) -> Option
     let favorite = cols.find(&["favorite", "starred", "favourite"]);
     // Only Readwise Reader and Margin have these. The same words in another file can mean something else.
     let own = |name: &str, known: &[Format]| if known.contains(&format) { cols.find(&[name]) } else { None };
-    let (progress, seen_flag) = (own("reading progress", &[Format::Readwise, Format::Margin]), own("seen", &[Format::Readwise, Format::Margin]));
+    let (progress, seen_flag) =
+        (own("reading progress", &[Format::Readwise, Format::Margin]), own("seen", &[Format::Readwise, Format::Margin]));
     // The id leads to the content ZIP, which only Readwise Reader has.
     let source_id = own("id", &[Format::Readwise]);
 
@@ -940,7 +972,10 @@ mod tests {
             z.start_file("part_000000.csv", o).unwrap();
             z.write_all(b"title,url,time_added,tags,status\nA,https://z.example.com/a,1700000000,,unread\n").unwrap();
             z.start_file("part_000001.csv", o).unwrap();
-            z.write_all(b"title,url,time_added,tags,status\nB,https://z.example.com/b,1700000000,x,archive\nA,https://z.example.com/a,1,,unread\n").unwrap();
+            z.write_all(
+                b"title,url,time_added,tags,status\nB,https://z.example.com/b,1700000000,x,archive\nA,https://z.example.com/a,1,,unread\n",
+            )
+            .unwrap();
             z.start_file("annotations/part_000000.json", o).unwrap();
             z.write_all(b"[]").unwrap();
             z.start_file("__MACOSX/._part_000000.csv", o).unwrap();
@@ -960,7 +995,8 @@ mod tests {
         let mut buf = std::io::Cursor::new(vec![]);
         {
             let mut z = zip::ZipWriter::new(&mut buf);
-            let o: zip::write::SimpleFileOptions = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+            let o: zip::write::SimpleFileOptions =
+                zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
             z.start_file("big.csv", o).unwrap();
             let chunk = vec![b'a'; 1024 * 1024];
             for _ in 0..4 {
@@ -1088,7 +1124,10 @@ mod tests {
         assert_eq!(r.format, Some(Format::Readwise));
         assert_eq!((r.items.len(), r.ignored, r.duplicates, r.invalid), (4, 2, 1, 1));
         let a = &r.items[0];
-        assert_eq!((a.source_id.as_deref(), a.progress, a.seen), (Some("01jj2ee77j04atdj5pccdzq6dn"), Some(0.9095582025220608), Some(true)));
+        assert_eq!(
+            (a.source_id.as_deref(), a.progress, a.seen),
+            (Some("01jj2ee77j04atdj5pccdzq6dn"), Some(0.9095582025220608), Some(true))
+        );
         assert_eq!((a.tags.join(" "), a.place), ("strategy engineering".into(), Place::Archive));
         assert_eq!(a.saved_at.unwrap().to_rfc3339(), "2025-01-20T18:08:46.321+00:00");
         assert_eq!((r.items[1].progress, r.items[1].seen), (Some(0.0), Some(false)));

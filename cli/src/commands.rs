@@ -35,12 +35,16 @@ pub fn run(args: &Parsed) -> Result<(), Fail> {
     let found = if args.command.name == "organize set" { Some(organize::body(args)?) } else { None };
     let job = if args.command.name == "organize run" { Some(organize_run::Job::new(args, config_file().as_deref())?) } else { None };
     let query: Vec<(&str, &str)> = query.iter().map(|(k, v)| (*k, v.as_str())).collect();
-    let Config { server, token, source, open_file, new_server } = config::resolve(args.get("--server"), args.get("--token-file"), &env, config_file().as_deref()).map_err(Fail::Error)?;
+    let Config { server, token, source, open_file, new_server } =
+        config::resolve(args.get("--server"), args.get("--token-file"), &env, config_file().as_deref()).map_err(Fail::Error)?;
     if let Some(warning) = config::warning(&server).filter(|_| new_server) {
         say(&warning);
     }
     if let Some(path) = open_file {
-        say(&format!("Warning: others on this computer can read the token in {0}. To stop that: chmod 600 {0}", one_line(&path.display().to_string())));
+        say(&format!(
+            "Warning: others on this computer can read the token in {0}. To stop that: chmod 600 {0}",
+            one_line(&path.display().to_string())
+        ));
     }
     let client = Client::new(server, token, source, args.has("--verbose"))?;
     match args.command.name {
@@ -50,7 +54,11 @@ pub fn run(args: &Parsed) -> Result<(), Fail> {
         "highlights" => highlights(args, &client),
         "export" => export::run(args, &client, &query),
         "tags" => rows(args, &client, "tags", |t| format!("{:>6}  {}", number(t, "count"), field(t, "name"))),
-        "topics" => rows(args, &client, "topics", |t| format!("{:>6}  {:<7}  {}  {}", number(t, "count"), field(t, "made_by"), field(t, "name"), field(t, "description")).trim_end().to_string()),
+        "topics" => rows(args, &client, "topics", |t| {
+            format!("{:>6}  {:<7}  {}  {}", number(t, "count"), field(t, "made_by"), field(t, "name"), field(t, "description"))
+                .trim_end()
+                .to_string()
+        }),
         "topics add" => organize::add_topic(args, &client),
         "organize next" => organize::next(args, &client),
         "organize run" => job.expect("made above").run(&client),
@@ -59,7 +67,13 @@ pub fn run(args: &Parsed) -> Result<(), Fail> {
         "views" => rows(args, &client, "views", |v| format!("{}\n    {}", field(v, "name"), field(v, "query"))),
         "feeds" => rows(args, &client, "feeds", |f| {
             let error = field(f, "last_error");
-            format!("{:>6}  {}  {}{}", number(f, "unseen"), field(f, "title"), dim(&field(f, "url")), if error.is_empty() { String::new() } else { format!("  ({error})") })
+            format!(
+                "{:>6}  {}  {}{}",
+                number(f, "unseen"),
+                field(f, "title"),
+                dim(&field(f, "url")),
+                if error.is_empty() { String::new() } else { format!("  ({error})") }
+            )
         }),
         name => unreachable!("{name} is in the table and not here"),
     }
@@ -71,7 +85,9 @@ fn list_query(args: &Parsed) -> Result<Vec<(&'static str, String)>, Fail> {
     if matches!(args.command.name, "list" | "export") {
         let place = args.one_of("--in", if args.command.name == "export" { &EXPORT_FROM } else { &LOCATIONS }).map_err(Fail::Usage)?;
         let sort = args.one_of("--sort", &SORTS).map_err(Fail::Usage)?;
-        for (name, value) in [("location", place), ("tag", args.get("--tag")), ("filter", args.get("--filter")), ("q", args.get("--search")), ("sort", sort)] {
+        for (name, value) in
+            [("location", place), ("tag", args.get("--tag")), ("filter", args.get("--filter")), ("q", args.get("--search")), ("sort", sort)]
+        {
             query.extend(value.map(|v| (name, v.to_string())));
         }
     }
@@ -101,12 +117,20 @@ fn short_id(row: &Value) -> String {
 
 fn dim(text: &str) -> String {
     let colour = std::io::stdout().is_terminal() && env("NO_COLOR").is_none() && env("TERM").as_deref() != Some("dumb");
-    if colour && !text.is_empty() { format!("\x1b[2m{text}\x1b[0m") } else { text.to_string() }
+    if colour && !text.is_empty() {
+        format!("\x1b[2m{text}\x1b[0m")
+    } else {
+        text.to_string()
+    }
 }
 
 pub fn title(row: &Value) -> String {
     let title = field(row, "title");
-    if title.is_empty() { "Untitled".into() } else { title }
+    if title.is_empty() {
+        "Untitled".into()
+    } else {
+        title
+    }
 }
 
 // ---------------------------------------------------------------- login
@@ -119,7 +143,8 @@ fn ask(question: &str) -> Result<String, Fail> {
 }
 
 fn login(args: &Parsed) -> Result<(), Fail> {
-    let path = config_file().ok_or_else(|| Fail::Error("There is no folder for the settings of this user. Set MARGIN_CONFIG_DIR.".into()))?;
+    let path =
+        config_file().ok_or_else(|| Fail::Error("There is no folder for the settings of this user. Set MARGIN_CONFIG_DIR.".into()))?;
     let terminal = std::io::stdin().is_terminal();
     let server = match args.get("--server").map(str::to_string).or_else(|| env("MARGIN_SERVER")) {
         Some(server) => server,
@@ -134,7 +159,8 @@ fn login(args: &Parsed) -> Result<(), Fail> {
     let token = match args.get("--token-file") {
         Some(file) => Token::read(file),
         None if terminal => {
-            let read = rpassword::prompt_password("API token (it does not show): ").map_err(|e| Fail::Error(format!("Cannot read the token: {e}")))?;
+            let read = rpassword::prompt_password("API token (it does not show): ")
+                .map_err(|e| Fail::Error(format!("Cannot read the token: {e}")))?;
             Token::new(&read)
         }
         None => Token::new(&ask("")?),
@@ -143,7 +169,8 @@ fn login(args: &Parsed) -> Result<(), Fail> {
     let client = Client::new(server.clone(), token.clone(), source, args.has("--verbose"))?;
     client.about()?;
     let (name, scope) = client.token()?;
-    config::write_file(&path, &server, &token).map_err(|e| Fail::Error(format!("Cannot write {}: {e}", one_line(&path.display().to_string()))))?;
+    config::write_file(&path, &server, &token)
+        .map_err(|e| Fail::Error(format!("Cannot write {}: {e}", one_line(&path.display().to_string()))))?;
     let can = match scope.as_str() {
         "add" => "It can only add links and pages.",
         "read" => "It can add links and pages, and read the library.",
@@ -156,7 +183,10 @@ fn login(args: &Parsed) -> Result<(), Fail> {
 fn logout() -> Result<(), Fail> {
     let Some(path) = config_file().filter(|p| p.exists()) else { return print("Nothing is stored.\n") };
     std::fs::remove_file(&path).map_err(|e| Fail::Error(format!("Cannot delete {}: {e}", one_line(&path.display().to_string()))))?;
-    print(&format!("Deleted {}\nThe token still works. You can revoke it in Settings → API tokens.\n", one_line(&path.display().to_string())))
+    print(&format!(
+        "Deleted {}\nThe token still works. You can revoke it in Settings → API tokens.\n",
+        one_line(&path.display().to_string())
+    ))
 }
 
 // ---------------------------------------------------------------- save
@@ -177,7 +207,8 @@ fn save(args: &Parsed, client: &Client) -> Result<(), Fail> {
             continue;
         }
         let mut text = vec![];
-        std::io::Read::read_to_end(&mut std::io::stdin().lock(), &mut text).map_err(|e| Fail::Error(format!("Cannot read the input: {e}")))?;
+        std::io::Read::read_to_end(&mut std::io::stdin().lock(), &mut text)
+            .map_err(|e| Fail::Error(format!("Cannot read the input: {e}")))?;
         let text = String::from_utf8(text).map_err(|_| Fail::Error("The input is not text in UTF-8.".into()))?;
         links.extend(text.trim_start_matches('\u{feff}').lines().map(|l| l.trim().to_string()));
     }
@@ -219,7 +250,9 @@ fn save(args: &Parsed, client: &Client) -> Result<(), Fail> {
                 failed = true;
                 None
             }
-            Err(Trouble::TooMany(text, minutes)) if waits < WAITS && waits_in_a_row < WAITS_IN_A_ROW && minutes <= LONGEST_WAIT && !args.has("--no-wait") => {
+            Err(Trouble::TooMany(text, minutes))
+                if waits < WAITS && waits_in_a_row < WAITS_IN_A_ROW && minutes <= LONGEST_WAIT && !args.has("--no-wait") =>
+            {
                 waits += 1;
                 waits_in_a_row += 1;
                 let left = links.len() - i;
@@ -238,14 +271,20 @@ fn save(args: &Parsed, client: &Client) -> Result<(), Fail> {
         waits = 0;
         i += 1;
     }
-    if failed { Err(Fail::Said) } else { Ok(()) }
+    if failed {
+        Err(Fail::Said)
+    } else {
+        Ok(())
+    }
 }
 
 // ---------------------------------------------------------------- reading
 
 /// The number of a flag, from 1 on.
 pub fn count(args: &Parsed, name: &str) -> Result<Option<usize>, Fail> {
-    args.get(name).map(|n| n.parse().ok().filter(|n| *n > 0).ok_or_else(|| Fail::Usage(format!("{name} needs a number from 1 on.")))).transpose()
+    args.get(name)
+        .map(|n| n.parse().ok().filter(|n| *n > 0).ok_or_else(|| Fail::Usage(format!("{name} needs a number from 1 on."))))
+        .transpose()
 }
 
 fn list(args: &Parsed, client: &Client, query: &[(&str, &str)]) -> Result<(), Fail> {
@@ -309,11 +348,16 @@ pub fn whole_id(client: &Client, id: &str) -> Result<String, Fail> {
         })?;
     }
     match found.as_slice() {
-        [] => Err(Fail::Error(format!("No document has an id that starts with {id}. For one in the Trash, use its whole id: margin list --in trash --json"))),
+        [] => Err(Fail::Error(format!(
+            "No document has an id that starts with {id}. For one in the Trash, use its whole id: margin list --in trash --json"
+        ))),
         [one] => Ok(one["id"].as_str().unwrap_or_default().into()),
         several => {
             let lines: String = several.iter().map(|d| format!("\n  {}  {}", field(d, "id"), title(d))).collect();
-            Err(Fail::Error(format!("More than one document has an id that starts with {id}:{lines}{}", if more { "\n  and more" } else { "" })))
+            Err(Fail::Error(format!(
+                "More than one document has an id that starts with {id}:{lines}{}",
+                if more { "\n  and more" } else { "" }
+            )))
         }
     }
 }
@@ -398,7 +442,11 @@ fn highlight_text(h: &Value) -> String {
     }
     let page = h["page"].as_i64().or(h["text_page"].as_i64()).map(|p| format!("p. {p}")).unwrap_or_default();
     let tags = one_line(&strings(&h["tags"]).join(", "));
-    let source = if h["doc_title"].is_string() { format!("{} ({})", field(h, "doc_title"), field(h, "doc_id").chars().take(8).collect::<String>()) } else { String::new() };
+    let source = if h["doc_title"].is_string() {
+        format!("{} ({})", field(h, "doc_title"), field(h, "doc_id").chars().take(8).collect::<String>())
+    } else {
+        String::new()
+    };
     let last: Vec<String> = [source, page, tags].into_iter().filter(|p| !p.is_empty()).collect();
     if !last.is_empty() {
         out += &(dim(&last.join(" · ")) + "\n");

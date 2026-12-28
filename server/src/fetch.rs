@@ -56,11 +56,19 @@ impl std::fmt::Display for Unusable {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Unusable::PageTooLarge => write!(f, "This page is too large. Margin reads pages up to {} MB.", MAX_PAGE / (1024 * 1024)),
-            Unusable::FeedTooLarge => write!(f, "What is at this address is too large for a feed. Margin reads feeds up to {} MB.", MAX_FEED / (1024 * 1024)),
-            Unusable::PdfTooLarge => write!(f, "This PDF is larger than {} MB, so Margin does not fetch it. Download it yourself and upload the file.", MAX_PDF / (1024 * 1024)),
+            Unusable::FeedTooLarge => {
+                write!(f, "What is at this address is too large for a feed. Margin reads feeds up to {} MB.", MAX_FEED / (1024 * 1024))
+            }
+            Unusable::PdfTooLarge => write!(
+                f,
+                "This PDF is larger than {} MB, so Margin does not fetch it. Download it yourself and upload the file.",
+                MAX_PDF / (1024 * 1024)
+            ),
             Unusable::NoPage => f.write_str("This address is a file that Margin cannot read. It reads web pages and PDFs."),
             Unusable::TooSlow => f.write_str("The site took too long to answer."),
-            Unusable::PdfTooSlow => f.write_str("The site sent this PDF too slowly, so Margin stopped. Download it yourself and upload the file."),
+            Unusable::PdfTooSlow => {
+                f.write_str("The site sent this PDF too slowly, so Margin stopped. Download it yourself and upload the file.")
+            }
             Unusable::NoSpace => f.write_str("Margin did not fetch this PDF, because the disk of the server is almost full."),
             Unusable::Broken => f.write_str("Margin could not store the PDF."),
         }
@@ -189,7 +197,11 @@ pub async fn fetch(http: &Fetcher, url: &str) -> Result<Fetched> {
         let mut resp = timeout_at(page_end, request.send()).await.map_err(|_| Unusable::TooSlow)?.context("request failed")?;
         resp = resp.error_for_status().context("the site returned an error")?;
         let final_url = resp.url().to_string();
-        let says_pdf = resp.headers().get("content-type").and_then(|t| t.to_str().ok()).is_some_and(|t| t.to_ascii_lowercase().starts_with(blobs::PDF));
+        let says_pdf = resp
+            .headers()
+            .get("content-type")
+            .and_then(|t| t.to_str().ok())
+            .is_some_and(|t| t.to_ascii_lowercase().starts_with(blobs::PDF));
         let mut bytes = vec![];
         let mut known = false;
         loop {
@@ -203,7 +215,10 @@ pub async fn fetch(http: &Fetcher, url: &str) -> Result<Fetched> {
                 // Readers accept something before the start of a PDF. What only says that it is a PDF is often a page with an error.
                 let later = || bytes.windows(5).take(1024).any(|w| w == b"%PDF-");
                 if is_pdf(&bytes) || (says_pdf && later()) {
-                    return Ok(Fetched { url: final_url, body: Body::Pdf(PdfAnswer { head: bytes, rest: resp, until: started + PDF_TIME }) });
+                    return Ok(Fetched {
+                        url: final_url,
+                        body: Body::Pdf(PdfAnswer { head: bytes, rest: resp, until: started + PDF_TIME }),
+                    });
                 }
                 if is_binary(&bytes) {
                     return Err(Unusable::NoPage.into());

@@ -132,7 +132,10 @@ impl Addresses {
             Archive::Today => (base.as_ref().unwrap_or(page).join("/").unwrap_or_else(|_| page.clone()), None),
             Archive::Wayback => {
                 let time: String = parts(page).map_or("", |(time, _)| time).chars().take_while(char::is_ascii_digit).collect();
-                (base.and_then(|base| unwrapped(&base)).unwrap_or_else(|| original.clone()), Some(format!("{}/web/{time}im_/", page.origin().ascii_serialization())))
+                (
+                    base.and_then(|base| unwrapped(&base)).unwrap_or_else(|| original.clone()),
+                    Some(format!("{}/web/{time}im_/", page.origin().ascii_serialization())),
+                )
             }
         };
         Addresses { page: page.clone(), base, images, left: MOST_ADDED }
@@ -275,7 +278,8 @@ pub fn read(html: &str, address: &str) -> Page {
     let doc = Document::from(html);
     // Only the direct children: a selector such as `head link` walks up from every link of the page, which takes minutes in a deep one.
     let head = doc.head().map(|head| head.element_children()).unwrap_or_default();
-    let base = head.iter().filter(|node| node.has_name("base")).find_map(|base| base.attr("href")).and_then(|href| page.join(href.trim()).ok());
+    let base =
+        head.iter().filter(|node| node.has_name("base")).find_map(|base| base.attr("href")).and_then(|href| page.join(href.trim()).ok());
     match archive {
         Archive::Today => {
             let content = doc.select("#CONTENT").first();
@@ -291,10 +295,16 @@ pub fn read(html: &str, address: &str) -> Page {
                 original_in(&page.join(link.attr("href")?.trim()).ok()?)
             };
             let field = || original(doc.select("#HEADER").first().select("input[name=\"q\"]").first().attr("value")?.trim());
-            let Some(original) = original_in(&page).or_else(|| link("canonical")).or_else(|| link("bookmark")).or_else(field) else { return Page::Other };
+            let Some(original) = original_in(&page).or_else(|| link("canonical")).or_else(|| link("bookmark")).or_else(field) else {
+                return Page::Other;
+            };
             content.select("link, meta, base, script").remove();
             let title = head.iter().find(|node| node.has_name("title")).map(|title| title.text()).unwrap_or_default();
-            let copy = Document::from(format!("<!DOCTYPE html><html><head><title>{}</title></head><body>{}</body></html>", escape(title.trim()), content.inner_html()));
+            let copy = Document::from(format!(
+                "<!DOCTYPE html><html><head><title>{}</title></head><body>{}</body></html>",
+                escape(title.trim()),
+                content.inner_html()
+            ));
             Addresses::new(archive, &page, &original, base).rewrite(&copy);
             Page::Copy { original: original.into(), html: copy.html().into() }
         }
@@ -367,7 +377,15 @@ pub mod tests {
             assert_eq!(original_in(&Url::parse(address).unwrap()).map(String::from).as_deref(), want, "{address}");
         }
         assert_eq!(original(&format!("https://e.example.com/{}", "a".repeat(LONGEST))), None);
-        for (address, is) in [(SHORT, true), ("https://archive.ph./kEUja", true), ("https://web.archive.org./x", true), ("http://web.archive.org/x", true), ("https://archive.org/details/x", false), ("https://example.com/https://archive.ph/x", false), ("x", false)] {
+        for (address, is) in [
+            (SHORT, true),
+            ("https://archive.ph./kEUja", true),
+            ("https://web.archive.org./x", true),
+            ("http://web.archive.org/x", true),
+            ("https://archive.org/details/x", false),
+            ("https://example.com/https://archive.ph/x", false),
+            ("x", false),
+        ] {
             assert_eq!(is_archive(address), is, "{address}");
         }
     }
@@ -383,10 +401,12 @@ pub mod tests {
 
     #[test]
     fn the_original_in_a_page() {
-        let without = |parts: &[&str]| parts.iter().fold(PAGE.to_string(), |html, part| {
-            assert!(html.contains(part), "{part}");
-            html.replace(part, "x")
-        });
+        let without = |parts: &[&str]| {
+            parts.iter().fold(PAGE.to_string(), |html, part| {
+                assert!(html.contains(part), "{part}");
+                html.replace(part, "x")
+            })
+        };
         let (canonical, bookmark, field) = ("rel=\"canonical\"", "rel=\"bookmark\"", "name=\"q\"");
         for html in [PAGE.to_string(), without(&[canonical]), without(&[canonical, bookmark])] {
             assert_eq!(copy(&html, SHORT).0, ORIGINAL);
@@ -401,11 +421,19 @@ pub mod tests {
         let foreign = PAGE.replace("https://archive.ph/2021.09.18-121758/", "");
         assert_eq!(copy(&foreign.replace("rel=\"bookmark\"", "x"), SHORT).0, ORIGINAL, "from the field");
         // What is in the archived page does not count.
-        let inside = without(&[canonical, bookmark, field]).replace("<link><meta>", "<link rel=\"canonical\" href=\"/2021/https://evil.example.com/\"><input name=\"q\" value=\"https://evil.example.com/\">");
+        let inside = without(&[canonical, bookmark, field]).replace(
+            "<link><meta>",
+            "<link rel=\"canonical\" href=\"/2021/https://evil.example.com/\"><input name=\"q\" value=\"https://evil.example.com/\">",
+        );
         assert!(inside.contains("evil"));
         assert_eq!(read(&inside, SHORT), Page::Other);
         // Originals that cannot be one.
-        for bad in ["ftp://journal.example.com/a", "https://archive.is/abcde", "https://web.archive.org/web/2020/https://e.example.com/", "nothing"] {
+        for bad in [
+            "ftp://journal.example.com/a",
+            "https://archive.is/abcde",
+            "https://web.archive.org/web/2020/https://e.example.com/",
+            "nothing",
+        ] {
             assert_eq!(read(&PAGE.replace(ORIGINAL, bad), SHORT), Page::Other, "{bad}");
         }
     }
@@ -413,7 +441,20 @@ pub mod tests {
     #[test]
     fn only_the_archived_page_stays() {
         let (original, html) = copy(PAGE, SHORT);
-        for gone in ["archive.today webpage capture", "All snapshots", "og:", "twitter:", "article:", "canonical", "<base", "scr.png", "archive.ph/o/", "2021-09-18", "<script", "itemtype"] {
+        for gone in [
+            "archive.today webpage capture",
+            "All snapshots",
+            "og:",
+            "twitter:",
+            "article:",
+            "canonical",
+            "<base",
+            "scr.png",
+            "archive.ph/o/",
+            "2021-09-18",
+            "<script",
+            "itemtype",
+        ] {
             assert!(PAGE.contains(gone) && !html.contains(gone), "{gone} in {html}");
         }
         assert!(html.contains("<title>Reading a tide table &amp; a chart</title>"), "{html}");
@@ -422,7 +463,10 @@ pub mod tests {
         assert_eq!((page.title.as_str(), page.site_name.as_deref()), ("Reading a tide table & a chart", Some("journal.example.com")));
         assert_eq!((page.published_at, page.image_url), (None, None));
         let text = &page.content_text;
-        assert!(text.contains("The table on the harbour wall") && text.contains("Springs and neaps") && text.contains("leave an hour in hand"), "{text}");
+        assert!(
+            text.contains("The table on the harbour wall") && text.contains("Springs and neaps") && text.contains("leave an hour in hand"),
+            "{text}"
+        );
         assert!(!text.contains("Saved from") && !text.contains("download"), "{text}");
         for good in [
             "href=\"https://journal.example.com/tides\"",
@@ -443,7 +487,13 @@ pub mod tests {
         let base = "<base href=\"//dblcidwkffkb5c.archive.ph\">";
         assert!(PAGE.contains(base));
         assert_eq!(image(PAGE, SHORT), format!("https://dblcidwkffkb5c.archive.ph{path}"));
-        for other in ["", "<base href=\"https://evil.example.com/\">", "<base href=\"//archive.ph.example.com\">", "<base href=\"https://web.archive.org/\">", "<base href=\"javascript:x\">"] {
+        for other in [
+            "",
+            "<base href=\"https://evil.example.com/\">",
+            "<base href=\"//archive.ph.example.com\">",
+            "<base href=\"https://web.archive.org/\">",
+            "<base href=\"javascript:x\">",
+        ] {
             assert_eq!(image(&PAGE.replace(base, other), "https://archive.is/kEUja"), format!("https://archive.is{path}"), "{other}");
         }
     }
@@ -477,7 +527,10 @@ pub mod tests {
         let (_, html) = copy(html, address);
         let doc = Document::from(html.as_str());
         let href = |id: &str| doc.select(&format!("#{id}")).attr("href").unwrap().to_string();
-        assert_eq!([href("one"), href("two"), href("three"), href("four")], ["https://other.example.com/a?b=1#c", "http://example.com/up", "#here", "mailto:a@example.com"]);
+        assert_eq!(
+            [href("one"), href("two"), href("three"), href("four")],
+            ["https://other.example.com/a?b=1#c", "http://example.com/up", "#here", "mailto:a@example.com"]
+        );
         let images: Vec<String> = doc.select("img").nodes().iter().flat_map(|img| img.attrs()).map(|a| a.value.to_string()).collect();
         let copy = "https://web.archive.org/web/20210101235736im_/http://example.com";
         assert_eq!(
@@ -509,10 +562,16 @@ pub mod tests {
             ("<img data-src=\"b.png\">", format!("src=\"{at}/b.png\"")),
             ("<img lazy=\"b.jpg?w=1\">", format!("src=\"{at}/b.jpg?w=1\"")),
             ("<figure data-src=\"b.png\"></figure>", format!("src=\"{at}/b.png\"")),
-            ("<img data-src=\"/web/20210101235736im_/http://example.com/b.png\">", "src=\"https://web.archive.org/web/20210101235736im_/http://example.com/b.png\"".into()),
+            (
+                "<img data-src=\"/web/20210101235736im_/http://example.com/b.png\">",
+                "src=\"https://web.archive.org/web/20210101235736im_/http://example.com/b.png\"".into(),
+            ),
             ("<img data-src=\"https://cdn.example.com/b.png\">", "src=\"https://cdn.example.com/b.png\"".into()),
             // A text is no address.
-            ("<img src=\"b.png\" alt=\"/r/programming\" title=\"/r/b\">", format!("src=\"{at}/b.png\" alt=\"/r/programming\" title=\"/r/b\"")),
+            (
+                "<img src=\"b.png\" alt=\"/r/programming\" title=\"/r/b\">",
+                format!("src=\"{at}/b.png\" alt=\"/r/programming\" title=\"/r/b\""),
+            ),
             ("<img class=\"lazy\" src=\"b.png\" title=\"c.png\">", format!("src=\"{at}/b.png\"")),
         ] {
             let html = article(image, wayback);
@@ -542,7 +601,8 @@ pub mod tests {
             assert_eq!(copy(PAGE, address).0, ORIGINAL, "{address}");
         }
         // The page has no head of its own, and what is deeper in it is no part of the head.
-        let html = "<div><link rel=\"canonical\" href=\"/2021/https://evil.example.com/\"><title>x</title></div><div id=\"CONTENT\">x</div>";
+        let html =
+            "<div><link rel=\"canonical\" href=\"/2021/https://evil.example.com/\"><title>x</title></div><div id=\"CONTENT\">x</div>";
         assert_eq!(read(html, SHORT), Page::Other);
     }
 
@@ -559,7 +619,12 @@ pub mod tests {
     #[test]
     fn a_page_does_not_grow_much() {
         let long = format!("https://web.archive.org/web/2021/https://e.example.com/{}/", "a".repeat(LONGEST - 100));
-        let page = |body: &str| format!("<html><head><title>T</title></head><body><article><p>{}</p>{body}</article></body></html>", "Words of the page. ".repeat(60));
+        let page = |body: &str| {
+            format!(
+                "<html><head><title>T</title></head><body><article><p>{}</p>{body}</article></body></html>",
+                "Words of the page. ".repeat(60)
+            )
+        };
         let times = |part: &str| part.repeat(20_000);
         for body in [
             times("<a href=b>x</a>"),

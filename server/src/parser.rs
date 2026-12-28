@@ -36,7 +36,9 @@ pub fn sanitize_pdf_text(html: &str) -> String {
         .tags(["p", "h2", "h3", "h4", "ul", "ol", "li", "sup", "span"].into())
         .add_tag_attributes("ol", ["start"])
         .add_tag_attributes("span", marks)
-        .attribute_filter(|_, _, value| (!value.is_empty() && value.len() <= 7 && value.bytes().all(|b| b.is_ascii_digit())).then(|| value.into()))
+        .attribute_filter(|_, _, value| {
+            (!value.is_empty() && value.len() <= 7 && value.bytes().all(|b| b.is_ascii_digit())).then(|| value.into())
+        })
         .clean(html)
         .to_string()
 }
@@ -53,7 +55,8 @@ pub fn pdf_text_content(html: &str) -> String {
             rest = rest.find('>').map_or("", |end| &rest[end + 1..]);
             continue;
         }
-        let known = [("&amp;", '&'), ("&lt;", '<'), ("&gt;", '>'), ("&nbsp;", '\u{a0}')].into_iter().find(|(name, _)| rest.starts_with(name));
+        let known =
+            [("&amp;", '&'), ("&lt;", '<'), ("&gt;", '>'), ("&nbsp;", '\u{a0}')].into_iter().find(|(name, _)| rest.starts_with(name));
         let (name, c) = known.unwrap_or(("&", '&'));
         out.push(c);
         rest = &rest[name.len()..];
@@ -72,10 +75,54 @@ pub fn body_of(html: &str) -> String {
 fn separates_words(tag: &str) -> bool {
     matches!(
         tag,
-        "address" | "article" | "aside" | "blockquote" | "body" | "br" | "caption" | "center" | "dd" | "details" | "dialog" | "dir" | "div" | "dl"
-            | "dt" | "fieldset" | "figcaption" | "figure" | "footer" | "form" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "header" | "hgroup" | "hr"
-            | "legend" | "li" | "main" | "menu" | "nav" | "ol" | "option" | "p" | "pre" | "section" | "summary" | "table" | "tbody" | "td" | "tfoot"
-            | "th" | "thead" | "tr" | "ul"
+        "address"
+            | "article"
+            | "aside"
+            | "blockquote"
+            | "body"
+            | "br"
+            | "caption"
+            | "center"
+            | "dd"
+            | "details"
+            | "dialog"
+            | "dir"
+            | "div"
+            | "dl"
+            | "dt"
+            | "fieldset"
+            | "figcaption"
+            | "figure"
+            | "footer"
+            | "form"
+            | "h1"
+            | "h2"
+            | "h3"
+            | "h4"
+            | "h5"
+            | "h6"
+            | "header"
+            | "hgroup"
+            | "hr"
+            | "legend"
+            | "li"
+            | "main"
+            | "menu"
+            | "nav"
+            | "ol"
+            | "option"
+            | "p"
+            | "pre"
+            | "section"
+            | "summary"
+            | "table"
+            | "tbody"
+            | "td"
+            | "tfoot"
+            | "th"
+            | "thead"
+            | "tr"
+            | "ul"
     )
 }
 
@@ -135,9 +182,7 @@ pub fn excerpt_of(text: &str, max: usize) -> String {
 }
 
 pub fn host_of(url: &str) -> Option<String> {
-    url::Url::parse(url)
-        .ok()
-        .and_then(|u| u.host_str().map(|h| h.trim_start_matches("www.").to_string()))
+    url::Url::parse(url).ok().and_then(|u| u.host_str().map(|h| h.trim_start_matches("www.").to_string()))
 }
 
 /// Finds an RSS or Atom link in an HTML page.
@@ -154,10 +199,7 @@ pub fn parse_article(html: &str, url: &str) -> Result<Parsed> {
     let content_html = sanitize(&article.content);
     let content_text = html_to_text(&content_html);
     let word_count = content_text.split_whitespace().count() as i64;
-    let excerpt = article
-        .excerpt
-        .filter(|e| !e.trim().is_empty())
-        .or_else(|| Some(excerpt_of(&content_text, 280)));
+    let excerpt = article.excerpt.filter(|e| !e.trim().is_empty()).or_else(|| Some(excerpt_of(&content_text, 280)));
     Ok(Parsed {
         title: if article.title.trim().is_empty() { url.to_string() } else { article.title.trim().to_string() },
         author: article.byline.map(|b| b.trim().to_string()).filter(|b| !b.is_empty()),
@@ -190,7 +232,10 @@ mod tests {
             assert_eq!(sanitize_pdf_text(bad), good, "{bad}");
         }
         let text = "a < b & c > d\u{a0}e \"x\" 'y' &amp; é 😀";
-        let html = sanitize_pdf_text(&format!("<span data-page=\"1\" data-empty=\"1\"></span><h2>One</h2>\n<p>{}<sup>2</sup></p>", text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")));
+        let html = sanitize_pdf_text(&format!(
+            "<span data-page=\"1\" data-empty=\"1\"></span><h2>One</h2>\n<p>{}<sup>2</sup></p>",
+            text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+        ));
         assert_eq!(pdf_text_content(&html), format!("One\n{text}2"));
         // Pages from the web get no marks.
         assert_eq!(sanitize("<p><span data-page=\"3\">x</span></p><hr data-page=\"3\">"), "<p><span>x</span></p><hr>");
@@ -204,7 +249,10 @@ mod tests {
             ("one<br>two<br/>three<hr>four", "one two three four"),
             ("<ul><li>one<ul><li>two</li><li>three</li></ul></li><li>four</li></ul>five", "one two three four five"),
             ("<table><thead><tr><th>a</th><th>b</th></tr></thead><tbody><tr><td>1</td><td>2</td></tr></tbody></table>", "a b 1 2"),
-            ("<figure><img src=\"x\"><figcaption>caption</figcaption></figure><blockquote>quote</blockquote><pre>code</pre>", "caption quote code"),
+            (
+                "<figure><img src=\"x\"><figcaption>caption</figcaption></figure><blockquote>quote</blockquote><pre>code</pre>",
+                "caption quote code",
+            ),
             ("<dl><dt>term</dt><dd>meaning</dd></dl><section>s</section><article>a</article>", "term meaning s a"),
             // A block inside an inline element.
             ("<a href=\"x\"><h3>title</h3><p>text</p></a>", "title text"),
@@ -217,7 +265,10 @@ mod tests {
     #[test]
     fn inline_elements_do_not_cut_words() {
         assert_eq!(html_to_text("<p>un<b>believ</b>able</p>"), "unbelievable");
-        assert_eq!(html_to_text("<p>a<i>b<a href=\"x\">c</a></i>d, <span>e</span>\n  <em>f</em><!-- x -->g<sup>2</sup></p>"), "abcd, e fg2");
+        assert_eq!(
+            html_to_text("<p>a<i>b<a href=\"x\">c</a></i>d, <span>e</span>\n  <em>f</em><!-- x -->g<sup>2</sup></p>"),
+            "abcd, e fg2"
+        );
         assert_eq!(html_to_text("caf&eacute;&nbsp;&amp; bar"), "café & bar");
     }
 
@@ -229,7 +280,10 @@ mod tests {
 
     #[test]
     fn an_article_counts_each_word() {
-        let html = format!("<html><head><title>T</title></head><body><article><h2>Heading one</h2><p>First {}</p><p>Last</p></article></body></html>", "word ".repeat(200));
+        let html = format!(
+            "<html><head><title>T</title></head><body><article><h2>Heading one</h2><p>First {}</p><p>Last</p></article></body></html>",
+            "word ".repeat(200)
+        );
         let page = parse_article(&html, "https://x.example.com/a").unwrap();
         assert!(page.content_text.contains("one First") && page.content_text.ends_with("word Last"), "{}", page.content_text);
         assert_eq!(page.word_count, 204);

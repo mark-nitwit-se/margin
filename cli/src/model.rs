@@ -40,11 +40,22 @@ pub const NO_MENTION: &str = "\u{ff20}";
 /// a session of Claude Code that this tool was started in, which then adds things of its own to the question.
 const NOT_GIVEN: [&str; 3] = ["MARGIN_", "ANTHROPIC_", "CLAUDE"];
 /// Except the sign-in, the folder where it is, and what a company needs to get through its network.
-const GIVEN: [&str; 6] =
-    ["CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_CERT_STORE", "CLAUDE_CODE_CLIENT_CERT", "CLAUDE_CODE_CLIENT_KEY", "CLAUDE_CODE_CLIENT_KEY_PASSPHRASE"];
+const GIVEN: [&str; 6] = [
+    "CLAUDE_CODE_OAUTH_TOKEN",
+    "CLAUDE_CONFIG_DIR",
+    "CLAUDE_CODE_CERT_STORE",
+    "CLAUDE_CODE_CLIENT_CERT",
+    "CLAUDE_CODE_CLIENT_KEY",
+    "CLAUDE_CODE_CLIENT_KEY_PASSPHRASE",
+];
 /// The same as `NO_MENTION` once more, for a program that finds a way around it, and what else could add something to the question.
-const SWITCHES: [&str; 5] =
-    ["CLAUDE_CODE_DISABLE_ATTACHMENTS", "CLAUDE_CODE_DISABLE_FILE_MENTIONS", "CLAUDE_CODE_DISABLE_CLAUDE_MDS", "CLAUDE_CODE_DISABLE_AUTO_MEMORY", "CLAUDE_CODE_DISABLE_ULTRATHINK"];
+const SWITCHES: [&str; 5] = [
+    "CLAUDE_CODE_DISABLE_ATTACHMENTS",
+    "CLAUDE_CODE_DISABLE_FILE_MENTIONS",
+    "CLAUDE_CODE_DISABLE_CLAUDE_MDS",
+    "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
+    "CLAUDE_CODE_DISABLE_ULTRATHINK",
+];
 
 pub struct Model {
     pub command: String,
@@ -148,7 +159,11 @@ impl Model {
     pub fn ask(&self, question: &str) -> Result<Value, Trouble> {
         let question = &question.replace('@', NO_MENTION);
         if self.verbose {
-            say(&format!("{} {}", one_line(&self.command), self.arguments().iter().map(|a| if a.len() > 60 { "[...]".into() } else { format!("{a:?}") }).collect::<Vec<_>>().join(" ")));
+            say(&format!(
+                "{} {}",
+                one_line(&self.command),
+                self.arguments().iter().map(|a| if a.len() > 60 { "[...]".into() } else { format!("{a:?}") }).collect::<Vec<_>>().join(" ")
+            ));
             say(&hide_tokens(&lines(question)));
         }
         let folder = Folder::new().map_err(|e| Trouble::Setup(format!("Cannot make a temporary folder: {e}")))?;
@@ -199,7 +214,11 @@ impl Model {
         read_answer(&answer).map(|found| found.map(with_sign)).unwrap_or_else(|| {
             let said = messages.recv_timeout(LAST_WORDS).unwrap_or_default();
             let said: String = one_line(&hide_tokens(&String::from_utf8_lossy(&said))).chars().take(300).collect();
-            Err(Trouble::No(format!("{} did not answer in JSON ({status}){}{said}", one_line(&self.command), if said.is_empty() { "" } else { ": " })))
+            Err(Trouble::No(format!(
+                "{} did not answer in JSON ({status}){}{said}",
+                one_line(&self.command),
+                if said.is_empty() { "" } else { ": " }
+            )))
         })
     }
 
@@ -310,7 +329,8 @@ fn read_answer(text: &[u8]) -> Option<Result<Value, Trouble>> {
 fn sort(error: &str, status: Option<u64>, said: String) -> Trouble {
     let text = said.to_lowercase();
     let has = |words: &[&str]| words.iter().any(|w| text.contains(w));
-    let used_up = (has(&["hit your"]) && has(&["limit", "budget"])) || has(&["usage limit reached", "spend limit reached", "credit balance", "usage credits required", "group's budget"]);
+    let used_up = (has(&["hit your"]) && has(&["limit", "budget"]))
+        || has(&["usage limit reached", "spend limit reached", "credit balance", "usage credits required", "group's budget"]);
     if used_up {
         Trouble::Limit(said)
     } else if error == "no_credential" || has(&["not logged in", "/login", "failed to authenticate", "invalid api key", "sign in again"]) {
@@ -353,8 +373,15 @@ mod tests {
         for other in [json!([]), json!({}), json!({ "is_error": "no" }), json!("x")] {
             assert_eq!(read(other), "nothing");
         }
-        let error = |status: Value, text: &str| read(json!({ "is_error": true, "subtype": "success", "api_error_status": status, "result": text }));
-        for text in ["You've hit your session limit · resets 3:45pm", "You've hit your weekly limit · resets Mon 12:00am", "You've hit your Sonnet limit · resets 3:45pm", "You've hit your team's shared budget · ask your admin", "Credit balance is too low"] {
+        let error =
+            |status: Value, text: &str| read(json!({ "is_error": true, "subtype": "success", "api_error_status": status, "result": text }));
+        for text in [
+            "You've hit your session limit · resets 3:45pm",
+            "You've hit your weekly limit · resets Mon 12:00am",
+            "You've hit your Sonnet limit · resets 3:45pm",
+            "You've hit your team's shared budget · ask your admin",
+            "Credit balance is too low",
+        ] {
             assert_eq!((error(json!(429), text), error(json!(null), text)), ("limit", "limit"), "{text}");
         }
         assert_eq!(error(json!(429), "API Error: Server is temporarily limiting requests (not your usage limit)"), "no");
@@ -363,7 +390,10 @@ mod tests {
         // These three are from version 2.1.355.
         assert_eq!(error(json!(null), "Not logged in · Please run /login"), "sign in");
         assert_eq!(error(json!(401), "Failed to authenticate. API Error: 401 OAuth access token is invalid."), "sign in");
-        assert_eq!(error(json!(404), "There's an issue with the selected model (x). It may not exist or you may not have access to it."), "setup");
+        assert_eq!(
+            error(json!(404), "There's an issue with the selected model (x). It may not exist or you may not have access to it."),
+            "setup"
+        );
         // The status alone does not say that nobody is signed in.
         assert_eq!((error(json!(403), "API Error: 403 Request not allowed"), error(json!(401), "")), ("no", "no"));
         assert_eq!(error(json!(400), "API Error: 400 something about this text"), "no");

@@ -19,8 +19,13 @@ pub struct Kind {
     pub earlier: &'static str,
 }
 
-pub const EXPORT: Kind = Kind { file: ".margin-export.lock", another: "Another margin export works in this folder", earlier: "An earlier export in this folder" };
-pub const ORGANIZE: Kind = Kind { file: ".margin-organize.lock", another: "Another margin organize run works now", earlier: "An earlier margin organize run" };
+pub const EXPORT: Kind = Kind {
+    file: ".margin-export.lock",
+    another: "Another margin export works in this folder",
+    earlier: "An earlier export in this folder",
+};
+pub const ORGANIZE: Kind =
+    Kind { file: ".margin-organize.lock", another: "Another margin organize run works now", earlier: "An earlier margin organize run" };
 
 fn text_now() -> String {
     json!({ "process": std::process::id(), "since": Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true) }).to_string()
@@ -35,7 +40,8 @@ pub struct Lock {
 impl Lock {
     pub fn take(dir: &Path, kind: &'static Kind) -> Result<Lock, Fail> {
         let path = dir.join(kind.file);
-        let cannot = |e: std::io::Error| Fail::Error(format!("Cannot lock the folder {}: {e}", crate::text::one_line(&dir.display().to_string())));
+        let cannot =
+            |e: std::io::Error| Fail::Error(format!("Cannot lock the folder {}: {e}", crate::text::one_line(&dir.display().to_string())));
         let text = text_now();
         // Again only after an old lock went away.
         for _ in 0..3 {
@@ -150,10 +156,18 @@ mod tests {
         assert!(!path.exists(), "it goes at the end");
         assert!(taken(json!({ "process": std::process::id(), "since": ago(1) }).to_string()));
         #[cfg(unix)]
-        assert!(taken(json!({ "process": i32::MAX, "since": ago(1) }).to_string()) && taken(json!({ "process": 0, "since": ago(1) }).to_string()));
+        assert!(
+            taken(json!({ "process": i32::MAX, "since": ago(1) }).to_string())
+                && taken(json!({ "process": 0, "since": ago(1) }).to_string())
+        );
         // Half written, just now and long ago.
         assert!(!taken("{\"proc".into()) && !taken("[]".into()) && !taken(String::new()));
-        fs::File::options().write(true).open(&path).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(3700)).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(3700))
+            .unwrap();
         // Somebody took it over in the meantime: their lock stays.
         let mut lock = Lock::take(&dir, &EXPORT).ok().unwrap();
         lock.renew().ok().unwrap();

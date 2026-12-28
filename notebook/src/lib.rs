@@ -132,8 +132,12 @@ fn from_template(template: &Template, d: &Document, highlights: &[Highlight], li
         text(&d.note),
         highlights.len().to_string(),
     ];
-    let marks: Vec<template::HighlightValues> =
-        highlights.iter().map(|h| [h.text.clone(), markdown_quote(h), text(&h.note), markdown_tags(&h.tags), h.color.clone(), page_label(h), day(h.created_at)]).collect();
+    let marks: Vec<template::HighlightValues> = highlights
+        .iter()
+        .map(|h| {
+            [h.text.clone(), markdown_quote(h), text(&h.note), markdown_tags(&h.tags), h.color.clone(), page_label(h), day(h.created_at)]
+        })
+        .collect();
     template.render(&document, &marks, limit)
 }
 
@@ -234,7 +238,9 @@ pub fn file_name(title: &str) -> String {
     }
     // Windows has devices with these names, also with something after a dot.
     let stem = name.split('.').next().unwrap_or("").trim_end().to_lowercase();
-    let port = |p: &str| stem.strip_prefix(p).is_some_and(|n| n.chars().count() == 1 && n.chars().all(|c| matches!(c, '0'..='9' | '¹' | '²' | '³')));
+    let port = |p: &str| {
+        stem.strip_prefix(p).is_some_and(|n| n.chars().count() == 1 && n.chars().all(|c| matches!(c, '0'..='9' | '¹' | '²' | '³')))
+    };
     if matches!(stem.as_str(), "con" | "prn" | "aux" | "nul" | "conin$" | "conout$") || port("com") || port("lpt") {
         return format!("_{name}");
     }
@@ -364,7 +370,9 @@ mod tests {
 
     #[test]
     fn the_line_ends_do_not_matter() {
-        for (source, properties) in [("---\ra: 1\r---\r", true), ("---\r\na: 1", true), ("--- \n", true), ("a\r---\r", false), ("----\n", false)] {
+        for (source, properties) in
+            [("---\ra: 1\r---\r", true), ("---\r\na: 1", true), ("--- \n", true), ("a\r---\r", false), ("----\n", false)]
+        {
             assert_eq!(OwnFormat::read(source).unwrap().properties, properties, "{source:?}");
         }
         // Each line end is one character of the length.
@@ -377,7 +385,10 @@ mod tests {
         assert!(Template::parse(&"a".repeat(template::MAX_LENGTH)).is_ok());
         // Two units each in JavaScript.
         assert!(Template::parse(&"\u{1f600}".repeat(template::MAX_LENGTH / 2)).is_ok());
-        assert_eq!(Template::parse(&("\u{1f600}".repeat(template::MAX_LENGTH / 2) + "a")).err().unwrap().message, "The template is longer than 8000 characters.");
+        assert_eq!(
+            Template::parse(&("\u{1f600}".repeat(template::MAX_LENGTH / 2) + "a")).err().unwrap().message,
+            "The template is longer than 8000 characters."
+        );
     }
 
     /// The most sections that fit, and a document with many highlights: the time must not explode.

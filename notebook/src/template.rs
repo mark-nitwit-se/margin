@@ -32,12 +32,22 @@ enum Step {
     Text(String),
     Value(Value),
     /// Goes on at the step `end` if the value is empty, or if it is not and `inverted`.
-    If { value: Value, inverted: bool, end: usize },
+    If {
+        value: Value,
+        inverted: bool,
+        end: usize,
+    },
     /// The steps up to `end` for each highlight.
-    Each { end: usize },
+    Each {
+        end: usize,
+    },
     /// Back to the step after the `Each` at `start`, if there is one more highlight.
-    Next { start: usize },
-    IfNone { end: usize },
+    Next {
+        start: usize,
+    },
+    IfNone {
+        end: usize,
+    },
 }
 
 pub struct Template(Vec<Step>);
@@ -59,7 +69,11 @@ struct Section<'a> {
 /// A name in a message.
 fn short(name: &str) -> String {
     let cut: String = name.chars().take(40).collect();
-    if cut.len() < name.len() { cut + "…" } else { cut }
+    if cut.len() < name.len() {
+        cut + "…"
+    } else {
+        cut
+    }
 }
 
 fn blank(text: &str) -> bool {
@@ -136,7 +150,10 @@ impl Template {
                     return Err(problem(at, format!("\"{{{{/{shown}}}}}\" ends a section that did not begin.")));
                 };
                 if section.name != name {
-                    return Err(problem(at, format!("\"{{{{/{shown}}}}}\" is here, but the section \"{}\" is still open.", short(section.name))));
+                    return Err(problem(
+                        at,
+                        format!("\"{{{{/{shown}}}}}\" is here, but the section \"{}\" is still open.", short(section.name)),
+                    ));
                 }
                 if matches!(steps[section.step], Step::Each { .. }) {
                     steps.push(Step::Next { start: section.step });
@@ -150,11 +167,15 @@ impl Template {
             open.push(Section { name, step: steps.len(), at });
             let inverted = kind == '^';
             steps.push(match find(name) {
-                _ if name == "highlights" && in_highlights => return Err(problem(at, "A section \"highlights\" cannot be inside another one.".into())),
+                _ if name == "highlights" && in_highlights => {
+                    return Err(problem(at, "A section \"highlights\" cannot be inside another one.".into()))
+                }
                 _ if name == "highlights" && inverted => Step::IfNone { end: 0 },
                 _ if name == "highlights" => Step::Each { end: 0 },
                 Some(value) => Step::If { value, inverted, end: 0 },
-                None if HIGHLIGHT.contains(&name) => return Err(problem(at, format!("The section \"{name}\" works only inside \"highlights\"."))),
+                None if HIGHLIGHT.contains(&name) => {
+                    return Err(problem(at, format!("The section \"{name}\" works only inside \"highlights\".")))
+                }
                 None => return Err(problem(at, format!("There is no section with the name \"{shown}\"."))),
             });
         }

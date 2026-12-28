@@ -142,10 +142,17 @@ pub async fn create(State(state): State<AppState>, user: User, route: MatchedPat
     // One request at a time for each user, so that the count is right. An admin can turn the user off at the same moment.
     sqlx::query("SELECT 1 FROM users WHERE id = $1 AND disabled_at IS NULL FOR NO KEY UPDATE").bind(&user.id).fetch_one(&mut *tx).await?;
     // The session can end while this waits. `end_sessions` in accounts.rs waits for this lock, and then deletes the ticket.
-    let session = sqlx::query("SELECT 1 FROM sessions WHERE id = $1 AND user_id = $2 FOR KEY SHARE").bind(&user.session).bind(&user.id).fetch_optional(&mut *tx).await?;
+    let session = sqlx::query("SELECT 1 FROM sessions WHERE id = $1 AND user_id = $2 FOR KEY SHARE")
+        .bind(&user.session)
+        .bind(&user.id)
+        .fetch_optional(&mut *tx)
+        .await?;
     session.ok_or_else(auth::signed_out)?;
     sqlx::query("DELETE FROM export_tickets WHERE user_id = $1 AND expires_at <= $2").bind(&user.id).bind(now).execute(&mut *tx).await?;
-    let open: i64 = sqlx::query_scalar("SELECT count(*) FROM export_tickets WHERE user_id = $1 AND used_at IS NULL").bind(&user.id).fetch_one(&mut *tx).await?;
+    let open: i64 = sqlx::query_scalar("SELECT count(*) FROM export_tickets WHERE user_id = $1 AND used_at IS NULL")
+        .bind(&user.id)
+        .fetch_one(&mut *tx)
+        .await?;
     if open >= MAX_TICKETS {
         return Err(AppError(StatusCode::TOO_MANY_REQUESTS, "You asked for many downloads at once. Wait a minute and try again.".into()));
     }
@@ -169,7 +176,8 @@ pub struct Ticket {
 
 /// Gives the file of a ticket. Every ticket that does not work gets the same answer, whatever the reason.
 pub async fn download(State(state): State<AppState>, method: Method, ticket: Result<Query<Ticket>, QueryRejection>) -> ApiResult<Response> {
-    let no_ticket = || AppError(StatusCode::NOT_FOUND, "This download link does not work any more. Start the download again in Settings.".into());
+    let no_ticket =
+        || AppError(StatusCode::NOT_FOUND, "This download link does not work any more. Start the download again in Settings.".into());
     // A program that only looks at the link (HEAD, which the framework sends here too) must not use up the ticket.
     let ticket = ticket.ok().filter(|_| method == Method::GET).ok_or_else(no_ticket)?;
     // One statement: of two requests at the same time, the second one waits for the first and then finds `used_at` set.
@@ -272,9 +280,17 @@ impl ZipOutput {
 
     fn start(&mut self, name: &str, method: CompressionMethod, time: DateTime<Utc>) -> anyhow::Result<()> {
         // A ZIP cannot have times before 1980.
-        let t = u16::try_from(time.year())
+        let t = u16::try_from(time.year()).ok().and_then(|year| {
+            zip::DateTime::from_date_and_time(
+                year,
+                time.month() as u8,
+                time.day() as u8,
+                time.hour() as u8,
+                time.minute() as u8,
+                time.second() as u8,
+            )
             .ok()
-            .and_then(|year| zip::DateTime::from_date_and_time(year, time.month() as u8, time.day() as u8, time.hour() as u8, time.minute() as u8, time.second() as u8).ok());
+        });
         let options = SimpleFileOptions::default().compression_method(method).last_modified_time(t.unwrap_or_default());
         Ok(self.zip.start_file(name, options)?)
     }
@@ -334,7 +350,20 @@ struct DocumentRow {
 
 /// The columns of the CSV. The import knows the file by them (`is_margin` in import.rs), and reads those that it can use.
 pub const COLUMNS: [&str; 15] = [
-    "url", "title", "author", "site_name", "category", "location", "tags", "seen", "reading_progress", "furthest_progress", "word_count", "saved_at", "published_at", "note",
+    "url",
+    "title",
+    "author",
+    "site_name",
+    "category",
+    "location",
+    "tags",
+    "seen",
+    "reading_progress",
+    "furthest_progress",
+    "word_count",
+    "saved_at",
+    "published_at",
+    "note",
     "id",
 ];
 
@@ -376,7 +405,16 @@ struct HighlightRow {
 
 impl From<NotebookRow> for Document {
     fn from(d: NotebookRow) -> Document {
-        Document { title: d.title, url: d.url, author: d.author, site_name: d.site_name, note: d.note, tags: d.tags, published_at: d.published_at, saved_at: d.saved_at }
+        Document {
+            title: d.title,
+            url: d.url,
+            author: d.author,
+            site_name: d.site_name,
+            note: d.note,
+            tags: d.tags,
+            published_at: d.published_at,
+            saved_at: d.saved_at,
+        }
     }
 }
 
@@ -398,7 +436,8 @@ impl Export {
              FROM documents d WHERE d.id = ANY($1) AND d.user_id = $2 AND {IN_LIBRARY} ORDER BY array_position($1, d.id)"
         );
         for ids in self.ids.chunks(500) {
-            let rows: Vec<DocumentRow> = sqlx::query_as(AssertSqlSafe(sql.clone())).bind(ids).bind(&self.user).fetch_all(&self.state.db).await?;
+            let rows: Vec<DocumentRow> =
+                sqlx::query_as(AssertSqlSafe(sql.clone())).bind(ids).bind(&self.user).fetch_all(&self.state.db).await?;
             let mut csv = csv::Writer::from_writer(&mut piece);
             for d in rows {
                 csv.write_record([
@@ -431,11 +470,13 @@ impl Export {
         // The folder whose outline is open.
         let mut open: Option<String> = None;
         for ids in self.ids.chunks(500) {
-            let rows: Vec<FeedRow> = sqlx::query_as("SELECT url, title, site_url, folder FROM feeds WHERE id = ANY($1) AND user_id = $2 ORDER BY array_position($1, id)")
-                .bind(ids)
-                .bind(&self.user)
-                .fetch_all(&self.state.db)
-                .await?;
+            let rows: Vec<FeedRow> = sqlx::query_as(
+                "SELECT url, title, site_url, folder FROM feeds WHERE id = ANY($1) AND user_id = $2 ORDER BY array_position($1, id)",
+            )
+            .bind(ids)
+            .bind(&self.user)
+            .fetch_all(&self.state.db)
+            .await?;
             for f in rows {
                 if f.folder != open {
                     if open.is_some() {
@@ -448,7 +489,11 @@ impl Export {
                 }
                 let indent = if open.is_some() { "      " } else { "    " };
                 let site = f.site_url.map(|s| format!(" htmlUrl=\"{}\"", xml(&s))).unwrap_or_default();
-                piece.push_str(&format!("{indent}<outline type=\"rss\" text=\"{0}\" title=\"{0}\" xmlUrl=\"{1}\"{site}/>\n", xml(&f.title), xml(&f.url)));
+                piece.push_str(&format!(
+                    "{indent}<outline type=\"rss\" text=\"{0}\" title=\"{0}\" xmlUrl=\"{1}\"{site}/>\n",
+                    xml(&f.title),
+                    xml(&f.url)
+                ));
             }
             out.send(std::mem::take(&mut piece).into_bytes()).await?;
         }
@@ -463,7 +508,10 @@ impl Export {
         let mut zip = ZipOutput::new(out);
         let mut names = Names::new("md");
         let settings: Option<serde_json::Value> =
-            sqlx::query_scalar("SELECT value FROM user_settings WHERE user_id = $1 AND key = 'client'").bind(&self.user).fetch_optional(&self.state.db).await?;
+            sqlx::query_scalar("SELECT value FROM user_settings WHERE user_id = $1 AND key = 'client'")
+                .bind(&self.user)
+                .fetch_optional(&self.state.db)
+                .await?;
         // Settings shows what is wrong with a template. An export never fails because of it.
         let own_format = settings.as_ref().and_then(|s| s["notebookTemplate"].as_str()).and_then(OwnFormat::read);
         let sql = format!(
@@ -471,7 +519,8 @@ impl Export {
              FROM documents d WHERE d.id = ANY($1) AND d.user_id = $2 AND {WITH_NOTES} ORDER BY array_position($1, d.id)"
         );
         for ids in self.ids.chunks(50) {
-            let docs: Vec<NotebookRow> = sqlx::query_as(AssertSqlSafe(sql.clone())).bind(ids).bind(&self.user).fetch_all(&self.state.db).await?;
+            let docs: Vec<NotebookRow> =
+                sqlx::query_as(AssertSqlSafe(sql.clone())).bind(ids).bind(&self.user).fetch_all(&self.state.db).await?;
             // In the order of the Notebook. The ids are there twice: with one, PostgreSQL reads all documents of the user
             // for each batch.
             let sql = format!(
@@ -479,7 +528,8 @@ impl Export {
                  WHERE h.doc_id = ANY($1) AND d.id = ANY($1) AND d.user_id = $2 AND d.deleted_at IS NULL
                  ORDER BY array_position($1, h.doc_id), {HL_ORDER}"
             );
-            let mut highlights: Vec<HighlightRow> = sqlx::query_as(AssertSqlSafe(sql)).bind(ids).bind(&self.user).fetch_all(&self.state.db).await?;
+            let mut highlights: Vec<HighlightRow> =
+                sqlx::query_as(AssertSqlSafe(sql)).bind(ids).bind(&self.user).fetch_all(&self.state.db).await?;
             for d in docs {
                 let own: Vec<Highlight> = highlights.extract_if(.., |h| h.doc_id == d.id).map(Highlight::from).collect();
                 zip.start(&names.next(&d.title, &d.id), CompressionMethod::Deflated, d.updated_at)?;
@@ -497,7 +547,8 @@ impl Export {
         let sql = format!("SELECT d.id, d.title, d.saved_at FROM documents d WHERE d.id = ANY($1) AND d.user_id = $2 AND {WITH_FILE} ORDER BY array_position($1, d.id)");
         let mut piece = vec![0; PIECE];
         for ids in self.ids.chunks(500) {
-            let docs: Vec<(String, String, DateTime<Utc>)> = sqlx::query_as(AssertSqlSafe(sql.clone())).bind(ids).bind(&self.user).fetch_all(&self.state.db).await?;
+            let docs: Vec<(String, String, DateTime<Utc>)> =
+                sqlx::query_as(AssertSqlSafe(sql.clone())).bind(ids).bind(&self.user).fetch_all(&self.state.db).await?;
             for (id, title, saved_at) in docs {
                 let name = names.next(&title, &id);
                 let Some(mut file) = self.open(&id).await? else {
@@ -564,7 +615,11 @@ pub fn read_text_cell(cell: &str) -> String {
 
 /// The tags in one cell, such as `rust, long read`. If a tag has a character that would break this, it is a JSON list.
 fn tags_cell(tags: &[String]) -> String {
-    if tags.iter().any(|t| t.contains([',', ';', '|', '"', '\'', '[', ']'])) { json!(tags).to_string() } else { tags.join(", ") }
+    if tags.iter().any(|t| t.contains([',', ';', '|', '"', '\'', '[', ']'])) {
+        json!(tags).to_string()
+    } else {
+        tags.join(", ")
+    }
 }
 
 /// The tags of a cell that `tags_cell` made.

@@ -113,7 +113,8 @@ async fn when_a_link_works() {
     t.call("POST", "/api/v1/me/sessions/end-others", json!(null)).await;
     let hash = t.s.state.auth.hash_password("the old password").await.unwrap();
     sqlx::query("UPDATE users SET password_hash = $1").bind(hash).execute(&t.s.db.pool).await.unwrap();
-    let (status, v) = t.call("POST", "/api/v1/me/password", json!({ "current_password": "the old password", "new_password": "another password" })).await;
+    let (status, v) =
+        t.call("POST", "/api/v1/me/password", json!({ "current_password": "the old password", "new_password": "another password" })).await;
     assert_eq!(status, 200, "{v}");
     assert_eq!(t.status(&link).await, 200);
 
@@ -151,7 +152,8 @@ async fn who_can_make_and_end_a_link() {
     }
     assert_eq!(t.status(&link).await, 200);
     // The answer with the secret is not kept by a browser or a proxy.
-    let req = Request::post("/api/v1/documents/d1/share").header("authorization", format!("Bearer {}", t.token)).body(Body::empty()).unwrap();
+    let req =
+        Request::post("/api/v1/documents/d1/share").header("authorization", format!("Bearer {}", t.token)).body(Body::empty()).unwrap();
     let res = crate::app(&t.s.state, None).oneshot(req).await.unwrap();
     assert_eq!((res.status().as_u16(), res.headers()["cache-control"].to_str().unwrap()), (200, "no-store"));
 }
@@ -159,12 +161,19 @@ async fn who_can_make_and_end_a_link() {
 #[tokio::test]
 async fn what_the_page_shows() {
     let t = Setup::new().await;
-    t.call("PATCH", "/api/v1/documents/d1", json!({ "note": "First line\nSecond line", "tags": ["ports"], "published_at": "2026-01-31" })).await;
+    t.call("PATCH", "/api/v1/documents/d1", json!({ "note": "First line\nSecond line", "tags": ["ports"], "published_at": "2026-01-31" }))
+        .await;
     let link = t.share().await;
     assert!(t.open(&link).await.text.contains("There are no highlights yet."));
-    t.highlight(json!({ "text": "later words", "start_offset": 20, "end_offset": 30, "color": "blue", "note": "My thought", "tags": ["sea"] })).await;
+    t.highlight(
+        json!({ "text": "later words", "start_offset": 20, "end_offset": 30, "color": "blue", "note": "My thought", "tags": ["sea"] }),
+    )
+    .await;
     t.highlight(json!({ "text": "early words", "start_offset": 0, "end_offset": 5, "color": "no\" colour" })).await;
-    t.highlight(json!({ "text": "the alt text", "start_offset": 8, "end_offset": 8, "image": "https://img.example.com/1.png", "note": "A map" })).await;
+    t.highlight(
+        json!({ "text": "the alt text", "start_offset": 8, "end_offset": 8, "image": "https://img.example.com/1.png", "note": "A map" }),
+    )
+    .await;
     let page = t.open(&link).await;
     assert_eq!(page.status, 200);
     let text = &page.text;
@@ -190,7 +199,23 @@ async fn what_the_page_shows() {
     // The number of the style can have any letters and digits.
     let body = &text[text.find("<body>").unwrap()..];
     let year = Utc::now().format("%Y-%m").to_string();
-    for part in [BODY, "Only the excerpt has this.", "img.example.com", "the alt text", "a@example.com", "d1", "<script", "<img", "src=", "colour", &link[3..], &year].into_iter().chain(ids.iter().map(String::as_str)) {
+    for part in [
+        BODY,
+        "Only the excerpt has this.",
+        "img.example.com",
+        "the alt text",
+        "a@example.com",
+        "d1",
+        "<script",
+        "<img",
+        "src=",
+        "colour",
+        &link[3..],
+        &year,
+    ]
+    .into_iter()
+    .chain(ids.iter().map(String::as_str))
+    {
         assert!(!body.contains(part), "{part} is in {body}");
     }
     // The page has the state of now.
@@ -269,16 +294,24 @@ async fn headers_and_links_that_do_not_work() {
         assert_eq!((a.status, without_nonce(&a)), (404, without_nonce(&first)), "{path}");
         assert!(a.text.contains("This link does not work"));
     }
-    for (method, path, status) in [("GET", link[0].as_str(), 200), ("HEAD", &link[0], 200), ("GET", &unknown, 404), ("POST", &link[0], 405)] {
+    for (method, path, status) in [("GET", link[0].as_str(), 200), ("HEAD", &link[0], 200), ("GET", &unknown, 404), ("POST", &link[0], 405)]
+    {
         let a = t.open_as(method, path).await;
         assert_eq!(a.status, status);
-        assert_eq!((a.header("cache-control"), a.header("x-robots-tag"), a.header("referrer-policy"), a.header("x-content-type-options")), ("no-store", "noindex, nofollow", "no-referrer", "nosniff"));
+        assert_eq!(
+            (a.header("cache-control"), a.header("x-robots-tag"), a.header("referrer-policy"), a.header("x-content-type-options")),
+            ("no-store", "noindex, nofollow", "no-referrer", "nosniff")
+        );
         // Another site cannot read it with a script.
         assert_eq!(a.header("access-control-allow-origin"), "");
         assert_eq!((a.header("cross-origin-opener-policy"), a.header("cross-origin-resource-policy")), ("same-origin", "same-origin"));
         if status != 405 {
             let policy = a.header("content-security-policy");
-            assert!(policy.starts_with("default-src 'none'; style-src 'nonce-") && policy.ends_with("'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"), "{policy}");
+            assert!(
+                policy.starts_with("default-src 'none'; style-src 'nonce-")
+                    && policy.ends_with("'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"),
+                "{policy}"
+            );
             assert!(!policy.contains("unsafe") && !policy.contains("script"), "{policy}");
             assert_eq!(a.header("content-type"), "text/html; charset=utf-8");
         }
@@ -318,7 +351,8 @@ async fn too_many_wrong_links() {
     let hash = t.s.state.auth.hash_password("a long password").await.unwrap();
     sqlx::query("UPDATE users SET password_hash = $1 WHERE id = 'a'").bind(hash).execute(&t.s.db.pool).await.unwrap();
     let email: String = sqlx::query_scalar("SELECT email FROM users WHERE id = 'a'").fetch_one(&t.s.db.pool).await.unwrap();
-    let (status, v) = t.s.json(None, "POST", "/api/v1/auth/sign-in", json!({ "email": email, "password": "a long password", "device": "x" })).await;
+    let (status, v) =
+        t.s.json(None, "POST", "/api/v1/auth/sign-in", json!({ "email": email, "password": "a long password", "device": "x" })).await;
     assert_eq!(status, 200, "{}", v["error"]);
 }
 
@@ -332,7 +366,10 @@ async fn not_too_many_pages_at_once() {
     let (a, started) = (t.open(&link).await, t.call("GET", "/api/v1/documents/d1", json!(null)).await.0);
     assert_eq!((a.status, started), (503, 200));
     assert!(a.text.contains("This page cannot be shown now") && a.text.contains("Try again in a moment."));
-    assert_eq!((a.header("cache-control"), a.header("x-robots-tag"), a.header("referrer-policy")), ("no-store", "noindex, nofollow", "no-referrer"));
+    assert_eq!(
+        (a.header("cache-control"), a.header("x-robots-tag"), a.header("referrer-policy")),
+        ("no-store", "noindex, nofollow", "no-referrer")
+    );
     assert!(a.header("content-security-policy").starts_with("default-src 'none'"));
     // A request that is dropped while it waits or works leaves nothing behind.
     assert!(tokio::time::timeout(Duration::from_millis(50), t.open(&link)).await.is_err());
@@ -408,9 +445,42 @@ async fn nothing_of_another_document() {
 #[test]
 fn addresses_with_a_secret() {
     for name in [
-        "token", "TOKEN", "access_token", "authtoken", "csrf-token", "key", "api_key", "api-key", "apikey", "private_key", "sig", "url_sig", "signature", "Signature", "auth", "authorization", "code",
-        "secret", "client_secret", "my-secret-id", "password", "passwd", "pwd", "pass", "session", "session_id", "sessionToken", "PHPSESSID", "sid", "jwt", "otp", "X-Amz-Signature", "X-Amz-Credential",
-        "X-Goog-Credential", "user[token]", "%74oken",
+        "token",
+        "TOKEN",
+        "access_token",
+        "authtoken",
+        "csrf-token",
+        "key",
+        "api_key",
+        "api-key",
+        "apikey",
+        "private_key",
+        "sig",
+        "url_sig",
+        "signature",
+        "Signature",
+        "auth",
+        "authorization",
+        "code",
+        "secret",
+        "client_secret",
+        "my-secret-id",
+        "password",
+        "passwd",
+        "pwd",
+        "pass",
+        "session",
+        "session_id",
+        "sessionToken",
+        "PHPSESSID",
+        "sid",
+        "jwt",
+        "otp",
+        "X-Amz-Signature",
+        "X-Amz-Credential",
+        "X-Goog-Credential",
+        "user[token]",
+        "%74oken",
     ] {
         for address in [
             format!("https://x.example.com/a?{name}=abc"),
@@ -429,7 +499,10 @@ fn addresses_with_a_secret() {
     for (address, want) in [
         ("https://x.example.com/watch?v=abc&t=3", "https://x.example.com/watch?v=abc&t=3"),
         ("https://x.example.com/?id=1&page=2&q=token", "https://x.example.com/?id=1&page=2&q=token"),
-        ("https://x.example.com/?country_code=se&author=ann&keyword=x&design=y", "https://x.example.com/?country_code=se&author=ann&keyword=x&design=y"),
+        (
+            "https://x.example.com/?country_code=se&author=ann&keyword=x&design=y",
+            "https://x.example.com/?country_code=se&author=ann&keyword=x&design=y",
+        ),
         ("https://x.example.com/token/key?next=%2Fcode", "https://x.example.com/token/key?next=%2Fcode"),
         ("https://x.example.com/a#part-2", "https://x.example.com/a"),
         ("https://x.example.com/#/a/b", "https://x.example.com/#/a/b"),
@@ -472,9 +545,17 @@ async fn the_preview_is_the_page() {
     let link = t.share().await;
     let secret = "https://name:word@x.example.com/a?token=abc";
     for (title, url, want) in [
-        ("A <b> & c", Some("https://x.example.com/?v=1&id=2#top"), json!({ "title": "A <b> & c", "link": "https://x.example.com/?v=1&id=2" })),
+        (
+            "A <b> & c",
+            Some("https://x.example.com/?v=1&id=2#top"),
+            json!({ "title": "A <b> & c", "link": "https://x.example.com/?v=1&id=2" }),
+        ),
         (secret, Some(secret), json!({ "title": "x.example.com", "link": null })),
-        ("https://name:word@x.example.com/a", Some("https://name:word@x.example.com/a"), json!({ "title": "x.example.com", "link": "https://x.example.com/a" })),
+        (
+            "https://name:word@x.example.com/a",
+            Some("https://name:word@x.example.com/a"),
+            json!({ "title": "x.example.com", "link": "https://x.example.com/a" }),
+        ),
         ("A file", None, json!({ "title": "A file", "link": null })),
     ] {
         sqlx::query("UPDATE documents SET title = $1, url = $2").bind(title).bind(url).execute(&t.s.db.pool).await.unwrap();
@@ -557,7 +638,9 @@ fn the_colours_are_those_of_the_app() {
     let part = |css: &str, start: &str| -> Vec<(String, String)> {
         let from = css.find(start).unwrap_or_else(|| panic!("no {start}"));
         let block = &css[from + start.len()..];
-        let tokens = block[..block.find('}').unwrap()].split(';').filter_map(|line| line.rsplit("*/").next().unwrap().trim().strip_prefix("--")?.split_once(": "));
+        let tokens = block[..block.find('}').unwrap()]
+            .split(';')
+            .filter_map(|line| line.rsplit("*/").next().unwrap().trim().strip_prefix("--")?.split_once(": "));
         tokens.map(|(name, value)| (name.to_string(), value.to_string())).collect()
     };
     for (mine, theirs) in [(":root {", "\n:root {"), ("light) {\n  :root {", ":root[data-theme='light'] {")] {

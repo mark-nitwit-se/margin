@@ -31,7 +31,9 @@ pub fn files(dir: &Path) -> Option<Router> {
 /// Adds the answer for an address of the API that does not exist, for example because the app is newer than the server. It is
 /// one of the API, not the page of the web app.
 pub fn unknown_api<S: Clone + Send + Sync + 'static>(routes: Router<S>) -> Router<S> {
-    let unknown = || async { AppError(StatusCode::NOT_FOUND, "This server does not know this request. Its version can be older than that of the app.".into()) };
+    let unknown = || async {
+        AppError(StatusCode::NOT_FOUND, "This server does not know this request. Its version can be older than that of the app.".into())
+    };
     routes.route("/api/", any(unknown)).route("/api/{*rest}", any(unknown))
 }
 
@@ -63,7 +65,13 @@ mod tests {
     async fn what_a_browser_may_keep() {
         let dir = std::env::temp_dir().join(format!("margin-web-{}", uuid::Uuid::new_v4()));
         assert!(files(&dir).is_none());
-        for (path, text) in [("index.html", "<!doctype html>page"), ("sw.js", "worker"), ("manifest.webmanifest", "{}"), ("assets/a-1.js", "code"), ("pdfjs/cmaps/a.bcmap", "map")] {
+        for (path, text) in [
+            ("index.html", "<!doctype html>page"),
+            ("sw.js", "worker"),
+            ("manifest.webmanifest", "{}"),
+            ("assets/a-1.js", "code"),
+            ("pdfjs/cmaps/a.bcmap", "map"),
+        ] {
             let file = dir.join(path);
             std::fs::create_dir_all(file.parent().unwrap()).unwrap();
             std::fs::write(file, text).unwrap();
@@ -111,8 +119,22 @@ mod tests {
 
     #[tokio::test]
     async fn an_unknown_address_of_the_api() {
-        let app = unknown_api(Router::new().route("/api/known/{id}", get(|| async { "here" })).route("/api/v1/known/{id}", get(|| async { "here" }))).fallback(|| async { "page" });
-        for (method, path, status) in [("GET", "/api/known/1", 200), ("POST", "/api/known/1", 405), ("GET", "/api/other", 404), ("POST", "/api/a/b/c", 404), ("GET", "/api/", 404), ("GET", "/api/v1/known/1", 200), ("GET", "/api/v1/known/1/more", 404), ("GET", "/api/v1/other", 404), ("POST", "/api/v1/", 404), ("GET", "/apis", 200)] {
+        let app = unknown_api(
+            Router::new().route("/api/known/{id}", get(|| async { "here" })).route("/api/v1/known/{id}", get(|| async { "here" })),
+        )
+        .fallback(|| async { "page" });
+        for (method, path, status) in [
+            ("GET", "/api/known/1", 200),
+            ("POST", "/api/known/1", 405),
+            ("GET", "/api/other", 404),
+            ("POST", "/api/a/b/c", 404),
+            ("GET", "/api/", 404),
+            ("GET", "/api/v1/known/1", 200),
+            ("GET", "/api/v1/known/1/more", 404),
+            ("GET", "/api/v1/other", 404),
+            ("POST", "/api/v1/", 404),
+            ("GET", "/apis", 200),
+        ] {
             let res = app.clone().oneshot(Request::builder().method(method).uri(path).body(Body::empty()).unwrap()).await.unwrap();
             assert_eq!(res.status(), status, "{method} {path}");
             let body = to_bytes(res.into_body(), 1000).await.unwrap();
@@ -152,7 +174,17 @@ mod tests {
             assert!(status == 200 && text.contains("Secret title"), "{path}");
         }
         for token in [None, Some(session.as_str())] {
-            for path in ["/api/v1/", "/api/v1/v1/documents", "/api/api/documents", "/api//documents", "/api/v1//documents", "/api/v1/../documents", "/api/v1%2Fdocuments", "/api/v1/documents/", "/api/V1/documents"] {
+            for path in [
+                "/api/v1/",
+                "/api/v1/v1/documents",
+                "/api/api/documents",
+                "/api//documents",
+                "/api/v1//documents",
+                "/api/v1/../documents",
+                "/api/v1%2Fdocuments",
+                "/api/v1/documents/",
+                "/api/V1/documents",
+            ] {
                 let (status, text) = ask(path, token).await;
                 assert_eq!(status, 404, "{path}: {text}");
                 let error: serde_json::Value = serde_json::from_str(&text).unwrap_or_else(|_| panic!("{path}: {text}"));

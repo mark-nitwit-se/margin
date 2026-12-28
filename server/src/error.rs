@@ -89,11 +89,17 @@ mod tests {
     #[test]
     fn an_unexpected_error_keeps_its_text_for_the_log() {
         let e = AppError::from(anyhow!("/srv/margin/blobs is gone").context("the work stopped"));
-        assert_eq!((e.0, e.1.as_str()), (StatusCode::INTERNAL_SERVER_ERROR, "The server had a problem with this request. Its log has the reason."));
+        assert_eq!(
+            (e.0, e.1.as_str()),
+            (StatusCode::INTERNAL_SERVER_ERROR, "The server had a problem with this request. Its log has the reason.")
+        );
         // One of the database is still known behind a context.
         let gone = Err::<(), _>(sqlx::Error::RowNotFound).context("a lookup").unwrap_err();
         assert_eq!(AppError::from(gone).0, StatusCode::NOT_FOUND);
         let full = AppError::disk("the ZIP file", std::io::Error::other("no space left"));
-        assert_eq!((full.0, full.1.as_str()), (StatusCode::INTERNAL_SERVER_ERROR, "The server could not store the ZIP file (no space left)."));
+        assert_eq!(
+            (full.0, full.1.as_str()),
+            (StatusCode::INTERNAL_SERVER_ERROR, "The server could not store the ZIP file (no space left).")
+        );
     }
 }

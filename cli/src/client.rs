@@ -27,7 +27,8 @@ const SMALL: u64 = 64 * 1024;
 /// The largest answer to a write. It has the row of the document, and a row can have a long excerpt.
 const ROW: u64 = 8 * 1024 * 1024;
 
-pub const NEEDS_READ: &str = "The token was refused. It may be an add-only token: this command needs one that reads. Make one in Settings → API tokens.";
+pub const NEEDS_READ: &str =
+    "The token was refused. It may be an add-only token: this command needs one that reads. Make one in Settings → API tokens.";
 const REFUSED: &str = "The token was refused. It is wrong, or somebody revoked it. Make a new one in Settings → API tokens.";
 const NEEDS_ADD: &str = "The token was refused. It is wrong, or somebody revoked it, or it is one that organizes: such a token cannot add links. Make a new one in Settings → API tokens.";
 const NEEDS_ORGANIZE: &str = "The token was refused. This command needs one that organizes. Make one in Settings → API tokens.";
@@ -167,7 +168,10 @@ impl Client {
             self.about()?;
             // Only Margin says this in JSON. While it starts again, a proxy has a 404 of its own, and that says nothing about a document.
             if !value.as_ref().is_some_and(|v| v["error"].is_string()) {
-                return Err(Trouble::Away(format!("{} answered {status}, and not in the words of Margin. A proxy in front of it can do that while Margin starts.", shown(&self.server))));
+                return Err(Trouble::Away(format!(
+                    "{} answered {status}, and not in the words of Margin. A proxy in front of it can do that while Margin starts.",
+                    shown(&self.server)
+                )));
             }
         }
         let said = value.as_ref().and_then(|v| v["error"].as_str()).unwrap_or(if is_html { "" } else { &text });
@@ -195,7 +199,8 @@ impl Client {
     }
 
     fn read(&self, answer: Response, limit: u64) -> Result<Vec<u8>, Trouble> {
-        let too_large = || Trouble::Fatal(format!("The answer of {} is larger than {}, so it was not read.", shown(&self.server), size(limit)));
+        let too_large =
+            || Trouble::Fatal(format!("The answer of {} is larger than {}, so it was not read.", shown(&self.server), size(limit)));
         if answer.content_length().is_some_and(|n| n > limit) {
             return Err(too_large());
         }
@@ -206,7 +211,10 @@ impl Client {
     }
 
     fn not_margin(&self) -> Trouble {
-        Trouble::Fatal(format!("The answer of {} is not from Margin. Check the address. A very old server answers like this too.", shown(&self.server)))
+        Trouble::Fatal(format!(
+            "The answer of {} is not from Margin. Check the address. A very old server answers like this too.",
+            shown(&self.server)
+        ))
     }
 
     /// Checks that a server with this API is there. The token does not go with it.
@@ -264,8 +272,17 @@ impl Client {
         let mut v = self.get(&["notebooks"], query)?;
         // Never `v["notebooks"]` here: to change a value like that ends the tool if the answer is no object.
         let Some(Value::Array(rows)) = v.get_mut("notebooks").map(Value::take) else { return Err(self.not_margin()) };
-        let (Some(library), Some(now), Some(complete)) = (v["library"].as_str(), v["now"].as_str(), v["complete"].as_bool()) else { return Err(self.not_margin()) };
-        Ok(Notebooks { library: library.into(), now: now.into(), complete, rows, next: v["next"].as_str().map(str::to_string), removed: strings(&v["removed"]) })
+        let (Some(library), Some(now), Some(complete)) = (v["library"].as_str(), v["now"].as_str(), v["complete"].as_bool()) else {
+            return Err(self.not_margin());
+        };
+        Ok(Notebooks {
+            library: library.into(),
+            now: now.into(),
+            complete,
+            rows,
+            next: v["next"].as_str().map(str::to_string),
+            removed: strings(&v["removed"]),
+        })
     }
 
     /// The error for a token that cannot organize, before anything else is done for it.
@@ -293,7 +310,12 @@ impl Client {
     }
 
     /// The same, but only those count for which `each` says so.
-    pub fn documents_that(&self, query: &[(&str, &str)], most: usize, mut each: impl FnMut(Value) -> Result<bool, Fail>) -> Result<bool, Fail> {
+    pub fn documents_that(
+        &self,
+        query: &[(&str, &str)],
+        most: usize,
+        mut each: impl FnMut(Value) -> Result<bool, Fail>,
+    ) -> Result<bool, Fail> {
         // The list can change between two pages, and then a document can come twice.
         let mut seen = std::collections::HashSet::new();
         let mut offset = 0;
@@ -325,7 +347,9 @@ impl Client {
                 return Ok(more);
             }
             if offset >= MOST {
-                return Err(Fail::Error(format!("The list has more than {MOST} documents, so the tool stopped. Use --filter to ask for a part.")));
+                return Err(Fail::Error(format!(
+                    "The list has more than {MOST} documents, so the tool stopped. Use --filter to ask for a part."
+                )));
             }
         }
     }
@@ -348,13 +372,18 @@ fn read_up_to(from: impl Read, limit: u64) -> std::io::Result<Option<Vec<u8>>> {
 }
 
 fn size(bytes: u64) -> String {
-    if bytes >= 1024 * 1024 { format!("{} MB", bytes / 1024 / 1024) } else { format!("{} KB", bytes / 1024) }
+    if bytes >= 1024 * 1024 {
+        format!("{} MB", bytes / 1024 / 1024)
+    } else {
+        format!("{} KB", bytes / 1024)
+    }
 }
 
 /// The minutes in "Try again in 15 minutes." One if the text has none.
 fn minutes_in(text: &str) -> u64 {
     let words: Vec<&str> = text.split(' ').collect();
-    let found = words.windows(2).find(|w| w[1].starts_with("minute")).filter(|w| !w[0].is_empty() && w[0].bytes().all(|b| b.is_ascii_digit()));
+    let found =
+        words.windows(2).find(|w| w[1].starts_with("minute")).filter(|w| !w[0].is_empty() && w[0].bytes().all(|b| b.is_ascii_digit()));
     // A number that does not fit is a very long time.
     found.map_or(1, |w| w[0].parse().unwrap_or(u64::MAX))
 }
@@ -382,9 +411,18 @@ mod tests {
 
     #[test]
     fn addresses() {
-        let at = |server: &str, path: &[&str], query: &[(&str, &str)]| Client::new(server_address(server).unwrap(), Token::new("t").unwrap(), "a test", false).ok().unwrap().address(path, query).to_string();
+        let at = |server: &str, path: &[&str], query: &[(&str, &str)]| {
+            Client::new(server_address(server).unwrap(), Token::new("t").unwrap(), "a test", false)
+                .ok()
+                .unwrap()
+                .address(path, query)
+                .to_string()
+        };
         assert_eq!(at("https://a.test", &[], &[]), "https://a.test/api/v1");
-        assert_eq!(at("https://a.test/margin/", &["documents"], &[("filter", "a:\"b c\"&d")]), "https://a.test/margin/api/v1/documents?filter=a%3A%22b+c%22%26d");
+        assert_eq!(
+            at("https://a.test/margin/", &["documents"], &[("filter", "a:\"b c\"&d")]),
+            "https://a.test/margin/api/v1/documents?filter=a%3A%22b+c%22%26d"
+        );
         assert_eq!(at("https://a.test", &["documents", "../x?y#z"], &[]), "https://a.test/api/v1/documents/..%2Fx%3Fy%23z");
     }
 }

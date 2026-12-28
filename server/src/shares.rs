@@ -52,7 +52,11 @@ pub async fn among(conn: &mut PgConnection, user: &UserId, ids: &[String]) -> sq
 pub async fn create(State(state): State<AppState>, user: User, Path(id): Path<String>) -> ApiResult<Response> {
     let mut tx = db::change(&state, &user.id).await?;
     api::lock_doc(&mut tx, &user.id, &id).await?;
-    let trashed: bool = sqlx::query_scalar("SELECT deleted_at IS NOT NULL FROM documents WHERE id = $1 AND user_id = $2").bind(&id).bind(&user.id).fetch_one(&mut *tx).await?;
+    let trashed: bool = sqlx::query_scalar("SELECT deleted_at IS NOT NULL FROM documents WHERE id = $1 AND user_id = $2")
+        .bind(&id)
+        .bind(&user.id)
+        .fetch_one(&mut *tx)
+        .await?;
     if trashed {
         return Err(AppError::conflict("This document is in the Trash. Restore it first."));
     }
@@ -146,7 +150,8 @@ async fn show(State(state): State<AppState>, client: Client, uri: Uri) -> Respon
          <body>\n<main>\n{body}<footer>Shared with Margin</footer>\n</main>\n</body>\n</html>\n",
         escape(&title)
     );
-    (status, [(header::CONTENT_TYPE, "text/html; charset=utf-8".to_string()), (header::CONTENT_SECURITY_POLICY, policy)], html).into_response()
+    (status, [(header::CONTENT_TYPE, "text/html; charset=utf-8".to_string()), (header::CONTENT_SECURITY_POLICY, policy)], html)
+        .into_response()
 }
 
 /// All that the page can show.
@@ -223,8 +228,13 @@ async fn read(state: &AppState, client: &Client, secret: &str) -> ApiResult<(Str
                 FROM highlights h JOIN documents d ON d.id = h.doc_id WHERE d.id = $1 AND d.user_id = $2 ORDER BY n LIMIT $3) first) counted
          ORDER BY n"
     );
-    let mut highlights: Vec<SharedHighlight> =
-        sqlx::query_as(AssertSqlSafe(sql)).bind(&doc.id).bind(&doc.user_id).bind(MOST_HIGHLIGHTS + 1).bind(MOST_BYTES).fetch_all(&mut *conn).await?;
+    let mut highlights: Vec<SharedHighlight> = sqlx::query_as(AssertSqlSafe(sql))
+        .bind(&doc.id)
+        .bind(&doc.user_id)
+        .bind(MOST_HIGHLIGHTS + 1)
+        .bind(MOST_BYTES)
+        .fetch_all(&mut *conn)
+        .await?;
     drop(conn);
     let found = highlights.len();
     highlights.truncate(MOST_HIGHLIGHTS as usize);
@@ -295,7 +305,8 @@ fn is_secret(name: &str) -> bool {
     let name = name.to_ascii_lowercase().replace('-', "_");
     // `user[token]`, `!key`.
     let name = name.trim_matches(|c: char| !c.is_alphanumeric());
-    const NAMES: [&str; 14] = ["key", "apikey", "sig", "signature", "auth", "authorization", "code", "password", "passwd", "pwd", "pass", "sid", "jwt", "otp"];
+    const NAMES: [&str; 14] =
+        ["key", "apikey", "sig", "signature", "auth", "authorization", "code", "password", "passwd", "pwd", "pass", "sid", "jwt", "otp"];
     const ENDS: [&str; 7] = ["token", "_key", "_sig", "signature", "password", "sessid", "sessionid"];
     const STARTS: [&str; 3] = ["session", "x_amz_", "x_goog_"];
     NAMES.contains(&name) || ENDS.iter().any(|e| name.ends_with(e)) || STARTS.iter().any(|s| name.starts_with(s)) || name.contains("secret")
@@ -350,7 +361,8 @@ impl Shared {
         out.push_str(&tag_list(&self.tags));
         out.push_str("</header>\n");
         if let Some(note) = &self.note {
-            let _ = writeln!(out, "<section class=\"about\">\n<h2>Note</h2>\n<p class=\"note\" dir=\"auto\">{}</p>\n</section>", escape(note));
+            let _ =
+                writeln!(out, "<section class=\"about\">\n<h2>Note</h2>\n<p class=\"note\" dir=\"auto\">{}</p>\n</section>", escape(note));
         }
         out.push_str("<section>\n<h2>Highlights</h2>\n");
         if self.highlights.is_empty() && !self.more {

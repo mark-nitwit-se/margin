@@ -90,7 +90,11 @@ fn tokenize(input: &str) -> Result<Vec<Tok>, String> {
                             i += 1;
                             break;
                         }
-                        if has_colon { value.push(chars[i]) } else { key.push(chars[i]) }
+                        if has_colon {
+                            value.push(chars[i])
+                        } else {
+                            key.push(chars[i])
+                        }
                         i += 1;
                     }
                     if !closed {
@@ -260,7 +264,13 @@ impl Parser {
             }
             "feed" | "seen" | "shared" | "organized" => {
                 let want = parse_bool(value).ok_or_else(|| format!("\"{field}\" must be true or false"))?;
-                let want = if op == "not" { !want } else if op == "eq" { want } else { return Err(bad_op()) };
+                let want = if op == "not" {
+                    !want
+                } else if op == "eq" {
+                    want
+                } else {
+                    return Err(bad_op());
+                };
                 let cond = match field {
                     "feed" => "d.location = 'feed'",
                     "seen" => "d.seen",
@@ -307,13 +317,23 @@ impl Parser {
                 let col = format!("d.{field}");
                 let v = value.to_lowercase();
                 if op == "exists" || (field == "problem" && v == "any" && matches!(op, "eq" | "not")) {
-                    let want = if op == "exists" { parse_bool(value).ok_or_else(|| format!("\"{field}__exists\" must be true or false"))? } else { op == "eq" };
+                    let want = if op == "exists" {
+                        parse_bool(value).ok_or_else(|| format!("\"{field}__exists\" must be true or false"))?
+                    } else {
+                        op == "eq"
+                    };
                     return Ok(format!("({col} IS {}NULL)", if want { "NOT " } else { "" }));
                 }
                 match field {
-                    "kind" if !KINDS.contains(&v.as_str()) => return Err(format!("\"{value}\" is not a kind. Use one of: {}", KINDS.join(", "))),
-                    "problem" if !PROBLEMS.contains(&v.as_str()) => return Err(format!("\"{value}\" is not a problem. Use any, or one of: {}", PROBLEMS.join(", "))),
-                    "language" if v.len() != 2 || !v.bytes().all(|b| b.is_ascii_lowercase()) => return Err(format!("\"{value}\" is not a language. Use two letters, such as en")),
+                    "kind" if !KINDS.contains(&v.as_str()) => {
+                        return Err(format!("\"{value}\" is not a kind. Use one of: {}", KINDS.join(", ")))
+                    }
+                    "problem" if !PROBLEMS.contains(&v.as_str()) => {
+                        return Err(format!("\"{value}\" is not a problem. Use any, or one of: {}", PROBLEMS.join(", ")))
+                    }
+                    "language" if v.len() != 2 || !v.bytes().all(|b| b.is_ascii_lowercase()) => {
+                        return Err(format!("\"{value}\" is not a language. Use two letters, such as en"))
+                    }
                     _ => {}
                 }
                 let cmp = match op {
@@ -336,7 +356,11 @@ impl Parser {
                         if n > 1.0 || value.ends_with('%') {
                             n /= 100.0;
                         }
-                        if field == "furthest" { "d.furthest_progress" } else { "d.reading_progress" }
+                        if field == "furthest" {
+                            "d.furthest_progress"
+                        } else {
+                            "d.reading_progress"
+                        }
                     }
                 };
                 let cmp = compare_op(op).ok_or_else(bad_op)?;
@@ -556,9 +580,19 @@ mod tests {
             .execute(&db.pool)
             .await
             .unwrap();
-            sqlx::query("INSERT INTO doc_tags (doc_id, name) SELECT $1->>'id', jsonb_array_elements_text($1->'tags')").bind(doc).execute(&db.pool).await.unwrap();
+            sqlx::query("INSERT INTO doc_tags (doc_id, name) SELECT $1->>'id', jsonb_array_elements_text($1->'tags')")
+                .bind(doc)
+                .execute(&db.pool)
+                .await
+                .unwrap();
             sqlx::query("INSERT INTO topics (user_id, name, made_by, created_at) SELECT owner(), t, 'user', now() FROM jsonb_array_elements_text($1->'topics') t ON CONFLICT DO NOTHING").bind(doc).execute(&db.pool).await.unwrap();
-            sqlx::query("INSERT INTO doc_topics (doc_id, user_id, name) SELECT $1->>'id', owner(), jsonb_array_elements_text($1->'topics')").bind(doc).execute(&db.pool).await.unwrap();
+            sqlx::query(
+                "INSERT INTO doc_topics (doc_id, user_id, name) SELECT $1->>'id', owner(), jsonb_array_elements_text($1->'topics')",
+            )
+            .bind(doc)
+            .execute(&db.pool)
+            .await
+            .unwrap();
             sqlx::query("INSERT INTO shares (user_id, doc_id, token_hash, created_at) SELECT owner(), $1->>'id', '\\x00', now() WHERE $1->>'shared_at' IS NOT NULL").bind(doc).execute(&db.pool).await.unwrap();
             sqlx::query(
                 "INSERT INTO highlights (id, doc_id, text, start_offset, end_offset, created_at, updated_at)
@@ -630,7 +664,13 @@ mod tests {
     /// The rule for the depth holds alone, on the small stack of a thread of the server. Without it this ends the test program.
     #[test]
     fn a_very_deep_query_does_not_fill_the_stack() {
-        for q in ["(".repeat(100_000), "NOT ".repeat(100_000), "NOT (".repeat(100_000), "tag:a (".repeat(100_000), "(".repeat(100_000) + "tag:a" + &")".repeat(100_000)] {
+        for q in [
+            "(".repeat(100_000),
+            "NOT ".repeat(100_000),
+            "NOT (".repeat(100_000),
+            "tag:a (".repeat(100_000),
+            "(".repeat(100_000) + "tag:a" + &")".repeat(100_000),
+        ] {
             let started = std::time::Instant::now();
             assert_eq!(parse(&q, &mut vec![]).unwrap_err(), "The query is nested too deeply.", "{:.30}", q);
             assert!(started.elapsed().as_secs() < 2);

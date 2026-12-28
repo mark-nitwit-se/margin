@@ -39,7 +39,9 @@ pub fn addresses(html: &str) -> Vec<String> {
     let doc = Document::from(html);
     let mut seen = HashSet::new();
     let all = doc.select("img").nodes().iter().filter_map(|img| img.attr("src")).map(|src| src.to_string()).collect::<Vec<_>>();
-    all.into_iter().filter(|src| Url::parse(src).is_ok_and(|u| matches!(u.scheme(), "http" | "https")) && seen.insert(src.clone())).collect()
+    all.into_iter()
+        .filter(|src| Url::parse(src).is_ok_and(|u| matches!(u.scheme(), "http" | "https")) && seen.insert(src.clone()))
+        .collect()
 }
 
 /// The type of an image, from its first bytes. What the site says does not count. Nothing if it is not an image that
@@ -137,23 +139,25 @@ async fn fetch(http: &Fetcher, address: &str, page: Option<&Url>) -> anyhow::Res
 /// error means that the database or the disk did not work.
 pub async fn store_images(state: &AppState, job: &Job) -> anyhow::Result<String> {
     let started = Instant::now();
-    let row: Option<(Option<String>, String)> =
-        sqlx::query_as("SELECT coalesce(read_from, url), content_html FROM documents WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL")
-            .bind(job.doc())
-            .bind(&job.user_id)
-            .fetch_optional(&state.db)
-            .await?;
+    let row: Option<(Option<String>, String)> = sqlx::query_as(
+        "SELECT coalesce(read_from, url), content_html FROM documents WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL",
+    )
+    .bind(job.doc())
+    .bind(&job.user_id)
+    .fetch_optional(&state.db)
+    .await?;
     let Some((page, html)) = row else { return Ok(DELETED.into()) };
     let page = page.and_then(|page| Url::parse(&page).ok());
     // A page can be large. Parsing is CPU work, and it runs off the async threads.
     let all = tokio::task::spawn_blocking(move || addresses(&html)).await?;
 
-    let known: Vec<(String, i64)> =
-        sqlx::query_as("SELECT i.url, b.size FROM document_images i JOIN blobs b ON b.hash = i.hash WHERE i.doc_id = $1 AND i.user_id = $2")
-            .bind(job.doc())
-            .bind(&job.user_id)
-            .fetch_all(&state.db)
-            .await?;
+    let known: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT i.url, b.size FROM document_images i JOIN blobs b ON b.hash = i.hash WHERE i.doc_id = $1 AND i.user_id = $2",
+    )
+    .bind(job.doc())
+    .bind(&job.user_id)
+    .fetch_all(&state.db)
+    .await?;
     let known: HashMap<String, i64> = known.into_iter().collect();
     let mut total = known.values().sum::<i64>() as usize;
     let mut stored = all.iter().filter(|a| known.contains_key(*a)).count();
@@ -163,7 +167,11 @@ pub async fn store_images(state: &AppState, job: &Job) -> anyhow::Result<String>
         .map(|address| {
             let (http, page) = (state.http.clone(), page.clone());
             async move {
-                let result = if started.elapsed() < MAX_TIME { fetch(&http, &address, page.as_ref()).await } else { Err(anyhow!("there was no time left")) };
+                let result = if started.elapsed() < MAX_TIME {
+                    fetch(&http, &address, page.as_ref()).await
+                } else {
+                    Err(anyhow!("there was no time left"))
+                };
                 (address, result)
             }
         })

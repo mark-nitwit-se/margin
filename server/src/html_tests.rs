@@ -66,7 +66,11 @@ impl Setup {
     }
 
     async fn fail(&self, doc: &Value) {
-        sqlx::query("UPDATE documents SET status = 'failed', error = 'x' WHERE id = $1").bind(doc["id"].as_str()).execute(&self.s.db.pool).await.unwrap();
+        sqlx::query("UPDATE documents SET status = 'failed', error = 'x' WHERE id = $1")
+            .bind(doc["id"].as_str())
+            .execute(&self.s.db.pool)
+            .await
+            .unwrap();
         self.s.db.run("DELETE FROM jobs").await;
     }
 }
@@ -85,7 +89,10 @@ async fn a_supplied_page_becomes_an_article_without_a_fetch() {
     );
     // The handler does not read the page. The HTML waits with its job.
     assert_eq!(t.s.db.count(STORED).await, 1);
-    assert_eq!(t.s.db.count("SELECT count(*) FROM jobs WHERE kind = 'read_html' AND status = 'queued' AND priority = 0 AND user_id = 'a'").await, 1);
+    assert_eq!(
+        t.s.db.count("SELECT count(*) FROM jobs WHERE kind = 'read_html' AND status = 'queued' AND priority = 0 AND user_id = 'a'").await,
+        1
+    );
 
     t.work().await;
     let doc = t.doc(&v).await;
@@ -176,14 +183,20 @@ async fn an_address_that_is_saved_already() {
     let v = t.save(json!({ "url": URL, "html": page("First", "") })).await;
     // Before the job ran: the page that came first is the one that counts.
     let again = t.save(json!({ "url": URL, "html": page("Second", ""), "title": "Second", "location": "archive" })).await;
-    assert_eq!((&again["id"], &again["already_saved"], &again["status"], &again["location"]), (&v["id"], &json!(true), &json!("processing"), &json!("inbox")));
+    assert_eq!(
+        (&again["id"], &again["already_saved"], &again["status"], &again["location"]),
+        (&v["id"], &json!(true), &json!("processing"), &json!("inbox"))
+    );
     assert_eq!(t.s.db.count(STORED).await, 1);
     t.work().await;
     let before = t.doc(&v).await;
     assert_eq!(before["title"], "First");
 
     let again = t.save(json!({ "url": URL, "html": page("Second", "<p>new</p>"), "title": "Second", "location": "archive" })).await;
-    assert_eq!((&again["id"], &again["already_saved"], &again["status"], &again["location"]), (&v["id"], &json!(true), &json!("ready"), &json!("inbox")));
+    assert_eq!(
+        (&again["id"], &again["already_saved"], &again["status"], &again["location"]),
+        (&v["id"], &json!(true), &json!("ready"), &json!("inbox"))
+    );
     assert_eq!((t.s.db.count(STORED).await, t.s.db.count(WAITING).await), (0, 0));
     let after = t.doc(&v).await;
     assert_eq!((&after["content_html"], &after["title"]), (&before["content_html"], &before["title"]));
@@ -205,7 +218,10 @@ async fn a_failed_document_is_read_from_the_supplied_page() {
     }
     for (n, doc, first, last) in [(1, &plain, "Tab", "Page"), (2, &named, "Mine", "Mine")] {
         let v = t.save(json!({ "url": format!("{URL}{n}"), "html": page("Page", ""), "title": "Tab" })).await;
-        assert_eq!((&v["id"], &v["already_saved"], &v["status"], &v["error"], &v["title"]), (&doc["id"], &json!(false), &json!("processing"), &json!(null), &json!(first)));
+        assert_eq!(
+            (&v["id"], &v["already_saved"], &v["status"], &v["error"], &v["title"]),
+            (&doc["id"], &json!(false), &json!("processing"), &json!(null), &json!(first))
+        );
         t.work().await;
         let v = t.doc(doc).await;
         assert_eq!((&v["status"], &v["title"]), (&json!("ready"), &json!(last)));
@@ -257,11 +273,17 @@ const HACKER_NEWS: &str = "news.ycombinator.com";
 /// A page of the discussion 201 with one comment, which names the page and who sent it.
 fn discussion(page: usize, last: usize, from: &str) -> String {
     let html = ASK.replace("id=\"202\"", &format!("id=\"{}\"", 300 + page)).replace("Paper.", &format!("Comment {page} from the {from}."));
-    if page < last { html.replace("p=2", &format!("p={}", page + 1)) } else { html.replace("morelink", "x") }
+    if page < last {
+        html.replace("p=2", &format!("p={}", page + 1))
+    } else {
+        html.replace("morelink", "x")
+    }
 }
 
 /// A server whose Hacker News is this site, the address of the discussion there, and what the site was asked for.
-async fn with_hacker_news(answer: impl Fn(usize) -> String + std::marker::Send + Sync + 'static) -> (Setup, String, Arc<Mutex<Vec<String>>>) {
+async fn with_hacker_news(
+    answer: impl Fn(usize) -> String + std::marker::Send + Sync + 'static,
+) -> (Setup, String, Arc<Mutex<Vec<String>>>) {
     let asked = Arc::new(Mutex::new(vec![]));
     let log = asked.clone();
     let port = net::tests::site(move |path| {
@@ -281,14 +303,25 @@ async fn a_discussion_comes_whole_from_the_site() {
     let (_, made) = t.s.json(Some(&t.token), "POST", "/api/account/tokens", json!({ "name": "Phone" })).await;
     let phone = made["token"].as_str().unwrap();
     // A page of a stranger, a later page of the discussion, and one that is no page at all: the address alone counts.
-    let other = page("Other", "<a href=\"https://e.example.com/item?id=9\">x</a>").replace("<head>", "<head><meta http-equiv=\"refresh\" content=\"0; url=https://e.example.com/\">");
-    for (token, address, html) in [(phone, url.clone(), other), (&t.token, format!("{url}&p=2"), discussion(2, 3, "client")), (&t.token, format!("{url}&x=1#301"), "%PDF-1.7 \n%x".into())] {
+    let other = page("Other", "<a href=\"https://e.example.com/item?id=9\">x</a>")
+        .replace("<head>", "<head><meta http-equiv=\"refresh\" content=\"0; url=https://e.example.com/\">");
+    for (token, address, html) in [
+        (phone, url.clone(), other),
+        (&t.token, format!("{url}&p=2"), discussion(2, 3, "client")),
+        (&t.token, format!("{url}&x=1#301"), "%PDF-1.7 \n%x".into()),
+    ] {
         t.s.db.run("DELETE FROM documents").await;
         asked.lock().unwrap().clear();
-        assert_eq!(t.s.json(Some(token), "POST", "/api/documents/html", json!({ "url": address, "html": html, "title": "Tab" })).await.0, 200);
+        assert_eq!(
+            t.s.json(Some(token), "POST", "/api/documents/html", json!({ "url": address, "html": html, "title": "Tab" })).await.0,
+            200
+        );
         t.work().await;
         let doc = t.doc(&t.call("GET", "/api/documents").await[0]).await;
-        assert_eq!((&doc["status"], &doc["url"], &doc["title"]), (&json!("ready"), &json!(address), &json!("Ask HN: How do you keep notes?")));
+        assert_eq!(
+            (&doc["status"], &doc["url"], &doc["title"]),
+            (&json!("ready"), &json!(address), &json!("Ask HN: How do you keep notes?"))
+        );
         let html = doc["content_html"].as_str().unwrap();
         for n in 1..=3 {
             assert!(html.contains(&format!("Comment {n} from the site.")), "{html}");
@@ -325,7 +358,10 @@ async fn a_discussion_that_the_site_does_not_give() {
         t.work().await;
         let doc = t.doc(&v).await;
         let html = doc["content_html"].as_str().unwrap();
-        assert!(doc["status"] == "ready" && html.contains("Comment 1 from the client.") && html.contains("goes on at Hacker News"), "{doc}");
+        assert!(
+            doc["status"] == "ready" && html.contains("Comment 1 from the client.") && html.contains("goes on at Hacker News"),
+            "{doc}"
+        );
         assert_eq!(*asked.lock().unwrap(), ["/item?id=201"]);
         assert_eq!(t.s.db.count("SELECT count(*) FROM jobs WHERE kind = 'read_html' AND status = 'done' AND attempts = 1").await, 1);
         assert_eq!(t.s.db.count(STORED).await, 0);

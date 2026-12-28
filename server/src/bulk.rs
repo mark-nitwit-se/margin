@@ -63,7 +63,8 @@ fn list_params(list: Map<String, Value>) -> ApiResult<ListParams> {
     if let Some((name, _)) = list.iter().find(|(_, v)| v.is_null()) {
         return Err(AppError::bad_request(format!("The parameter \"{name}\" of the list has no value.")));
     }
-    let params: ListParams = serde_json::from_value(Value::Object(list)).map_err(|e| AppError::bad_request(format!("The parameters of the list are not valid: {e}")))?;
+    let params: ListParams = serde_json::from_value(Value::Object(list))
+        .map_err(|e| AppError::bad_request(format!("The parameters of the list are not valid: {e}")))?;
     if params.q.as_deref().is_some_and(|q| db::search_query(q).is_none()) {
         return Err(AppError::bad_request("This search has no words to search for, so it does not choose any documents."));
     }
@@ -79,9 +80,13 @@ pub async fn bulk(State(state): State<AppState>, user: User, body: Result<Json<B
         _ => AppError::bad_request("The request must have a \"select\" (list or ids) and one \"action\" (count, move, add_tag, remove_tag, seen, delete or restore)."),
     })?;
     let action = match action {
-        Action::Count(false) | Action::Delete(false) | Action::Restore(false) => return Err(AppError::bad_request("This action can only be true.")),
+        Action::Count(false) | Action::Delete(false) | Action::Restore(false) => {
+            return Err(AppError::bad_request("This action can only be true."))
+        }
         // An undo puts documents back in the Feed. Otherwise only feeds put documents there.
-        Action::Move(to) if !api::valid_location(&to) || (to == "feed" && matches!(select, Select::List(_))) => return Err(api::unknown_location()),
+        Action::Move(to) if !api::valid_location(&to) || (to == "feed" && matches!(select, Select::List(_))) => {
+            return Err(api::unknown_location())
+        }
         Action::AddTag(tag) => Action::AddTag(clean_tag(&tag)?),
         Action::RemoveTag(tag) => Action::RemoveTag(clean_tag(&tag)?),
         other => other,
@@ -102,7 +107,8 @@ pub async fn bulk(State(state): State<AppState>, user: User, body: Result<Json<B
     // Only a restore touches the Trash. The documents stay locked until the end, so that a change of one of them at the
     // same time comes before or after all of this.
     let in_trash = if matches!(action, Action::Restore(_)) { "IS NOT NULL" } else { "IS NULL" };
-    let sql = format!("SELECT d.id, d.location, d.seen FROM documents d WHERE {selected} AND d.deleted_at {in_trash} FOR NO KEY UPDATE OF d");
+    let sql =
+        format!("SELECT d.id, d.location, d.seen FROM documents d WHERE {selected} AND d.deleted_at {in_trash} FOR NO KEY UPDATE OF d");
     let rows = filter::query(sql, args).fetch_all(&mut *tx).await?;
     let docs: Vec<Selected> = rows
         .iter()
@@ -179,7 +185,13 @@ async fn list_with_links(tx: &mut PgConnection, user: &UserId, changed: Vec<Stri
 /// Changes a tag of these documents and answers which ones really changed. That also changes `updated_at`, as it does for one
 /// document. It is one statement on purpose: the trigger on `doc_tags` runs at its end, and then finds that the documents
 /// have their new number already. With two statements, each document is written twice. Lock the documents first.
-async fn change_tag(tx: &mut PgConnection, user: &UserId, change: &'static str, ids: Vec<String>, tag: String) -> sqlx::Result<Vec<String>> {
+async fn change_tag(
+    tx: &mut PgConnection,
+    user: &UserId,
+    change: &'static str,
+    ids: Vec<String>,
+    tag: String,
+) -> sqlx::Result<Vec<String>> {
     let sql = format!("WITH changed AS ({change}) UPDATE documents d SET updated_at = $3 FROM changed c WHERE d.id = c.doc_id AND d.user_id = $4 RETURNING d.id");
     sqlx::query_scalar(AssertSqlSafe(sql)).bind(ids).bind(tag).bind(db::now()).bind(user).fetch_all(tx).await
 }

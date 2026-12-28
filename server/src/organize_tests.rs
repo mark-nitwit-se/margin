@@ -16,7 +16,10 @@ const PUT: &str = "/api/v1/documents/d1/organize";
 async fn setup() -> Setup {
     let s = TestServer::new(TestDb::new().await);
     let session = s.session(&s.db.user("a").await).await;
-    let token = s.json(Some(&session), "POST", "/api/account/tokens", json!({ "name": "Job", "scope": "organize" })).await.1["token"].as_str().unwrap().to_string();
+    let token = s.json(Some(&session), "POST", "/api/account/tokens", json!({ "name": "Job", "scope": "organize" })).await.1["token"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let t = Setup { s, session, token };
     t.documents(2).await;
     for name in ["ai", "ai/agents", "rust", "food"] {
@@ -115,11 +118,19 @@ async fn a_job_writes_each_field_once() {
     }
     // Sorted. A job leaves the time of the last change as it is, and shows the title as one that no other job may change.
     assert_eq!((&doc["topics"], &doc["updated_at"], &doc["edited_fields"]), (&json!(["ai/agents", "rust"]), &updated, &json!(["title"])));
-    assert_eq!(t.s.db.count("SELECT count(*) FROM documents WHERE organized_at IS NOT NULL AND organize_version = 1 AND found_title = 'Found 1'").await, 1);
+    assert_eq!(
+        t.s.db
+            .count("SELECT count(*) FROM documents WHERE organized_at IS NOT NULL AND organize_version = 1 AND found_title = 'Found 1'")
+            .await,
+        1
+    );
     let log = t.log().await;
     assert_eq!(log.len(), 1);
     assert_eq!((&log[0]["by"], &log[0]["token"]), (&json!("token"), &json!("Job")));
-    assert_eq!(log[0]["before"], json!({ "title": "Found 1", "summary": null, "kind": null, "language": null, "problem": null, "topics": [] }));
+    assert_eq!(
+        log[0]["before"],
+        json!({ "title": "Found 1", "summary": null, "kind": null, "language": null, "problem": null, "topics": [] })
+    );
     assert_eq!(log[0]["after"]["topics"], json!(["ai/agents", "rust"]));
 
     // The same again changes nothing at all.
@@ -137,7 +148,10 @@ async fn a_job_writes_each_field_once() {
     assert_eq!(t.job_ok(json!({ "kind": "news", "problem": null, "summary": "A walrus." })).await, (json!(["kind", "problem"]), json!([])));
     let log = t.log().await;
     assert_eq!((log.len(), &log[0]["before"]["kind"], &log[0]["after"]["kind"]), (1, &json!(null), &json!("news")));
-    assert_eq!((log[0]["before"].get("problem"), log[0]["after"].get("problem"), log[0]["after"].as_object().unwrap().len()), (None, None, 5));
+    assert_eq!(
+        (log[0]["before"].get("problem"), log[0]["after"].get("problem"), log[0]["after"].as_object().unwrap().len()),
+        (None, None, 5)
+    );
     assert_eq!(t.job_ok(json!({ "topics": null, "summary": " \n" })).await, (json!(["summary", "topics"]), json!([])));
     assert_eq!((&t.doc().await["topics"], &t.doc().await["summary"]), (&json!([]), &json!(null)));
     // Only a version: the job looked, and has nothing to say.
@@ -178,16 +192,29 @@ async fn values_have_limits() {
     // What the token cannot write is no field here, and a wrong type is no value.
     for description in ["Say \"yes\"", "Note: read this", "Two\nlines", "a\tb", "<b>", "`x`", "a;b", "\u{202e}abc", "a!"] {
         let answer = t.s.json(Some(&t.token), "POST", "/api/topics", json!({ "name": "new", "description": description })).await;
-        assert_eq!(answer, error("A description from an API token is one line of letters, digits, spaces and , . - / ( ) '"), "{description}");
+        assert_eq!(
+            answer,
+            error("A description from an API token is one line of letters, digits, spaces and , . - / ( ) '"),
+            "{description}"
+        );
     }
-    for body in [json!({ "tags": ["x"] }), json!({ "note": "x" }), json!({ "location": "archive" }), json!({ "summary": 5 }), json!({ "topics": "ai" })] {
+    for body in [
+        json!({ "tags": ["x"] }),
+        json!({ "note": "x" }),
+        json!({ "location": "archive" }),
+        json!({ "summary": 5 }),
+        json!({ "topics": "ai" }),
+    ] {
         assert_eq!(t.job(body.clone()).await.0, 422, "{body}");
     }
     for name_of_topic in ["", "a b", "a/b/c", "/a", "a/", "-a", "a-", "a//b", "å", "A", "a_b", "a%", "x".repeat(41).as_str(), "<b>"] {
         assert_eq!(t.s.json(Some(&t.token), "POST", "/api/topics", json!({ "name": name_of_topic })).await, error(name), "{name_of_topic}");
     }
     let long = json!({ "name": "new", "description": "é".repeat(201) });
-    assert_eq!(t.s.json(Some(&t.token), "POST", "/api/topics", long).await, error("The description is too long. It can have 200 characters."));
+    assert_eq!(
+        t.s.json(Some(&t.token), "POST", "/api/topics", long).await,
+        error("The description is too long. It can have 200 characters.")
+    );
     assert_eq!(t.s.json(Some(&t.token), "POST", "/api/topics", json!({ "name": "ai" })).await, error("There is a topic ai already."));
     assert_eq!(t.rows().await, before);
 
@@ -201,11 +228,17 @@ async fn values_have_limits() {
 async fn topics_of_a_token_are_few() {
     let t = setup().await;
     let t = &t;
-    let add = |name: String| async move { t.s.json(Some(&t.token), "POST", "/api/v1/topics", json!({ "name": name, "description": " Small  (and large) å/ä, it's 1-2. " })).await };
+    let add = |name: String| async move {
+        t.s.json(Some(&t.token), "POST", "/api/v1/topics", json!({ "name": name, "description": " Small  (and large) å/ä, it's 1-2. " }))
+            .await
+    };
     // The first set: up to 30 topics in all, and 4 are there.
     for i in 0..26 {
         let (status, v) = add(format!("first-{i}")).await;
-        assert_eq!((status, &v["made_by"], &v["count"], &v["description"]), (200, &json!("machine"), &json!(0), &json!("Small (and large) å/ä, it's 1-2.")));
+        assert_eq!(
+            (status, &v["made_by"], &v["count"], &v["description"]),
+            (200, &json!("machine"), &json!(0), &json!("Small (and large) å/ä, it's 1-2."))
+        );
     }
     let full = (400, json!({ "error": "API tokens can add at most 5 topics in 24 hours. Use one that is there." }));
     assert_eq!(add("new-0".into()).await, full);
@@ -216,7 +249,8 @@ async fn topics_of_a_token_are_few() {
     }
     assert_eq!(add("new-5".into()).await, full);
     // Another token of the user has the same limit, and the user has none.
-    let other = t.user("POST", "/api/account/tokens", json!({ "name": "Other", "scope": "organize" })).await["token"].as_str().unwrap().to_string();
+    let other =
+        t.user("POST", "/api/account/tokens", json!({ "name": "Other", "scope": "organize" })).await["token"].as_str().unwrap().to_string();
     assert_eq!(t.s.json(Some(&other), "POST", "/api/topics", json!({ "name": "new-5" })).await, full);
     assert_eq!(t.user("POST", "/api/topics", json!({ "name": "mine" })).await["made_by"], "user");
     t.s.db.run("UPDATE topics SET created_at = now() - interval '25 hours' WHERE name = 'new-0'").await;
@@ -225,7 +259,10 @@ async fn topics_of_a_token_are_few() {
     // In all, tokens count only what tokens made, and the user what the user made.
     t.s.db.run("UPDATE topics SET created_at = now() - interval '9 days'").await;
     t.s.db.run("INSERT INTO topics (user_id, name, made_by, created_at) SELECT 'a', 'u' || i, 'user', now() FROM generate_series(1, 300 - (SELECT count(*) FROM topics WHERE made_by = 'user')::int) i").await;
-    assert_eq!(t.s.json(Some(&t.session), "POST", "/api/topics", json!({ "name": "one-more" })).await, (400, json!({ "error": "You can make at most 300 topics." })));
+    assert_eq!(
+        t.s.json(Some(&t.session), "POST", "/api/topics", json!({ "name": "one-more" })).await,
+        (400, json!({ "error": "You can make at most 300 topics." }))
+    );
     assert_eq!(add("one-more".into()).await.0, 200);
     t.s.db.run("DELETE FROM topics WHERE name = 'u1'").await;
     t.s.db.run("INSERT INTO topics (user_id, name, made_by, created_at) SELECT 'a', 'm' || i, 'machine', now() - interval '9 days' FROM generate_series(1, 150 - (SELECT count(*) FROM topics WHERE made_by = 'machine')::int) i").await;
@@ -238,7 +275,9 @@ async fn topics_of_a_token_are_few() {
 async fn topics_at_the_same_time() {
     let t = setup().await;
     let t = &t;
-    t.s.db.run("INSERT INTO topics (user_id, name, made_by, created_at) SELECT 'a', 'u' || i, 'user', now() FROM generate_series(1, 26) i").await;
+    t.s.db
+        .run("INSERT INTO topics (user_id, name, made_by, created_at) SELECT 'a', 'u' || i, 'user', now() FROM generate_series(1, 26) i")
+        .await;
     let add = |i: usize| async move { t.s.json(Some(&t.token), "POST", "/api/topics", json!({ "name": format!("new-{i}") })).await.0 };
     let all = tokio::join!(add(0), add(1), add(2), add(3), add(4), add(5), add(6));
     let good = [all.0, all.1, all.2, all.3, all.4, all.5, all.6].iter().filter(|s| **s == 200).count();
@@ -285,7 +324,10 @@ async fn what_the_user_wrote_stays() {
     assert_eq!((&t.doc().await["language"], &t.doc().await["kind"]), (&json!("sv"), &json!("news")));
     // A write by the user is no visit of the job.
     t.user("PUT", "/api/v1/documents/d2/organize", json!({ "kind": "news", "version": 9 })).await;
-    assert_eq!(t.s.db.count("SELECT count(*) FROM documents WHERE id = 'd2' AND organized_at IS NULL AND organize_version IS NULL").await, 1);
+    assert_eq!(
+        t.s.db.count("SELECT count(*) FROM documents WHERE id = 'd2' AND organized_at IS NULL AND organize_version IS NULL").await,
+        1
+    );
 }
 
 #[tokio::test]
@@ -301,7 +343,11 @@ async fn titles() {
     // A second title of the job. The one from before the first stays known.
     assert_eq!(t.job_ok(json!({ "title": "Second walrus" })).await.0, json!(["title"]));
     assert_eq!(t.s.db.count("SELECT count(*) FROM documents WHERE found_title = 'Found 1' AND 'title' = ANY (edited_fields)").await, 1);
-    assert_eq!((t.found("walrus").await, t.found("Found").await), (1, 1), "the search has the new title, and the other document the old one");
+    assert_eq!(
+        (t.found("walrus").await, t.found("Found").await),
+        (1, 1),
+        "the search has the new title, and the other document the old one"
+    );
     // A later job of the server does not replace it.
     let sql = format!("UPDATE documents d SET {} WHERE id = 'd1'", db::unless_edited("title", "'From the page'"));
     sqlx::query(sqlx::AssertSqlSafe(sql)).execute(&t.s.db.pool).await.unwrap();
@@ -317,7 +363,8 @@ async fn titles() {
 
     // The page of a public link shows the title to others, so the job does not write there.
     t.user("POST", "/api/documents/d2/share", json!(null)).await;
-    let answer = t.s.json(Some(&t.token), "PUT", "/api/documents/d2/organize", json!({ "version": 1, "title": "Read this", "kind": "news" })).await;
+    let answer =
+        t.s.json(Some(&t.token), "PUT", "/api/documents/d2/organize", json!({ "version": 1, "title": "Read this", "kind": "news" })).await;
     assert_eq!((answer.0, t.done(answer.1).await), (200, (json!(["kind"]), json!(["title"]))));
 }
 
@@ -395,7 +442,10 @@ async fn an_undo_gives_the_values_and_their_owner_back() {
     let last = t.log().await[0]["id"].clone();
     t.user("DELETE", "/api/topics/rust", json!(null)).await;
     assert_eq!(t.undo(&last).await, (json!(["summary"]), json!(["topics"])));
-    assert_eq!(t.s.json(Some(&t.session), "POST", "/api/organize/undo", json!({ "log_id": 999_999 })).await, (404, json!({ "error": "not found" })));
+    assert_eq!(
+        t.s.json(Some(&t.session), "POST", "/api/organize/undo", json!({ "log_id": 999_999 })).await,
+        (404, json!({ "error": "not found" }))
+    );
 }
 
 #[tokio::test]
@@ -441,7 +491,10 @@ async fn topics_and_the_search() {
     assert_eq!((t.found("walrus").await, t.found("quokka").await), (1, 1));
 
     let list = t.user("GET", "/api/topics", json!(null)).await;
-    assert_eq!(list.as_array().unwrap().iter().map(|l| (l["name"].as_str().unwrap(), l["count"].as_i64().unwrap())).collect::<Vec<_>>(), [("ai", 0), ("ai/agents", 1), ("food", 0), ("rust", 0)]);
+    assert_eq!(
+        list.as_array().unwrap().iter().map(|l| (l["name"].as_str().unwrap(), l["count"].as_i64().unwrap())).collect::<Vec<_>>(),
+        [("ai", 0), ("ai/agents", 1), ("food", 0), ("rust", 0)]
+    );
     let renamed = t.user("PATCH", "/api/topics/ai/agents", json!({ "name": "helpers" })).await;
     assert_eq!((&renamed["name"], &renamed["description"], &renamed["count"]), (&json!("helpers"), &json!("About ai/agents"), &json!(1)));
     assert_eq!((t.found("agents").await, t.found("helpers").await), (0, 1));
@@ -498,7 +551,8 @@ async fn writes_of_a_day_are_limited() {
     t.job_ok(json!({ "kind": "news" })).await;
     let full = (429, json!({ "error": "API tokens can organize at most 3,000 times in 20 hours. Try again in 1200 minutes." }));
     assert_eq!(t.job(json!({ "kind": "essay" })).await, full);
-    let other = t.user("POST", "/api/account/tokens", json!({ "name": "Other", "scope": "organize" })).await["token"].as_str().unwrap().to_string();
+    let other =
+        t.user("POST", "/api/account/tokens", json!({ "name": "Other", "scope": "organize" })).await["token"].as_str().unwrap().to_string();
     assert_eq!(t.s.json(Some(&other), "PUT", PUT, json!({ "version": 1, "kind": "essay" })).await, full);
     t.user("PUT", PUT, json!({ "kind": "story" })).await;
     assert!(t.s.state.auth.attempt(&auth::ORGANIZE_DAY, "b").is_ok());
@@ -532,7 +586,8 @@ async fn the_log_cannot_be_buried() {
     assert_eq!(t.log().await.len(), 2);
 
     // Another token has a row of its own, and the title that Margin found stays known in both.
-    let other = t.user("POST", "/api/account/tokens", json!({ "name": "Other", "scope": "organize" })).await["token"].as_str().unwrap().to_string();
+    let other =
+        t.user("POST", "/api/account/tokens", json!({ "name": "Other", "scope": "organize" })).await["token"].as_str().unwrap().to_string();
     t.job_ok(json!({ "title": "One" })).await;
     for title in ["Two", "Three"] {
         assert_eq!(t.s.json(Some(&other), "PUT", PUT, json!({ "version": 1, "title": title })).await.0, 200);
@@ -573,7 +628,11 @@ async fn an_undone_edit_gives_the_title_back_to_the_token() {
         let t = &t;
         async move {
             let sql = "SELECT count(*) FROM documents WHERE id = 'd1' AND title = $1 AND found_title IS NOT DISTINCT FROM $2 AND edited_fields = '{title}'";
-            assert_eq!(sqlx::query_scalar::<_, i64>(sql).bind(title).bind(found).fetch_one(&t.s.db.pool).await.unwrap(), 1, "{title} {found:?}");
+            assert_eq!(
+                sqlx::query_scalar::<_, i64>(sql).bind(title).bind(found).fetch_one(&t.s.db.pool).await.unwrap(),
+                1,
+                "{title} {found:?}"
+            );
         }
     };
     t.job_ok(json!({ "title": "First" })).await;
@@ -636,7 +695,10 @@ async fn a_new_text_is_not_organized() {
     t.s.db.run("UPDATE documents SET pdf_text = NULL, pdf_text_version = NULL WHERE id = 'd1'").await;
     crate::jobs::store_view_for_test(&t.s.state, "a", "d1", "<p>another body</p>").await;
     assert_eq!(t.s.db.count(visits).await, 0);
-    assert_eq!(t.s.db.count("SELECT count(*) FROM documents WHERE id = 'd1' AND organized_at IS NULL AND organize_version IS NULL").await, 1);
+    assert_eq!(
+        t.s.db.count("SELECT count(*) FROM documents WHERE id = 'd1' AND organized_at IS NULL AND organize_version IS NULL").await,
+        1
+    );
     let doc = t.doc().await;
     assert_eq!((&doc["summary"], &doc["language"]), (&json!("Of the job"), &json!("sv")));
 }
@@ -674,7 +736,8 @@ async fn a_removal_beside_a_job() {
             if i < 20 {
                 let _ = t.s.json(Some(&t.token), "POST", "/api/topics", json!({ "name": name })).await;
             }
-            let (status, v) = t.s.json(Some(&t.token), "PUT", &path, json!({ "version": 1, "kind": "news", "title": format!("Better {i}") })).await;
+            let (status, v) =
+                t.s.json(Some(&t.token), "PUT", &path, json!({ "version": 1, "kind": "news", "title": format!("Better {i}") })).await;
             if status == 409 {
                 return true;
             }

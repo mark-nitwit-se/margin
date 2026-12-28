@@ -35,7 +35,11 @@ impl Setup {
         let (mut out, mut open) = (vec![], vec![self.s.state.data_dir.join(folder)]);
         while let Some(dir) = open.pop() {
             for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-                if e.path().is_dir() { open.push(e.path()) } else { out.push(e.path()) }
+                if e.path().is_dir() {
+                    open.push(e.path())
+                } else {
+                    out.push(e.path())
+                }
             }
         }
         out
@@ -85,7 +89,11 @@ impl Setup {
 
     /// The hash, the old path and the size.
     async fn row(&self, id: &str) -> (Option<String>, Option<String>, Option<i64>) {
-        sqlx::query_as("SELECT file_hash, file_path, file_size FROM documents WHERE id = $1").bind(id).fetch_one(&self.s.db.pool).await.unwrap()
+        sqlx::query_as("SELECT file_hash, file_path, file_size FROM documents WHERE id = $1")
+            .bind(id)
+            .fetch_one(&self.s.db.pool)
+            .await
+            .unwrap()
     }
 
     async fn storage(&self, user: &str) -> i64 {
@@ -108,12 +116,18 @@ async fn a_file_goes_out_in_pieces() {
     let (_, made) = t.s.json(Some(&t.a), "POST", "/api/account/tokens", json!({ "name": "Script", "scope": "read" })).await;
     for token in [t.a.as_str(), made["token"].as_str().unwrap()] {
         let ask = |method: &str| {
-            let req = axum::http::Request::builder().method(method).uri(format!("/api/v1/documents/{id}/file")).header("authorization", format!("Bearer {token}"));
+            let req = axum::http::Request::builder()
+                .method(method)
+                .uri(format!("/api/v1/documents/{id}/file"))
+                .header("authorization", format!("Bearer {token}"));
             tower::ServiceExt::oneshot(api::routes(&t.s.state).0.with_state(t.s.state.clone()), req.body(Body::empty()).unwrap())
         };
         let res = ask("GET").await.unwrap();
         assert_eq!(res.status(), 200);
-        assert_eq!((&res.headers()["content-type"], &res.headers()["content-length"]), (&"application/pdf".parse().unwrap(), &bytes.len().to_string().parse().unwrap()));
+        assert_eq!(
+            (&res.headers()["content-type"], &res.headers()["content-length"]),
+            (&"application/pdf".parse().unwrap(), &bytes.len().to_string().parse().unwrap())
+        );
         let pieces: Vec<_> = res.into_body().into_data_stream().map(|p| p.unwrap()).collect().await;
         assert!(pieces.len() > 3 && pieces.iter().all(|p| p.len() <= 64 * 1024), "{} pieces", pieces.len());
         assert!(pieces.concat() == bytes);
@@ -174,7 +188,14 @@ async fn two_users_upload_the_same_pdf() {
     let (one_id, two_id) = (one["id"].as_str().unwrap().to_string(), two["id"].as_str().unwrap().to_string());
     assert_eq!((t.files("blobs").len(), t.files("files").len()), (1, 0));
     assert_eq!(t.s.db.count("SELECT count(*) FROM blobs WHERE media_type = 'application/pdf'").await, 1);
-    assert_eq!(t.s.db.count("SELECT count(*) FROM documents d JOIN blobs b ON b.hash = d.file_hash AND b.size = d.file_size WHERE d.file_path IS NULL").await, 2);
+    assert_eq!(
+        t.s.db
+            .count(
+                "SELECT count(*) FROM documents d JOIN blobs b ON b.hash = d.file_hash AND b.size = d.file_size WHERE d.file_path IS NULL"
+            )
+            .await,
+        2
+    );
     assert_eq!(t.s.db.count("SELECT count(*) FROM jobs WHERE kind = 'extract_pdf'").await, 2);
     // The second answer is like the first.
     for doc in [&mut one, &mut two] {
@@ -190,7 +211,13 @@ async fn two_users_upload_the_same_pdf() {
     assert_eq!((t.file(&t.a, &two_id).await.0, t.file(&t.b, &one_id).await.0), (404, 404));
     // Never by the hash.
     let hash = t.row(&one_id).await.0.unwrap();
-    assert_eq!((t.file(&t.a, &hash).await.0, t.s.send(Some(&t.a), "GET", &format!("/api/documents/{one_id}/images/{hash}"), Send::Nothing).await.0), (404, 404));
+    assert_eq!(
+        (
+            t.file(&t.a, &hash).await.0,
+            t.s.send(Some(&t.a), "GET", &format!("/api/documents/{one_id}/images/{hash}"), Send::Nothing).await.0
+        ),
+        (404, 404)
+    );
 
     // The file stays until the last document is gone, and then until it is old enough.
     t.delete(&t.a, &one_id).await;
@@ -220,7 +247,8 @@ async fn uploads_that_fail_leave_nothing() {
     // A body that ends in the middle.
     assert_eq!(send(Body::from(format!("{start}%PDF-1.4 abc"))).await.unwrap().status(), 400);
     // One that comes in very small pieces is good.
-    let pieces: Vec<_> = format!("{start}%PDF-1.4 small\r\n--XX--\r\n").bytes().map(|b| Ok::<_, std::io::Error>(Bytes::from(vec![b]))).collect();
+    let pieces: Vec<_> =
+        format!("{start}%PDF-1.4 small\r\n--XX--\r\n").bytes().map(|b| Ok::<_, std::io::Error>(Bytes::from(vec![b]))).collect();
     assert_eq!(send(Body::from_stream(stream::iter(pieces))).await.unwrap().status(), 200);
     assert_eq!(std::fs::read(&t.files("blobs")[0]).unwrap(), b"%PDF-1.4 small");
     assert_eq!(t.s.db.count("SELECT count(*) FROM documents").await, 1);
@@ -258,7 +286,9 @@ async fn readers_find_new_and_old_files() {
     assert_eq!(t.file(&t.a, "old").await, (200, TWO.to_vec()));
     assert_eq!((t.file(&t.b, "old").await.0, t.file(&t.a, "missing").await.0), (404, 404));
     for doc in ["old", "missing"] {
-        jobs::enqueue(&mut t.s.db.pool.acquire().await.unwrap(), &UserId::from("a"), jobs::EXTRACT_PDF, doc, None, chrono::Utc::now()).await.unwrap();
+        jobs::enqueue(&mut t.s.db.pool.acquire().await.unwrap(), &UserId::from("a"), jobs::EXTRACT_PDF, doc, None, chrono::Utc::now())
+            .await
+            .unwrap();
     }
     let (stop, stopped) = tokio::sync::watch::channel(false);
     let worker = tokio::spawn(jobs::run_worker(t.s.state.clone(), jobs::Config::from_env(), stopped));
@@ -270,7 +300,8 @@ async fn readers_find_new_and_old_files() {
     }
     stop.send(true).unwrap();
     worker.await.unwrap();
-    let ended: Vec<(String, String, Option<String>)> = sqlx::query_as("SELECT doc_id, status, error FROM jobs").fetch_all(&t.s.db.pool).await.unwrap();
+    let ended: Vec<(String, String, Option<String>)> =
+        sqlx::query_as("SELECT doc_id, status, error FROM jobs").fetch_all(&t.s.db.pool).await.unwrap();
     for (doc, status, note) in ended {
         let wanted = if doc == "missing" { ("failed", "The file of this document is missing.") } else { ("done", "output not valid") };
         assert_eq!((status.as_str(), note.as_deref()), (wanted.0, Some(wanted.1)), "{doc}");
@@ -298,10 +329,15 @@ async fn old_files_move_to_the_store() {
     assert_eq!(blobs::move_old_files(state).await.unwrap(), 4);
     assert_eq!((t.files("files"), t.files("blobs").len()), (vec![state.data_dir.join("files/b/other.txt")], 3));
     assert!(!state.data_dir.join("files/a").exists() && state.data_dir.join("files").exists());
-    for (token, doc, bytes) in [(&t.a, new.as_str(), ONE), (&t.a, "a1", ONE), (&t.a, "a2", TWO), (&t.b, "b1", TWO), (&t.a, "first", b"%PDF first")] {
+    for (token, doc, bytes) in
+        [(&t.a, new.as_str(), ONE), (&t.a, "a1", ONE), (&t.a, "a2", TWO), (&t.b, "b1", TWO), (&t.a, "first", b"%PDF first")]
+    {
         assert_eq!(t.file(token, doc).await, (200, bytes.to_vec()), "{doc}");
         let (hash, old, size) = t.row(doc).await;
-        assert_eq!((std::fs::read(blobs::path(&state.data_dir, &hash.unwrap())).unwrap().as_slice(), old, size), (bytes, None, Some(bytes.len() as i64)));
+        assert_eq!(
+            (std::fs::read(blobs::path(&state.data_dir, &hash.unwrap())).unwrap().as_slice(), old, size),
+            (bytes, None, Some(bytes.len() as i64))
+        );
     }
     assert_eq!(t.row("b2").await, (None, Some("files/b/b2.pdf".into()), None));
     assert_eq!(t.s.db.count("SELECT count(*) FROM blobs WHERE media_type = 'application/pdf'").await, 3);
@@ -390,7 +426,13 @@ async fn the_storage_of_a_user() {
     // An image in two places of a library, and an old file.
     let image = blobs::put(&t.s.state, vec![0; 1000], "image/gif").await.unwrap();
     for url in ["https://x.example.com/1", "https://x.example.com/2"] {
-        sqlx::query("INSERT INTO document_images (doc_id, user_id, url, hash) VALUES ($1, 'a', $2, $3)").bind(&doc).bind(url).bind(&image).execute(&t.s.db.pool).await.unwrap();
+        sqlx::query("INSERT INTO document_images (doc_id, user_id, url, hash) VALUES ($1, 'a', $2, $3)")
+            .bind(&doc)
+            .bind(url)
+            .bind(&image)
+            .execute(&t.s.db.pool)
+            .await
+            .unwrap();
     }
     t.old_doc("a", "old", "files/a/old.pdf", Some(&[1; 200])).await;
     assert_eq!((t.storage("a").await, t.storage("b").await), (one + 1200, one + two));
@@ -423,9 +465,20 @@ async fn highlights_of_the_pages_and_of_the_text() {
         text = text.chars().take(at).chain(word.chars()).chain(text.chars().skip(at + 2)).collect();
     }
     let html = format!("<p>{text}</p>");
-    sqlx::query("UPDATE documents SET status = 'ready', content_html = $1, pdf_text = 'done', url = NULL, title = 'P'").bind(&html).execute(&t.s.db.pool).await.unwrap();
+    sqlx::query("UPDATE documents SET status = 'ready', content_html = $1, pdf_text = 'done', url = NULL, title = 'P'")
+        .bind(&html)
+        .execute(&t.s.db.pool)
+        .await
+        .unwrap();
     let list = format!("/api/documents/{doc}/highlights");
-    for (text, start, page, text_page) in [("t3", 900, None, Some(3)), ("p2", 50, Some(2), None), ("t2", 10, None, Some(2)), ("t?", 5, None, None), ("p1", 70, Some(1), None), ("p2b", 60, Some(2), None)] {
+    for (text, start, page, text_page) in [
+        ("t3", 900, None, Some(3)),
+        ("p2", 50, Some(2), None),
+        ("t2", 10, None, Some(2)),
+        ("t?", 5, None, None),
+        ("p1", 70, Some(1), None),
+        ("p2b", 60, Some(2), None),
+    ] {
         let body = json!({ "text": text, "start_offset": start, "end_offset": start + 2, "page": page, "text_page": text_page });
         let (status, made) = t.s.json(Some(&t.a), "POST", &list, body).await;
         assert_eq!((status, &made["page"], &made["text_page"]), (200, &json!(page), &json!(text_page)));
@@ -446,7 +499,10 @@ async fn highlights_of_the_pages_and_of_the_text() {
     assert_eq!((&one["content_html"], &one["pdf_text"]), (&json!(html), &json!("done")));
     let content = t.s.json(Some(&t.a), "POST", "/api/sync/content", json!({ "ids": [doc] })).await.1;
     let content = &content["documents"][0];
-    assert_eq!((&content["content_html"], &content["pdf_text"], &content["file"]["size"]), (&json!(html), &json!("done"), &json!(ONE.len())));
+    assert_eq!(
+        (&content["content_html"], &content["pdf_text"], &content["file"]["size"]),
+        (&json!(html), &json!("done"), &json!(ONE.len()))
+    );
     // A device that has no room for the text still hears of the file.
     let less = t.s.json(Some(&t.a), "POST", "/api/sync/content", json!({ "ids": [doc], "without_text": [doc, "other"] })).await.1;
     let less = &less["documents"][0];
@@ -454,7 +510,10 @@ async fn highlights_of_the_pages_and_of_the_text() {
     assert_eq!(t.s.json(Some(&t.b), "GET", &format!("/api/documents/{doc}"), json!(null)).await.0, 404);
     assert_eq!(t.s.json(Some(&t.b), "POST", "/api/sync/content", json!({ "ids": [doc] })).await.1["documents"], json!([]));
 
-    for bad in [json!({ "text": "x", "start_offset": 0, "end_offset": 1, "page": 1, "text_page": 1 }), json!({ "text": "x", "start_offset": 0, "end_offset": 1, "text_page": 0 })] {
+    for bad in [
+        json!({ "text": "x", "start_offset": 0, "end_offset": 1, "page": 1, "text_page": 1 }),
+        json!({ "text": "x", "start_offset": 0, "end_offset": 1, "text_page": 0 }),
+    ] {
         assert_eq!(t.s.json(Some(&t.a), "POST", &list, bad).await.0, 400);
     }
 }
@@ -478,7 +537,9 @@ async fn a_highlight_of_the_text_must_fit_it() {
         sqlx::query("UPDATE documents SET status = 'ready', pdf_text = $1").bind(state).execute(&t.s.db.pool).await.unwrap();
         assert_eq!(send(list.clone(), at("One", 0, 3)).await, (400, "This PDF has no text view yet.".into()), "{state:?}");
     }
-    t.s.db.run("UPDATE documents SET pdf_text = 'truncated', content_html = '<span data-page=\"1\"></span><h2>One &amp; 😀</h2>\n<p>two</p>'").await;
+    t.s.db
+        .run("UPDATE documents SET pdf_text = 'truncated', content_html = '<span data-page=\"1\"></span><h2>One &amp; 😀</h2>\n<p>two</p>'")
+        .await;
     // "One & 😀" has 8 UTF-16 units, then comes the line break.
     assert_eq!(send(list.clone(), at("One & 😀 two", 0, 12)).await.0, 200);
     assert_eq!(send(list.clone(), at("two", 9, 12)).await.0, 200);
@@ -503,7 +564,9 @@ async fn a_highlight_while_a_newer_version_makes_the_text_again() {
     let list = format!("/api/documents/{doc}/highlights");
     let begin = || async {
         t.s.db.run("DELETE FROM highlights").await;
-        t.s.db.run("UPDATE documents SET status = 'ready', pdf_text = 'done', pdf_text_version = 0, content_html = '<p>old text</p>'").await;
+        t.s.db
+            .run("UPDATE documents SET status = 'ready', pdf_text = 'done', pdf_text_version = 0, content_html = '<p>old text</p>'")
+            .await;
     };
     let highlight = || async { t.s.json(Some(&t.a), "POST", &list, json!({ "text": "old", "start_offset": 0, "end_offset": 3 })).await.0 };
     let store = || jobs::store_view_for_test(&t.s.state, "a", &doc, "<p>new text</p>");
@@ -511,7 +574,8 @@ async fn a_highlight_while_a_newer_version_makes_the_text_again() {
     let check = |status: u16| {
         let (t, doc) = (&t, &doc);
         async move {
-            let html: String = sqlx::query_scalar("SELECT content_html FROM documents WHERE id = $1").bind(doc).fetch_one(&t.s.db.pool).await.unwrap();
+            let html: String =
+                sqlx::query_scalar("SELECT content_html FROM documents WHERE id = $1").bind(doc).fetch_one(&t.s.db.pool).await.unwrap();
             let count = t.s.db.count("SELECT count(*) FROM highlights").await;
             match status {
                 200 => assert_eq!((html.as_str(), count), ("<p>old text</p>", 1)),

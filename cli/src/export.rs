@@ -69,7 +69,8 @@ fn once(args: &Parsed, client: &Client, query: &[(&str, &str)], first: bool) -> 
     stored?;
     // A wrong token would else empty the folder: for another account, every document of this one is gone.
     let other_account = point.as_ref().is_some_and(|p| folder.last["library"].as_str().is_some_and(|before| before != p.library));
-    folder.last = point.map_or(Value::Null, |p| json!({ "server": folder.server, "library": p.library, "flags": export.flags, "now": p.now }));
+    folder.last =
+        point.map_or(Value::Null, |p| json!({ "server": folder.server, "library": p.library, "flags": export.flags, "now": p.now }));
     folder.forget_deleted();
     folder.store()?;
     if args.has("--prune") && !other_account {
@@ -99,7 +100,11 @@ fn once(args: &Parsed, client: &Client, query: &[(&str, &str)], first: bool) -> 
     } else if first && folder.new_gone.is_empty() {
         say("Nothing changed since the last export.");
     }
-    if left > 0 { Err(Fail::Said) } else { Ok(()) }
+    if left > 0 {
+        Err(Fail::Said)
+    } else {
+        Ok(())
+    }
 }
 
 // ---------------------------------------------------------------- again and again
@@ -108,7 +113,11 @@ fn once(args: &Parsed, client: &Client, query: &[(&str, &str)], first: bool) -> 
 static STOP: AtomicBool = AtomicBool::new(false);
 
 fn go_on() -> Result<(), Fail> {
-    if STOP.load(Ordering::SeqCst) { Err(Fail::Closed) } else { Ok(()) }
+    if STOP.load(Ordering::SeqCst) {
+        Err(Fail::Closed)
+    } else {
+        Ok(())
+    }
 }
 
 /// A time such as `90s`, `15m` or `2h`: at least a minute, and at most a week.
@@ -176,7 +185,8 @@ fn again_and_again(every: Duration, stopped: &mpsc::Receiver<()>, mut work: impl
 }
 
 fn minutes(time: Duration) -> String {
-    format!("{:.1}", time.as_secs_f64() / 60.0).trim_end_matches(".0").to_string() + if time.as_secs() == 60 { " minute" } else { " minutes" }
+    format!("{:.1}", time.as_secs_f64() / 60.0).trim_end_matches(".0").to_string()
+        + if time.as_secs() == 60 { " minute" } else { " minutes" }
 }
 
 // ---------------------------------------------------------------- what the server has
@@ -349,7 +359,9 @@ impl Export<'_> {
             match self.client.rows(&["documents", d["id"].as_str().unwrap_or_default(), "highlights"], &[]) {
                 Ok(rows) if rows.is_empty() => {}
                 // It was deleted a moment ago.
-                Err(Trouble::Refused(text) | Trouble::NotFound(text) | Trouble::Busy(text) | Trouble::Broken(text)) => folder.leave(d["title"].as_str().unwrap_or_default(), &text),
+                Err(Trouble::Refused(text) | Trouble::NotFound(text) | Trouble::Busy(text) | Trouble::Broken(text)) => {
+                    folder.leave(d["title"].as_str().unwrap_or_default(), &text)
+                }
                 rows => self.put(folder, d, &rows?)?,
             }
         }
@@ -500,7 +512,13 @@ fn remove_leftovers(dir: &Path) {
         let name = file.file_name();
         let number = name.to_str().and_then(|n| n.strip_prefix(".margin-")?.strip_suffix(".tmp"));
         let is_ours = number.is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
-        let is_old = || file.metadata().ok().filter(|m| m.is_file()).and_then(|m| m.modified().ok()?.elapsed().ok()).is_some_and(|age| age.as_secs() > 3600);
+        let is_old = || {
+            file.metadata()
+                .ok()
+                .filter(|m| m.is_file())
+                .and_then(|m| m.modified().ok()?.elapsed().ok())
+                .is_some_and(|age| age.as_secs() > 3600)
+        };
         if is_ours && is_old() {
             let _ = fs::remove_file(file.path());
         }
@@ -534,14 +552,31 @@ impl Folder {
             let list: Option<Value> = serde_json::from_str(&stored).ok();
             // Somebody can have changed it, so nothing in it is certain, also not that it is an object.
             let part = |l: &mut Value, key: &str| l.get_mut(key).and_then(Value::as_object_mut).map(std::mem::take);
-            list.and_then(|mut l| Some((part(&mut l, "files")?, part(&mut l, "last").map_or(Value::Null, Value::Object)))).ok_or_else(|| {
-                Fail::Error(format!("{} has a mistake in it. Delete it, and then use --force to replace the files of the last export.", one_line(&path.display().to_string())))
-            })?
+            list.and_then(|mut l| Some((part(&mut l, "files")?, part(&mut l, "last").map_or(Value::Null, Value::Object)))).ok_or_else(
+                || {
+                    Fail::Error(format!(
+                        "{} has a mistake in it. Delete it, and then use --force to replace the files of the last export.",
+                        one_line(&path.display().to_string())
+                    ))
+                },
+            )?
         };
         // Two documents never have the same file, also if the list says so.
         let mut taken = HashSet::new();
-        let files = list.into_iter().filter(|(_, f)| f["name"].as_str().is_some_and(|n| is_plain(n) && taken.insert(same_file(n)))).collect();
-        Ok(Folder { dir: dir.into(), force, server: String::new(), last, files, taken, waiting: vec![], stored, counts: Counts::default(), new_gone: vec![] })
+        let files =
+            list.into_iter().filter(|(_, f)| f["name"].as_str().is_some_and(|n| is_plain(n) && taken.insert(same_file(n)))).collect();
+        Ok(Folder {
+            dir: dir.into(),
+            force,
+            server: String::new(),
+            last,
+            files,
+            taken,
+            waiting: vec![],
+            stored,
+            counts: Counts::default(),
+            new_gone: vec![],
+        })
     }
 
     /// A document keeps the name of its file, also when its title changes: other notes can link to the file.
@@ -551,7 +586,8 @@ impl Folder {
         }
         let id: String = id.chars().filter(char::is_ascii_alphanumeric).take(64).collect();
         let short: String = id.chars().take(8).collect();
-        let marks = [short.clone(), id].into_iter().filter(|m| !m.is_empty()).chain((2..).map(|n| format!("{short} {n}").trim().to_string()));
+        let marks =
+            [short.clone(), id].into_iter().filter(|m| !m.is_empty()).chain((2..).map(|n| format!("{short} {n}").trim().to_string()));
         marks.map(|mark| name_with(title, &mark)).find(|name| !self.taken.contains(&same_file(name))).expect("the numbers do not end")
     }
 
@@ -587,7 +623,10 @@ impl Folder {
             // Not in `before`: if the user puts this text back, it is theirs again. A new file takes the place of a link, and does not go
             // where the link points.
             Ok(There::File(_) | There::Link) if self.force => None,
-            Ok(There::File(_)) => Some(format!("{}. --force replaces it.", if known { "somebody changed it after the last export" } else { "margin export did not write it" })),
+            Ok(There::File(_)) => Some(format!(
+                "{}. --force replaces it.",
+                if known { "somebody changed it after the last export" } else { "margin export did not write it" }
+            )),
             Ok(There::Link | There::Other) => Some("there is something else with this name.".into()),
         };
         if let Some(why) = problem {
@@ -614,7 +653,11 @@ impl Folder {
             return Ok(());
         }
         self.waiting.push((name, text, there.unwrap_or(There::Other)));
-        if self.waiting.len() >= TOGETHER { self.write_waiting() } else { Ok(()) }
+        if self.waiting.len() >= TOGETHER {
+            self.write_waiting()
+        } else {
+            Ok(())
+        }
     }
 
     /// First the list, then the files. Stopped in between, a file has the text of `before` or of `hash`, or is not there, and
@@ -676,7 +719,9 @@ impl Folder {
     /// Notes that these documents have no notebook any more. Those of another server, and those that have no file here, do not count.
     fn mark_gone(&mut self, ids: Vec<String>) {
         for id in ids {
-            let Some(entry) = self.files.get_mut(&id).filter(|f| f["server"] == self.server.as_str() && f["gone"] != true) else { continue };
+            let Some(entry) = self.files.get_mut(&id).filter(|f| f["server"] == self.server.as_str() && f["gone"] != true) else {
+                continue;
+            };
             entry["gone"] = true.into();
             let name = entry["name"].as_str().unwrap_or_default().to_string();
             // Without a hash it is a file of the user. A file that is not there needs no word either.
@@ -691,13 +736,16 @@ impl Folder {
     /// After a look at all documents: forgets those that did not come and whose files are not there.
     fn forget_missing(&mut self, seen: &HashSet<String>) {
         let (dir, server) = (&self.dir, &self.server);
-        self.files.retain(|id, f| seen.contains(id) || f["server"] != server.as_str() || is_there(&dir.join(f["name"].as_str().unwrap_or_default())));
+        self.files.retain(|id, f| {
+            seen.contains(id) || f["server"] != server.as_str() || is_there(&dir.join(f["name"].as_str().unwrap_or_default()))
+        });
     }
 
     /// Deletes the files of documents that are gone, if they still are what the tool wrote. It asks for each document again, because
     /// a deleted file does not come back.
     fn prune(&mut self, client: &Client) -> Result<(), Fail> {
-        let gone: Vec<String> = self.files.iter().filter(|(_, f)| f["gone"] == true && f["server"] == self.server.as_str()).map(|(id, _)| id.clone()).collect();
+        let gone: Vec<String> =
+            self.files.iter().filter(|(_, f)| f["gone"] == true && f["server"] == self.server.as_str()).map(|(id, _)| id.clone()).collect();
         for id in gone {
             go_on()?;
             let is_back = match client.get(&["documents", &id], &[]) {
@@ -705,7 +753,9 @@ impl Folder {
                 d => {
                     let d = d?;
                     if d["id"] != id.as_str() {
-                        return Err(Fail::Error("The server gave another document than the tool asked for, so nothing more was deleted.".into()));
+                        return Err(Fail::Error(
+                            "The server gave another document than the tool asked for, so nothing more was deleted.".into(),
+                        ));
                     }
                     d["deleted_at"].is_null() && (d["highlight_count"] != 0 || d["note"].as_str().is_some_and(|n| !n.is_empty()))
                 }
@@ -794,7 +844,8 @@ mod tests {
     }
 
     fn names(dir: &Path) -> Vec<String> {
-        let mut names: Vec<String> = fs::read_dir(dir).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).filter(|n| n != LIST).collect();
+        let mut names: Vec<String> =
+            fs::read_dir(dir).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).filter(|n| n != LIST).collect();
         names.sort();
         names
     }
@@ -816,7 +867,25 @@ mod tests {
         let dir = temp("names");
         let mut folder = open(&dir.join("in"), false);
         let long = "é".repeat(300);
-        let titles = ["../../etc/passwd", "..", "a/b\\c", "C:\\x", "CON", "con.txt", "nul", ".hidden", "", " . ", "日本語 😀", "a\0b\nc", "/abs", "x.", long.as_str(), "same", "SAME"];
+        let titles = [
+            "../../etc/passwd",
+            "..",
+            "a/b\\c",
+            "C:\\x",
+            "CON",
+            "con.txt",
+            "nul",
+            ".hidden",
+            "",
+            " . ",
+            "日本語 😀",
+            "a\0b\nc",
+            "/abs",
+            "x.",
+            long.as_str(),
+            "same",
+            "SAME",
+        ];
         for (i, title) in titles.iter().enumerate() {
             folder.put(&format!("{i:08}-0000-4000-8000-000000000000"), title, title.to_string()).ok().unwrap();
         }
@@ -850,7 +919,10 @@ mod tests {
             let names = names(&dir);
             assert_eq!(names.len(), 2 * ids.len(), "{names:?}");
             assert!(names.iter().all(|n| n.len() <= LONGEST), "{names:?}");
-            assert!(["T (12345678).md", "T (12345678b).md", "T (x).md", "T (2).md"].iter().all(|n| names.contains(&n.to_string())), "{names:?}");
+            assert!(
+                ["T (12345678).md", "T (12345678b).md", "T (x).md", "T (2).md"].iter().all(|n| names.contains(&n.to_string())),
+                "{names:?}"
+            );
             // The next run finds each one again.
             let mut folder = open(&dir, force);
             for id in ids {
@@ -930,7 +1002,9 @@ mod tests {
     fn leftovers_go_after_an_hour() {
         let dir = temp("leftovers");
         fs::create_dir_all(&dir).unwrap();
-        for (name, minutes) in [(".margin-12.tmp", 61), (".margin-13.tmp", 5), (".margin-x.tmp", 61), (".margin-.tmp", 61), ("mine.tmp", 61)] {
+        for (name, minutes) in
+            [(".margin-12.tmp", 61), (".margin-13.tmp", 5), (".margin-x.tmp", 61), (".margin-.tmp", 61), ("mine.tmp", 61)]
+        {
             let time = std::time::SystemTime::now() - std::time::Duration::from_secs(minutes * 60);
             fs::File::create(dir.join(name)).unwrap().set_modified(time).unwrap();
         }
@@ -990,7 +1064,10 @@ mod tests {
     #[test]
     fn times_to_wait() {
         let seconds = |text: &str| time_between(text).ok().map(|t| t.as_secs());
-        assert_eq!((seconds("60s"), seconds("1m"), seconds("15m"), seconds("2h"), seconds("7d")), (Some(60), Some(60), Some(900), Some(7200), Some(604_800)));
+        assert_eq!(
+            (seconds("60s"), seconds("1m"), seconds("15m"), seconds("2h"), seconds("7d")),
+            (Some(60), Some(60), Some(900), Some(7200), Some(604_800))
+        );
         for bad in ["", "m", "15", "59s", "0m", "8d", "-5m", "+5m", "1.5h", "5 m", "5é", "99999999999999999999d", "9999999999999999999h"] {
             assert_eq!(seconds(bad), None, "{bad}");
         }
@@ -1058,7 +1135,10 @@ mod tests {
         let mut folder = open(&dir, false);
         folder.server = "a".into();
         folder.mark_gone(["1", "2", "3"].map(String::from).to_vec());
-        assert_eq!((folder.new_gone.as_slice(), &folder.files["1"]["gone"], folder.files["2"].get("gone")), (["T (1).md".to_string()].as_slice(), &json!(true), None));
+        assert_eq!(
+            (folder.new_gone.as_slice(), &folder.files["1"]["gone"], folder.files["2"].get("gone")),
+            (["T (1).md".to_string()].as_slice(), &json!(true), None)
+        );
         // Once is enough.
         folder.mark_gone(vec!["1".into()]);
         assert_eq!(folder.new_gone.len(), 1);

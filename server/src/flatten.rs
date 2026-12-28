@@ -45,8 +45,15 @@ pub struct Budget {
     time: Duration,
 }
 
-const BUDGET: Budget =
-    Budget { stream: 16 << 20, read: 512 << 20, page: 8 << 20, kept: 128 << 20, forms: 64 << 20, steps: 10_000_000, time: Duration::from_secs(15) };
+const BUDGET: Budget = Budget {
+    stream: 16 << 20,
+    read: 512 << 20,
+    page: 8 << 20,
+    kept: 128 << 20,
+    forms: 64 << 20,
+    steps: 10_000_000,
+    time: Duration::from_secs(15),
+};
 
 /// Why a page is not done.
 #[derive(Debug, PartialEq)]
@@ -152,7 +159,14 @@ fn flatten_within(doc: &mut Document, budget: &Budget) -> (BTreeSet<ObjectId>, u
         }
     }
     let (read, kept) = (flat.read, flat.kept);
-    let fonts: BTreeMap<usize, Object> = done.iter().flat_map(|p| &p.fonts).map(|n| (*n, flat.fonts[*n].0)).collect::<BTreeMap<_, _>>().into_iter().map(|(n, o)| (n, o.clone())).collect();
+    let fonts: BTreeMap<usize, Object> = done
+        .iter()
+        .flat_map(|p| &p.fonts)
+        .map(|n| (*n, flat.fonts[*n].0))
+        .collect::<BTreeMap<_, _>>()
+        .into_iter()
+        .map(|(n, o)| (n, o.clone()))
+        .collect();
     drop(flat);
 
     // Each font as an object of its own, so that the repairs of the fonts find it.
@@ -247,7 +261,30 @@ fn operators(content: &[u8]) -> Option<Vec<Operation>> {
     // The parser panics on an image in the stream that does not say its colours.
     let read = |content: &[u8]| catch_unwind(AssertUnwindSafe(|| Content::decode(content))).ok()?.ok();
     let mut all = read(content).or_else(|| read(&without_images(content)))?.operations;
-    all.retain(|op| matches!(op.operator.as_str(), "q" | "Q" | "cm" | "BT" | "ET" | "T*" | "Tm" | "Td" | "TD" | "Tc" | "Tw" | "Tz" | "TL" | "Ts" | "Tf" | "Tj" | "TJ" | "'" | "\"" | "Do"));
+    all.retain(|op| {
+        matches!(
+            op.operator.as_str(),
+            "q" | "Q"
+                | "cm"
+                | "BT"
+                | "ET"
+                | "T*"
+                | "Tm"
+                | "Td"
+                | "TD"
+                | "Tc"
+                | "Tw"
+                | "Tz"
+                | "TL"
+                | "Ts"
+                | "Tf"
+                | "Tj"
+                | "TJ"
+                | "'"
+                | "\""
+                | "Do"
+        )
+    });
     all.shrink_to_fit();
     Some(all)
 }
@@ -335,12 +372,20 @@ impl<'a> Flat<'a> {
     }
 
     fn check_time(&self) -> Result<(), Stop> {
-        if self.start.elapsed() > self.budget.time { Err(Stop::All) } else { Ok(()) }
+        if self.start.elapsed() > self.budget.time {
+            Err(Stop::All)
+        } else {
+            Ok(())
+        }
     }
 
     /// There is too much on this page.
     fn too_much(&self) -> Stop {
-        if self.inside.is_empty() { Stop::Page } else { Stop::Forms }
+        if self.inside.is_empty() {
+            Stop::Page
+        } else {
+            Stop::Forms
+        }
     }
 
     /// So many bytes are about to be written.
@@ -430,7 +475,9 @@ impl<'a> Flat<'a> {
                         "Td" | "TD" => 2,
                         _ => 1,
                     };
-                    if let Some(numbers) = Some(&op.operands).filter(|o| o.len() == count).and_then(|o| o.iter().map(number).collect::<Option<Vec<f64>>>()) {
+                    if let Some(numbers) =
+                        Some(&op.operands).filter(|o| o.len() == count).and_then(|o| o.iter().map(number).collect::<Option<Vec<f64>>>())
+                    {
                         self.put_numbers(&numbers, name)?;
                     }
                 }
@@ -573,7 +620,11 @@ fn written(n: f64) -> String {
         return format!("{}", n as i64);
     }
     let n = n as f32;
-    if n.fract() == 0.0 { format!("{n:.1}") } else { format!("{n}") }
+    if n.fract() == 0.0 {
+        format!("{n:.1}")
+    } else {
+        format!("{n}")
+    }
 }
 
 /// How large a character of a Type 3 font is, as a multiple of the size that the stream gives, or nothing for another font. Most have a
@@ -626,7 +677,8 @@ mod tests {
         // Two seconds in a release build. Tests run slower, and next to each other.
         assert!(start.elapsed().as_secs() < 10, "{:?}", start.elapsed());
         let pages: Vec<ObjectId> = doc.page_iter().collect();
-        let content: Vec<String> = pages.iter().map(|p| String::from_utf8_lossy(&doc.get_page_content(*p).unwrap()).trim().to_string()).collect();
+        let content: Vec<String> =
+            pages.iter().map(|p| String::from_utf8_lossy(&doc.get_page_content(*p).unwrap()).trim().to_string()).collect();
         assert!(read <= budget.read + 100 && kept <= budget.kept, "{read} {kept}");
         let new: usize = content.iter().filter(|c| c.contains("]TJ")).map(String::len).sum();
         assert!(new <= kept);
@@ -754,7 +806,8 @@ mod tests {
         assert_eq!(unpack(&packed(&["FlateDecode", "FlateDecode"], pack(&pack(b"q Q"))), 16 << 20).as_deref(), Some(&b"q Q"[..]));
         // The end is missing, or the data has no header: what can be read counts.
         let part = pack(TEXT.as_bytes());
-        assert!(unpack(&packed(&["FlateDecode"], part[..part.len() - 5].to_vec()), 1000).is_some_and(|t| TEXT.as_bytes().starts_with(&t) && !t.is_empty()));
+        assert!(unpack(&packed(&["FlateDecode"], part[..part.len() - 5].to_vec()), 1000)
+            .is_some_and(|t| TEXT.as_bytes().starts_with(&t) && !t.is_empty()));
         // The page with it stays as it was.
         let mut doc = load(&[TEXT, TEXT], &[]);
         let first = doc.page_iter().next().unwrap();
@@ -767,7 +820,10 @@ mod tests {
     #[test]
     fn no_number_that_nobody_can_calculate_with() {
         let large = "9".repeat(39) + ".0";
-        let page = format!("1 0 0 1 {} 0 cm BT /F0 10 Tf 0.5 Tc 340000000000000000000000000000000000000.0 0 Td 50 -0.25 Td [(a) {large} (b) -120.5] TJ ET", "9".repeat(50) + ".0");
+        let page = format!(
+            "1 0 0 1 {} 0 cm BT /F0 10 Tf 0.5 Tc 340000000000000000000000000000000000000.0 0 Td 50 -0.25 Td [(a) {large} (b) -120.5] TJ ET",
+            "9".repeat(50) + ".0"
+        );
         let (pages, ..) = within(load(&[&page], &[]), &BUDGET);
         assert_eq!(pages[0], format!("BT /F0 10 Tf 0.5 Tc {:.1} 0 Td 50 -0.25 Td [ <61><62>-120.5 ]TJ ET", 3.4e38f32));
         for n in [0.0, -3.0, 1e-7, 1e15, 3.4e38, 16777217.0] {

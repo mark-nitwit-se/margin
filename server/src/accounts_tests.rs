@@ -183,7 +183,13 @@ async fn sessions_end() {
     // Use moves the end of a session. A session that is not used ends.
     s.db.run("UPDATE sessions SET last_used_at = now() - interval '80 days', expires_at = now() + interval '10 days'").await;
     assert!(s.works(&fourth).await);
-    assert_eq!(s.db.count("SELECT count(*) FROM sessions WHERE expires_at > now() + interval '89 days' AND last_used_at > now() - interval '1 minute'").await, 1);
+    assert_eq!(
+        s.db.count(
+            "SELECT count(*) FROM sessions WHERE expires_at > now() + interval '89 days' AND last_used_at > now() - interval '1 minute'"
+        )
+        .await,
+        1
+    );
     s.db.run("UPDATE sessions SET expires_at = now() - interval '1 second'").await;
     assert!(!s.works(&fourth).await);
     auth::prune(&mut s.db.pool.acquire().await.unwrap()).await.unwrap();
@@ -197,7 +203,10 @@ async fn a_new_password_ends_the_other_sessions() {
     let second = token(&s.ok(None, "POST", "/api/auth/sign-in", json!({ "email": "admin@example.com", "password": PASSWORD })).await);
     let change = |current: &str, new: &str| json!({ "current_password": current, "new_password": new });
     // A wrong current password is not a lost session.
-    assert_eq!(error(&s.post(Some(&second), "/api/me/password", change("wrong wrong", "another password")).await), (400, "The current password is not correct.".into()));
+    assert_eq!(
+        error(&s.post(Some(&second), "/api/me/password", change("wrong wrong", "another password")).await),
+        (400, "The current password is not correct.".into())
+    );
     assert_eq!(s.post(Some(&second), "/api/me/password", change(PASSWORD, "short")).await.0, 400);
     assert!(s.works(&first).await);
     s.ok(Some(&second), "POST", "/api/admin/invites", json!({})).await;
@@ -276,7 +285,9 @@ async fn an_invitation_that_is_used_twice_at_once_makes_one_account() {
     let s = TestServer::new(TestDb::new().await);
     let admin = s.setup().await;
     let link = s.ok(Some(&admin), "POST", "/api/admin/invites", json!({})).await;
-    let accept = |email: &str| s.post(None, "/api/auth/accept-invite", json!({ "token": link["token"], "email": email, "name": "B", "password": PASSWORD }));
+    let accept = |email: &str| {
+        s.post(None, "/api/auth/accept-invite", json!({ "token": link["token"], "email": email, "name": "B", "password": PASSWORD }))
+    };
     let (a, b, c) = tokio::join!(accept("a@example.com"), accept("b@example.com"), accept("c@example.com"));
     assert_eq!([a.0, b.0, c.0].iter().filter(|x| **x == 200).count(), 1);
     assert_eq!(s.db.count("SELECT count(*) FROM users").await, 2);
@@ -364,7 +375,10 @@ async fn the_command_line_resets_a_password() {
     s.db.run("UPDATE users SET name = E'M\\x1b[2J' WHERE role = 'member'").await;
     let list = list_users_cli(pool).await.unwrap();
     let words: Vec<Vec<&str>> = list.lines().map(|l| l.split_whitespace().collect()).collect();
-    assert_eq!(words, [["EMAIL", "NAME", "ROLE", "STATUS"], ["admin@example.com", "Ada", "admin", "on"], ["b@example.com", "M[2J", "member", "off"]]);
+    assert_eq!(
+        words,
+        [["EMAIL", "NAME", "ROLE", "STATUS"], ["admin@example.com", "Ada", "admin", "on"], ["b@example.com", "M[2J", "member", "off"]]
+    );
 }
 
 #[test]
@@ -494,10 +508,28 @@ async fn deleting_a_user_removes_their_rows_and_files() {
     let folder = s.state.data_dir.join(crate::api::user_folder(&UserId::from(id.as_str())));
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("older.pdf"), "x").unwrap();
-    sqlx::query("INSERT INTO documents (user_id, id, title, file_path, saved_at, updated_at) VALUES ($1, 'old', '', 'files/old.pdf', now(), now())").bind(&id).execute(&s.db.pool).await.unwrap();
-    sqlx::query("INSERT INTO feeds (user_id, id, url, title, created_at) VALUES ($1, 'f', 'https://f', '', now())").bind(&id).execute(&s.db.pool).await.unwrap();
-    sqlx::query("INSERT INTO digests (user_id, day, feed_ids, later_ids) VALUES ($1, '2026-01-31', '{}', '{old}')").bind(&id).execute(&s.db.pool).await.unwrap();
-    sqlx::query("INSERT INTO reviews (user_id, day, highlight_ids) VALUES ($1, '2026-01-31', '{h}')").bind(&id).execute(&s.db.pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO documents (user_id, id, title, file_path, saved_at, updated_at) VALUES ($1, 'old', '', 'files/old.pdf', now(), now())",
+    )
+    .bind(&id)
+    .execute(&s.db.pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO feeds (user_id, id, url, title, created_at) VALUES ($1, 'f', 'https://f', '', now())")
+        .bind(&id)
+        .execute(&s.db.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO digests (user_id, day, feed_ids, later_ids) VALUES ($1, '2026-01-31', '{}', '{old}')")
+        .bind(&id)
+        .execute(&s.db.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO reviews (user_id, day, highlight_ids) VALUES ($1, '2026-01-31', '{h}')")
+        .bind(&id)
+        .execute(&s.db.pool)
+        .await
+        .unwrap();
     db::measure_files(&s.db.pool, &s.state.data_dir).await.unwrap();
 
     let users = s.ok(Some(&admin), "GET", "/api/admin/users", json!(null)).await;

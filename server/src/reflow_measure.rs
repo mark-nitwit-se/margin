@@ -70,7 +70,20 @@ fn paragraphs(html: &str) -> Vec<String> {
                 number = None;
             }
             let mut tag = false;
-            let text: String = block.chars().filter(|c| match c { '<' => { tag = true; false } '>' => { tag = false; false } _ => !tag }).collect();
+            let text: String = block
+                .chars()
+                .filter(|c| match c {
+                    '<' => {
+                        tag = true;
+                        false
+                    }
+                    '>' => {
+                        tag = false;
+                        false
+                    }
+                    _ => !tag,
+                })
+                .collect();
             let text = text.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&");
             match number.as_mut() {
                 Some(n) if !text.is_empty() => {
@@ -87,7 +100,8 @@ fn paragraphs(html: &str) -> Vec<String> {
 /// What `drop_running` takes away.
 fn headers(pages: &[Vec<Piece>]) -> Letters {
     let mut pages = rows_of(pages.to_vec());
-    let count = |pages: &[Vec<Vec<Part>>]| letters(&pages.iter().flatten().flatten().map(|p| p.text.as_str()).collect::<Vec<_>>().join(" "));
+    let count =
+        |pages: &[Vec<Vec<Part>>]| letters(&pages.iter().flatten().flatten().map(|p| p.text.as_str()).collect::<Vec<_>>().join(" "));
     let before = count(&pages);
     if let Some(body) = body_size(&pages) {
         drop_running(&mut pages, body);
@@ -116,7 +130,26 @@ fn measure_pdfs() {
 fn measure(all: &[PathBuf]) -> Vec<String> {
     println!("raw: letters and digits of the search text without `flatten`. lost: those of them that `flatten` takes away. failed: pages, without and with `flatten`.");
     println!("missing: letters and digits of the search text that are not in the view, without headers and what is aside. aside: text that runs another way. worst: the letter with the smallest part left.");
-    println!("{:>3} {:>6} {:>5} {:>8} {:>6} {:>7} {:>8} {:>8} {:>8} {:>8} {:>8} {:>10} {:>13} {:>7} {:>6} {:>6} {:>6}", "n", "KB", "pages", "raw", "lost", "failed", "search", "view", "headers", "aside", "missing", "worst", "doubles", "blocks", "median", "short", "s");
+    println!(
+        "{:>3} {:>6} {:>5} {:>8} {:>6} {:>7} {:>8} {:>8} {:>8} {:>8} {:>8} {:>10} {:>13} {:>7} {:>6} {:>6} {:>6}",
+        "n",
+        "KB",
+        "pages",
+        "raw",
+        "lost",
+        "failed",
+        "search",
+        "view",
+        "headers",
+        "aside",
+        "missing",
+        "worst",
+        "doubles",
+        "blocks",
+        "median",
+        "short",
+        "s"
+    );
     let mut wrong = vec![];
     for (n, path) in all.iter().enumerate() {
         let n = n + 1;
@@ -154,7 +187,11 @@ fn measure(all: &[PathBuf]) -> Vec<String> {
         let (search, shown, gone) = (letters(&pdf.text), letters(&view), headers(&pieces));
         let of = |all: &Letters, c: &char| all.get(c).copied().unwrap_or(0);
         let missing = |c: &char| of(&search, c).saturating_sub(of(&shown, c) + of(&gone, c) + of(&aside, c));
-        let worst = search.keys().filter(|c| missing(c) > FEW).map(|c| (1.0 - missing(c) as f64 / search[c] as f64, *c)).min_by(|a, b| a.0.total_cmp(&b.0));
+        let worst = search
+            .keys()
+            .filter(|c| missing(c) > FEW)
+            .map(|c| (1.0 - missing(c) as f64 / search[c] as f64, *c))
+            .min_by(|a, b| a.0.total_cmp(&b.0));
         let sum = |all: &Letters| all.values().sum::<usize>();
         // The doubled letters of what is left out are not known, so only their share of the text.
         let kept = 1.0 - (sum(&gone) + sum(&aside)) as f64 / sum(&search).max(1) as f64;

@@ -136,7 +136,11 @@ pub async fn require_admin(State(state): State<AppState>, mut req: Request, next
 }
 
 /// The gate for the few routes that an API token with the scope `needed` opens too. Without one, every API token opens the route.
-pub async fn require_user_or_token(State((state, needed)): State<(AppState, Option<Scope>)>, mut req: Request, next: Next) -> Result<Response, AppError> {
+pub async fn require_user_or_token(
+    State((state, needed)): State<(AppState, Option<Scope>)>,
+    mut req: Request,
+    next: Next,
+) -> Result<Response, AppError> {
     let with_token = bearer(req.headers()).is_some_and(|t| t.starts_with(API_TOKEN_PREFIX));
     let found = if with_token {
         authenticate_api_token(&state, req.headers(), needed).await
@@ -176,7 +180,11 @@ impl<S: Send + Sync> FromRequestParts<S> for Admin {
     type Rejection = AppError;
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Admin, AppError> {
         let user = User::from_request_parts(parts, state).await?;
-        if user.is_admin() { Ok(Admin(user)) } else { Err(only_admins()) }
+        if user.is_admin() {
+            Ok(Admin(user))
+        } else {
+            Err(only_admins())
+        }
     }
 }
 
@@ -220,7 +228,8 @@ pub fn signed_out() -> AppError {
 /// Only lengths and yes or no. Never a part of the value: without the word `Bearer` every part of it is the token.
 fn shape(headers: &HeaderMap) -> String {
     let Some(value) = headers.get(header::AUTHORIZATION) else {
-        let near: Vec<&str> = headers.keys().map(|k| k.as_str()).filter(|k| k.contains("auth") || k.contains("bearer") || k.contains("token")).collect();
+        let near: Vec<&str> =
+            headers.keys().map(|k| k.as_str()).filter(|k| k.contains("auth") || k.contains("bearer") || k.contains("token")).collect();
         return format!("no Authorization header (headers with a name like it: {})", near.len());
     };
     let bytes = value.as_bytes();
@@ -336,7 +345,12 @@ async fn authenticate_api_token(state: &AppState, headers: &HeaderMap, needed: O
     let (token_id, name, scope, last_used, id) = row.ok_or_else(bad_token)?;
     let scope = Scope::from_id(&scope).filter(|s| needed.is_none_or(|needed| s.covers(needed))).ok_or_else(bad_token)?;
     if last_used.is_none_or(|t| now - t > Duration::minutes(TOUCH_MINUTES)) {
-        sqlx::query("UPDATE api_tokens SET last_used_at = $1 WHERE id = $2 AND user_id = $3").bind(now).bind(&token_id).bind(&id).execute(&mut *conn).await?;
+        sqlx::query("UPDATE api_tokens SET last_used_at = $1 WHERE id = $2 AND user_id = $3")
+            .bind(now)
+            .bind(&token_id)
+            .bind(&id)
+            .execute(&mut *conn)
+            .await?;
         sqlx::query("UPDATE users SET last_active_at = $1 WHERE id = $2").bind(now).bind(&id).execute(&mut *conn).await?;
     }
     Ok(Caller { id, api_token: Some(ApiToken { id: token_id, name, scope }) })
@@ -346,15 +360,17 @@ async fn authenticate_api_token(state: &AppState, headers: &HeaderMap, needed: O
 pub async fn start_session(conn: &mut PgConnection, user: &UserId, device: &str) -> sqlx::Result<String> {
     let token = new_token();
     let now = db::now();
-    sqlx::query("INSERT INTO sessions (id, user_id, token_hash, device, created_at, last_used_at, expires_at) VALUES ($1, $2, $3, $4, $5, $5, $6)")
-        .bind(uuid::Uuid::new_v4().to_string())
-        .bind(user)
-        .bind(hash_token(&token))
-        .bind(device)
-        .bind(now)
-        .bind(now + Duration::days(SESSION_DAYS))
-        .execute(&mut *conn)
-        .await?;
+    sqlx::query(
+        "INSERT INTO sessions (id, user_id, token_hash, device, created_at, last_used_at, expires_at) VALUES ($1, $2, $3, $4, $5, $5, $6)",
+    )
+    .bind(uuid::Uuid::new_v4().to_string())
+    .bind(user)
+    .bind(hash_token(&token))
+    .bind(device)
+    .bind(now)
+    .bind(now + Duration::days(SESSION_DAYS))
+    .execute(&mut *conn)
+    .await?;
     sqlx::query("UPDATE users SET last_active_at = $1 WHERE id = $2").bind(now).bind(user).execute(conn).await?;
     Ok(token)
 }
@@ -581,7 +597,8 @@ pub const TOKEN_PAGES: Limit = Limit::new("token pages", 30, 15).saying("An API 
 pub const TOKEN_ORGANIZE: Limit = Limit::new("token organize", 600, 15);
 /// The same writes of all tokens of a user. The time is shorter than a day, so that a job that starts at the same time each night never
 /// meets what is left of the night before.
-pub const ORGANIZE_DAY: Limit = Limit::new("organize day", 3000, 20 * 60).saying("API tokens can organize at most 3,000 times in 20 hours.");
+pub const ORGANIZE_DAY: Limit =
+    Limit::new("organize day", 3000, 20 * 60).saying("API tokens can organize at most 3,000 times in 20 hours.");
 
 /// The address of the client, for the limits.
 pub struct Client(pub String);

@@ -1,0 +1,4 @@
+# Commits that only change the format of the code. To leave them out of a blame on your machine:
+# git config blame.ignoreRevsFile .git-blame-ignore-revs
+# rustfmt on the whole workspace:
+# TODO: the full hash of the commit that runs rustfmt

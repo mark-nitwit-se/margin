@@ -110,8 +110,11 @@ impl Live {
         if all >= self.0.max || users.get(user.as_str()).is_some_and(|s| s.count >= MAX_FOR_USER) {
             return Err(AppError(StatusCode::TOO_MANY_REQUESTS, "Too many devices wait for changes at the same time.".into()));
         }
-        let streams =
-            users.entry(user.as_str().into()).or_insert_with(|| Streams { count: 0, changed: watch::Sender::new(()), recheck: watch::Sender::new(()) });
+        let streams = users.entry(user.as_str().into()).or_insert_with(|| Streams {
+            count: 0,
+            changed: watch::Sender::new(()),
+            recheck: watch::Sender::new(()),
+        });
         streams.count += 1;
         Ok(Place {
             changed: streams.changed.subscribe(),
@@ -247,7 +250,8 @@ pub async fn events(State(state): State<AppState>, user: User) -> ApiResult<Resp
     if !auth::session_is_good(&state.db, &user.id, &user.session).await? {
         return Err(auth::signed_out());
     }
-    let rev: Option<i64> = sqlx::query_scalar("SELECT rev FROM sync_state WHERE user_id = $1").bind(&user.id).fetch_optional(&state.db).await?;
+    let rev: Option<i64> =
+        sqlx::query_scalar("SELECT rev FROM sync_state WHERE user_id = $1").bind(&user.id).fetch_optional(&state.db).await?;
     let now = Instant::now();
     let stream = Stream {
         place,
@@ -260,7 +264,9 @@ pub async fn events(State(state): State<AppState>, user: User) -> ApiResult<Resp
         deaf_until: None,
         quiet_until: now,
     };
-    let body = Body::from_stream(stream::unfold(stream, |mut stream| async move { stream.next().await.map(|piece| (Ok::<_, Infallible>(piece), stream)) }));
+    let body = Body::from_stream(stream::unfold(stream, |mut stream| async move {
+        stream.next().await.map(|piece| (Ok::<_, Infallible>(piece), stream))
+    }));
     let headers = [
         (header::CONTENT_TYPE, "text/event-stream"),
         // `no-transform`: a proxy that compresses the stream would hold it back.
@@ -318,7 +324,9 @@ pub async fn listen(live: Live, db: PgPool) {
         // At the first start this is still a hope.
         live.0.listening.send_replace(false);
         if worked || well {
-            tracing::warn!("the connection that hears of changes is lost or does not work ({error}). Until it does, clients see changes later");
+            tracing::warn!(
+                "the connection that hears of changes is lost or does not work ({error}). Until it does, clients see changes later"
+            );
         }
         well = worked;
         wait = if worked { Duration::ZERO } else { (wait * 2).clamp(Duration::from_secs(1), LONGEST_WAIT) };
@@ -328,7 +336,8 @@ pub async fn listen(live: Live, db: PgPool) {
 /// Connects and passes on what comes, until the connection is lost. Says if it worked at first, and what went wrong.
 async fn hear(live: Live, db: PgPool) -> (bool, String) {
     #[cfg(test)]
-    if live.test().panics.try_update(std::sync::atomic::Ordering::SeqCst, std::sync::atomic::Ordering::SeqCst, |n| n.checked_sub(1)).is_ok() {
+    if live.test().panics.try_update(std::sync::atomic::Ordering::SeqCst, std::sync::atomic::Ordering::SeqCst, |n| n.checked_sub(1)).is_ok()
+    {
         panic!("for a test");
     }
     let echo = format!("margin_echo_{}", uuid::Uuid::new_v4().simple());

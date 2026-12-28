@@ -35,7 +35,14 @@ fn is_text(page: &Parsed) -> bool {
 /// Asks for the page of each of these documents that is in the state `from` (`None`: never asked) and can have one: an
 /// item of a feed with a web address, without highlights, and not in the Trash. The documents must be locked. Wake the
 /// worker after the commit.
-pub async fn ask(conn: &mut PgConnection, user: &UserId, ids: &[String], from: Option<&str>, priority: i64, now: DateTime<Utc>) -> sqlx::Result<u64> {
+pub async fn ask(
+    conn: &mut PgConnection,
+    user: &UserId,
+    ids: &[String],
+    from: Option<&str>,
+    priority: i64,
+    now: DateTime<Utc>,
+) -> sqlx::Result<u64> {
     let done = sqlx::query(
         "WITH asked AS (
             UPDATE documents d SET full_text = 'pending'
@@ -59,7 +66,8 @@ pub async fn ask(conn: &mut PgConnection, user: &UserId, ids: &[String], from: O
 /// of a document that waits for its page are queued when that job ends, because they come from the text. `many` is for a
 /// move of many documents, which must not go before what a user does by hand.
 pub async fn enter_library(conn: &mut PgConnection, user: &UserId, ids: &[String], many: bool, now: DateTime<Utc>) -> sqlx::Result<()> {
-    let (text, images) = if many { (jobs::PRIORITY_LOW, jobs::PRIORITY_IMAGES_LOW) } else { (jobs::PRIORITY_NORMAL, jobs::PRIORITY_IMAGES) };
+    let (text, images) =
+        if many { (jobs::PRIORITY_LOW, jobs::PRIORITY_IMAGES_LOW) } else { (jobs::PRIORITY_NORMAL, jobs::PRIORITY_IMAGES) };
     ask(&mut *conn, user, ids, None, text, now).await?;
     jobs::enqueue_images(conn, user, ids, images, now).await?;
     Ok(())
@@ -115,7 +123,9 @@ pub async fn run(state: &AppState, job: &Job) -> Outcome {
             Err(outcome) => return outcome,
         };
         // Parsing is CPU work, and it runs off the async threads.
-        let read = tokio::task::spawn_blocking(move || parsed.map(|parsed| Page { images: images::addresses(&parsed.content_html), parsed })).await;
+        let read =
+            tokio::task::spawn_blocking(move || parsed.map(|parsed| Page { images: images::addresses(&parsed.content_html), parsed }))
+                .await;
         match read {
             Ok(page) => page,
             Err(_) => return Outcome::Fail("Margin could not find an article on this page.".into()),
@@ -141,7 +151,8 @@ async fn store(state: &AppState, job: &Job, page: Option<Page>) -> sqlx::Result<
     .await?;
     let Some((title, feed_words, deleted)) = row else { return Ok(DELETED.into()) };
     // A statement of its own, after the lock: it has to see a highlight that was made while this waited for the lock.
-    let highlighted: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM highlights WHERE doc_id = $1)").bind(job.doc()).fetch_one(&mut *tx).await?;
+    let highlighted: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM highlights WHERE doc_id = $1)").bind(job.doc()).fetch_one(&mut *tx).await?;
     let now = Utc::now();
     let ids = [job.doc().to_string()];
     let note = if deleted {
@@ -170,7 +181,12 @@ async fn store(state: &AppState, job: &Job, page: Option<Page>) -> sqlx::Result<
 }
 
 async fn set_state(conn: &mut PgConnection, job: &Job, to: Option<&str>) -> sqlx::Result<()> {
-    sqlx::query("UPDATE documents SET full_text = $1 WHERE id = $2 AND user_id = $3").bind(to).bind(job.doc()).bind(&job.user_id).execute(conn).await?;
+    sqlx::query("UPDATE documents SET full_text = $1 WHERE id = $2 AND user_id = $3")
+        .bind(to)
+        .bind(job.doc())
+        .bind(&job.user_id)
+        .execute(conn)
+        .await?;
     Ok(())
 }
 
@@ -200,7 +216,12 @@ async fn replace(conn: &mut PgConnection, job: &Job, title: &str, page: Page, no
     db::index_doc(&mut *conn, job.doc(), title, author.as_deref(), &db::clean(parsed.content_text)).await?;
     // The summary can have copies of its images already. Those that are not in the page are of no use any more.
     let images: Vec<String> = images.into_iter().map(db::clean).collect();
-    sqlx::query("DELETE FROM document_images WHERE doc_id = $1 AND user_id = $2 AND url != ALL ($3)").bind(job.doc()).bind(&job.user_id).bind(&images).execute(&mut *conn).await?;
+    sqlx::query("DELETE FROM document_images WHERE doc_id = $1 AND user_id = $2 AND url != ALL ($3)")
+        .bind(job.doc())
+        .bind(&job.user_id)
+        .bind(&images)
+        .execute(&mut *conn)
+        .await?;
     jobs::enqueue_images_of_new_text(conn, &job.user_id, job.doc(), job.image_priority(), now).await
 }
 

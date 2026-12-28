@@ -43,7 +43,8 @@ const DEEPEST: usize = 8;
 
 /// The URL and the id of the item, if this is the address of an item page.
 fn item(address: &str) -> Option<(Url, String)> {
-    let url = Url::parse(address).ok().filter(|u| matches!(u.scheme(), "http" | "https") && u.host_str() == Some(HOST) && u.path() == "/item")?;
+    let url =
+        Url::parse(address).ok().filter(|u| matches!(u.scheme(), "http" | "https") && u.host_str() == Some(HOST) && u.path() == "/item")?;
     let id = url.query_pairs().find(|(name, _)| name == "id")?.1.into_owned();
     (!id.is_empty() && id.len() <= 20 && id.bytes().all(|b| b.is_ascii_digit())).then_some((url, id))
 }
@@ -101,7 +102,10 @@ const ALL_ROOM: Room = Room { comments: MOST_COMMENTS, text: MOST_TEXT };
 impl Room {
     /// What these comments leave.
     fn after(comments: &[Comment]) -> Room {
-        Room { comments: MOST_COMMENTS.saturating_sub(comments.len()), text: MOST_TEXT.saturating_sub(comments.iter().map(|c| c.text.len()).sum()) }
+        Room {
+            comments: MOST_COMMENTS.saturating_sub(comments.len()),
+            text: MOST_TEXT.saturating_sub(comments.iter().map(|c| c.text.len()).sum()),
+        }
     }
 }
 
@@ -208,7 +212,11 @@ fn parse(html: &str, address: &str, room: Room) -> Option<Thread> {
     let head = if let Some(title) = line(&story) {
         thread.title = title;
         // A post without a link has its own address here.
-        thread.link = story.attr("href").and_then(|href| base.join(&href).ok()).filter(|to| matches!(to.scheme(), "http" | "https") && item(to.as_str()).is_none()).map(Into::into);
+        thread.link = story
+            .attr("href")
+            .and_then(|href| base.join(&href).ok())
+            .filter(|to| matches!(to.scheme(), "http" | "https") && item(to.as_str()).is_none())
+            .map(Into::into);
         thread.text = top.select(".toptext").nodes().first().map(|t| paragraphs(t, &base)).unwrap_or_default();
         top.select(".subtext").first()
     } else if !row.select(".commtext").is_empty() {
@@ -228,7 +236,10 @@ fn parse(html: &str, address: &str, room: Room) -> Option<Thread> {
     for row in rows(&doc).into_iter().map(Selection::from) {
         let indent = row.select("td.ind").first();
         // Older pages have only the width of an empty image.
-        let depth = indent.attr("indent").and_then(|n| n.parse().ok()).or_else(|| indent.select("img").attr("width")?.parse::<usize>().ok().map(|w| w / 40));
+        let depth = indent
+            .attr("indent")
+            .and_then(|n| n.parse().ok())
+            .or_else(|| indent.select("img").attr("width")?.parse::<usize>().ok().map(|w| w / 40));
         let head = row.select(".comhead").first();
         let (author, date) = (author(&head), date(&head));
         head.select(".navs, .onstory").remove();
@@ -328,7 +339,10 @@ fn article(thread: Thread, before: Option<String>, goes_on: Option<String>) -> P
 
     let content_html = only_text(&html);
     let content_text = parser::html_to_text(&content_html);
-    let first = std::iter::once(&thread.text).chain(thread.comments.iter().map(|c| &c.text)).map(|t| parser::html_to_text(t)).find(|t| !t.is_empty());
+    let first = std::iter::once(&thread.text)
+        .chain(thread.comments.iter().map(|c| &c.text))
+        .map(|t| parser::html_to_text(t))
+        .find(|t| !t.is_empty());
     Parsed {
         word_count: content_text.split_whitespace().count() as i64,
         title: thread.title,
@@ -423,7 +437,10 @@ mod tests {
     #[test]
     fn a_story_with_nested_comments() {
         let thread = parse(STORY, ADDRESS, ALL_ROOM).unwrap();
-        assert_eq!((thread.title.as_str(), thread.link.as_deref(), thread.next), ("Tide tables & how to read them", Some("https://tides.example.com/tables?a=1&b=2"), None));
+        assert_eq!(
+            (thread.title.as_str(), thread.link.as_deref(), thread.next),
+            ("Tide tables & how to read them", Some("https://tides.example.com/tables?a=1&b=2"), None)
+        );
         let shape: Vec<_> = thread.comments.iter().map(|c| (c.id.as_str(), c.depth, c.author.as_deref(), c.marks.concat())).collect();
         assert_eq!(
             shape,
@@ -449,8 +466,14 @@ mod tests {
 <p>11 Oct 2006</p><p>[deleted]</p>\n\
 <blockquote><p><strong>ferry</strong> · 11 Oct 2006</p><p>I agree.</p></blockquote>\n"
         );
-        assert_eq!((page.title.as_str(), page.author.as_deref(), page.site_name.as_deref()), ("Tide tables & how to read them", Some("harbour"), Some("Hacker News")));
-        assert_eq!((page.excerpt.as_deref().unwrap().split(". ").next(), page.published_at.as_deref()), (Some("Read the datum first"), Some("2006-10-09T18:21:51Z")));
+        assert_eq!(
+            (page.title.as_str(), page.author.as_deref(), page.site_name.as_deref()),
+            ("Tide tables & how to read them", Some("harbour"), Some("Hacker News"))
+        );
+        assert_eq!(
+            (page.excerpt.as_deref().unwrap().split(". ").next(), page.published_at.as_deref()),
+            (Some("Read the datum first"), Some("2006-10-09T18:21:51Z"))
+        );
         assert_eq!(page.word_count, page.content_text.split_whitespace().count() as i64);
         assert!(crate::import::parse_date(page.published_at.as_deref().unwrap()).is_some());
         // The reader gets what `sanitize` lets through, and nothing is lost there.
@@ -461,9 +484,18 @@ mod tests {
     fn a_text_post_with_more_pages() {
         let address = "https://news.ycombinator.com/item?id=201";
         let thread = parse(ASK, address, ALL_ROOM).unwrap();
-        assert_eq!((thread.title.as_str(), thread.link.as_deref(), thread.next, thread.comments.len()), ("Ask HN: How do you keep notes?", None, Some(2), 1));
+        assert_eq!(
+            (thread.title.as_str(), thread.link.as_deref(), thread.next, thread.comments.len()),
+            ("Ask HN: How do you keep notes?", None, Some(2), 1)
+        );
         let page = article(thread, None, Some(page_address(&Url::parse(address).unwrap(), "201", 2)));
-        assert!(page.content_html.starts_with("<p>12 points by <strong>writer</strong> on 2 Jan 2025</p><p>I lose mine.</p><p>What works for you?</p><h2>1 comment</h2>"), "{}", page.content_html);
+        assert!(
+            page.content_html.starts_with(
+                "<p>12 points by <strong>writer</strong> on 2 Jan 2025</p><p>I lose mine.</p><p>What works for you?</p><h2>1 comment</h2>"
+            ),
+            "{}",
+            page.content_html
+        );
         assert!(page.content_html.ends_with("<p><em><a href=\"https://news.ycombinator.com/item?id=201&amp;p=2\" rel=\"noopener noreferrer\">The discussion goes on at Hacker News.</a></em></p>"), "{}", page.content_html);
         assert_eq!(page.excerpt.as_deref(), Some("I lose mine. What works for you?"));
     }
@@ -487,7 +519,13 @@ mod tests {
 
     #[test]
     fn other_pages_are_no_thread() {
-        for html in ["", "Sorry.", "<html><body>Sorry, we're not able to serve your requests this quickly.</body></html>", "<form action=\"login\"><b>Login</b></form>", "<table class=\"fatitem\"><tr class=\"athing\"></tr></table>"] {
+        for html in [
+            "",
+            "Sorry.",
+            "<html><body>Sorry, we're not able to serve your requests this quickly.</body></html>",
+            "<form action=\"login\"><b>Login</b></form>",
+            "<table class=\"fatitem\"><tr class=\"athing\"></tr></table>",
+        ] {
             assert!(parse(html, ADDRESS, ALL_ROOM).is_none(), "{html}");
         }
         assert!(parse(STORY, "https://example.com/item?id=101", ALL_ROOM).is_none());
@@ -497,14 +535,18 @@ mod tests {
     #[test]
     fn a_hostile_page() {
         let row = |id: usize, depth: &str, text: &str| {
-            format!(r#"<tr class="athing comtr" id="{id}"><td><table><tr><td class="ind" indent="{depth}"></td><td><span class="comhead"><a href="user?id=x">&lt;b onclick=x&gt;x</a></span><div class="comment"><div class="commtext">{text}</div></div></td></tr></table></td></tr>"#)
+            format!(
+                r#"<tr class="athing comtr" id="{id}"><td><table><tr><td class="ind" indent="{depth}"></td><td><span class="comhead"><a href="user?id=x">&lt;b onclick=x&gt;x</a></span><div class="comment"><div class="commtext">{text}</div></div></td></tr></table></td></tr>"#
+            )
         };
         let mut rows = row(1, "99999999999999999999999", "<script>steal()</script><img src=x onerror=steal()><p onclick=steal() style=\"x\">a</p></blockquote></blockquote><iframe src=\"https://e.example.com\"></iframe>");
         rows += &row(2, "4000000000", "<a href=\"javascript:steal()\">j</a><a href=\"data:text/html,x\">d</a><a href=\"//e.example.com/x\" onclick=\"steal()\" target=\"_top\">e</a>");
         for n in 3..5_000 {
             rows += &row(n, &n.to_string(), "deep");
         }
-        let html = format!(r#"<title>x</title><table class="fatitem"><tr class="athing"><td><span class="titleline"><a href="javascript:steal()">&lt;script&gt;T</a></span></td></tr></table><table>{rows}</table><a class="morelink" href="https://e.example.com/?p=7">More</a>"#);
+        let html = format!(
+            r#"<title>x</title><table class="fatitem"><tr class="athing"><td><span class="titleline"><a href="javascript:steal()">&lt;script&gt;T</a></span></td></tr></table><table>{rows}</table><a class="morelink" href="https://e.example.com/?p=7">More</a>"#
+        );
         let thread = parse(&html, ADDRESS, ALL_ROOM).unwrap();
         assert_eq!((thread.link.as_deref(), thread.comments.len()), (None, 4_999));
         let page = article(thread, None, None);
@@ -517,15 +559,25 @@ mod tests {
     }
 
     fn item_page(inside: &str) -> String {
-        format!(r#"<title>x</title><table class="fatitem"><tr class="athing"><td><span class="titleline"><a href="item?id=101">T</a></span></td></tr></table>{inside}"#)
+        format!(
+            r#"<title>x</title><table class="fatitem"><tr class="athing"><td><span class="titleline"><a href="item?id=101">T</a></span></td></tr></table>{inside}"#
+        )
     }
 
     /// Input that would come out many times over if each row was written with all that is in it.
     #[test]
     fn what_comes_out_is_never_much_more_than_what_went_in() {
         let long = "n".repeat(300_000);
-        let replies = |n: usize| (0..n).map(|i| format!(r#"<tr class="comtr" id="{i}"><td class="ind" indent="{i}"></td><td><div class="commtext">r</div></td></tr>"#)).collect::<String>();
-        let deep = r#"<tr class="comtr"><td class="ind" indent="8"></td><td><span class="comhead"><a href="user?id=x">NAME</a></span></td></tr>"#.replace("NAME", &long);
+        let replies = |n: usize| {
+            (0..n)
+                .map(|i| {
+                    format!(r#"<tr class="comtr" id="{i}"><td class="ind" indent="{i}"></td><td><div class="commtext">r</div></td></tr>"#)
+                })
+                .collect::<String>()
+        };
+        let deep =
+            r#"<tr class="comtr"><td class="ind" indent="8"></td><td><span class="comhead"><a href="user?id=x">NAME</a></span></td></tr>"#
+                .replace("NAME", &long);
         let after_it = r#"<tr class="comtr"><td class="ind" indent="9"></td><td><div class="commtext">r</div></td></tr>"#.repeat(3_000);
         // The HTML parser itself is slow for deep elements that are no tables, whatever the page is, so there are fewer of those.
         for (name, inside, comments) in [
@@ -571,7 +623,10 @@ mod tests {
     }
 
     fn page_of(n: usize, more: bool) -> String {
-        let body = ASK.replace("id=\"202\"", &format!("id=\"{}\"", 300 + n)).replace("Paper.", &format!("Comment of page {n}.")).replace("p=2", &format!("p={}", n + 1));
+        let body = ASK
+            .replace("id=\"202\"", &format!("id=\"{}\"", 300 + n))
+            .replace("Paper.", &format!("Comment of page {n}."))
+            .replace("p=2", &format!("p={}", n + 1));
         crate::net::tests::page("text/html", &if more { body } else { body.replace("morelink", "x") })
     }
 
@@ -650,7 +705,13 @@ mod tests {
         // Cut on this page: the rest of it is there.
         let rows = r#"<tr class="comtr"><td><div class="commtext">x</div></td></tr>"#.repeat(MOST_COMMENTS + 1);
         let page = read(None, address, Arc::new(item_page(&format!("<table>{rows}")))).await.unwrap();
-        assert!(page.content_html.ends_with("id=201&amp;p=2\" rel=\"noopener noreferrer\">The discussion goes on at Hacker News.</a></em></p>"));
-        assert!(!read(None, "https://news.ycombinator.com/item?id=201", Arc::new(ASK.into())).await.unwrap().content_html.contains("Earlier"));
+        assert!(page
+            .content_html
+            .ends_with("id=201&amp;p=2\" rel=\"noopener noreferrer\">The discussion goes on at Hacker News.</a></em></p>"));
+        assert!(!read(None, "https://news.ycombinator.com/item?id=201", Arc::new(ASK.into()))
+            .await
+            .unwrap()
+            .content_html
+            .contains("Earlier"));
     }
 }

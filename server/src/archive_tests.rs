@@ -49,7 +49,8 @@ fn wayback_page() -> String {
 
 fn plain_page() -> String {
     // It says that it is from an archive, but its address does not.
-    let body = format!("<article><p>{0}</p><p><a href=\"https://archive.ph/o/kEUja/https://e.example.com/\">x</a> {0}</p></article>", words());
+    let body =
+        format!("<article><p>{0}</p><p><a href=\"https://archive.ph/o/kEUja/https://e.example.com/\">x</a> {0}</p></article>", words());
     format!("<html><head><title>Plain</title><link rel=\"canonical\" href=\"https://archive.ph/2021/{ORIGINAL}\"></head><body><div id=\"CONTENT\">{body}</div></body></html>")
 }
 
@@ -61,7 +62,9 @@ async fn setup() -> Setup {
         let host = head.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("host: ").map(str::to_string)).unwrap_or_default();
         log.lock().unwrap().push(format!("{host}{path}"));
         let html = |body: &str| net::tests::page("text/html", body).into_bytes();
-        let to = |address: &str| format!("HTTP/1.1 302 Found\r\nLocation: {address}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").into_bytes();
+        let to = |address: &str| {
+            format!("HTTP/1.1 302 Found\r\nLocation: {address}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").into_bytes()
+        };
         match (host.as_str(), path.as_str()) {
             ("archive.ph", p) if !p.ends_with(".png") => html(if is_closed.load(Relaxed) { CAPTCHA } else { PAGE }),
             ("web.archive.org", p) if p.ends_with("/paper.pdf") => net::tests::page("application/pdf", "%PDF-1.7\n%%EOF\n").into_bytes(),
@@ -149,7 +152,8 @@ impl Setup {
 
     /// The document that is not `mine`, with its content.
     async fn doc(&self) -> Value {
-        let id: String = sqlx::query_scalar("SELECT id FROM documents WHERE id != 'mine' AND user_id = 'a'").fetch_one(&self.s.db.pool).await.unwrap();
+        let id: String =
+            sqlx::query_scalar("SELECT id FROM documents WHERE id != 'mine' AND user_id = 'a'").fetch_one(&self.s.db.pool).await.unwrap();
         self.call("GET", &format!("/api/documents/{id}"), json!(null)).await
     }
 }
@@ -162,7 +166,10 @@ fn addresses(doc: &Value) -> (Option<&str>, Option<&str>) {
 fn is_the_original(doc: &Value) {
     assert_eq!((&doc["status"], &doc["title"]), (&json!("ready"), &json!("Reading a tide table & a chart")), "{doc}");
     let html = doc["content_html"].as_str().unwrap();
-    assert!(html.contains("href=\"https://almanac.example.org/moon") && !html.contains("/o/kEUja") && !html.contains("Saved from"), "{html}");
+    assert!(
+        html.contains("href=\"https://almanac.example.org/moon") && !html.contains("/o/kEUja") && !html.contains("Saved from"),
+        "{html}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -180,9 +187,14 @@ async fn a_copy_is_known_under_both_addresses() {
                 // What the original says of itself.
                 assert_eq!((&doc["site_name"], &doc["published_at"]), (&json!("The Journal"), &json!("2020-05-01")), "{what}");
             } else {
-                assert_eq!((&doc["site_name"], &doc["published_at"], &doc["image_url"]), (&json!("journal.example.com"), &json!(null), &json!(null)), "{what}");
+                assert_eq!(
+                    (&doc["site_name"], &doc["published_at"], &doc["image_url"]),
+                    (&json!("journal.example.com"), &json!(null), &json!(null)),
+                    "{what}"
+                );
             }
-            let keys: (String, String) = sqlx::query_as("SELECT url_key, read_from_key FROM documents").fetch_one(&t.s.db.pool).await.unwrap();
+            let keys: (String, String) =
+                sqlx::query_as("SELECT url_key, read_from_key FROM documents").fetch_one(&t.s.db.pool).await.unwrap();
             assert_eq!(keys, (address::key(ORIGINAL), address::key(url)));
 
             // Both addresses again, in every way, and in an import.
@@ -231,7 +243,12 @@ async fn an_original_that_is_here_already_stays() {
         t.has(user, "mine", ORIGINAL, location, deleted).await;
         t.save(Way::Link, SHORT).await;
         assert_eq!(addresses(&t.doc().await), (Some(ORIGINAL), Some(SHORT)), "{user} {location} {deleted}");
-        assert_eq!(t.s.db.count("SELECT count(*) FROM documents WHERE id = 'mine' AND read_from IS NULL AND content_html = '<p>My text</p>'").await, 1);
+        assert_eq!(
+            t.s.db
+                .count("SELECT count(*) FROM documents WHERE id = 'mine' AND read_from IS NULL AND content_html = '<p>My text</p>'")
+                .await,
+            1
+        );
     }
 }
 
@@ -340,11 +357,19 @@ async fn what_the_user_changed_before_the_page_was_read() {
     t.call("PATCH", &format!("/api/documents/{id}"), json!({ "site_name": "My name for it", "title": "My title" })).await;
     t.work().await;
     let doc = t.doc().await;
-    assert_eq!((&doc["site_name"], &doc["title"], addresses(&doc)), (&json!("My name for it"), &json!("My title"), (Some(ORIGINAL), Some(SHORT))));
+    assert_eq!(
+        (&doc["site_name"], &doc["title"], addresses(&doc)),
+        (&json!("My name for it"), &json!("My title"), (Some(ORIGINAL), Some(SHORT)))
+    );
 
     // A page without a title has its address in the place of one, and that is the new one.
     t.s.db.run("DELETE FROM documents").await;
-    t.send(Way::Page, SHORT, &PAGE.replace("<title>Reading a tide table &amp; a chart</title>", "").replace("<h1", "<p").replace("</h1>", "</p>")).await;
+    t.send(
+        Way::Page,
+        SHORT,
+        &PAGE.replace("<title>Reading a tide table &amp; a chart</title>", "").replace("<h1", "<p").replace("</h1>", "</p>"),
+    )
+    .await;
     t.work().await;
     assert_eq!(t.doc().await["title"], ORIGINAL);
 }
@@ -393,7 +418,10 @@ async fn a_sync_brings_both_addresses() {
     let next = t.call("GET", &format!("/api/sync?since={}", first["upto"]), json!(null)).await;
     let row = &next["documents"][0];
     assert_eq!((&row["id"], addresses(row)), (&id, (Some(ORIGINAL), Some(SHORT))), "{next}");
-    assert!(row["rev"].as_i64() > first["documents"][0]["rev"].as_i64() && row["content_rev"].as_i64() > first["documents"][0]["content_rev"].as_i64());
+    assert!(
+        row["rev"].as_i64() > first["documents"][0]["rev"].as_i64()
+            && row["content_rev"].as_i64() > first["documents"][0]["content_rev"].as_i64()
+    );
 }
 
 /// How many changes wait for the transaction of the process `$1`, or for one that waits for it.
@@ -426,8 +454,17 @@ async fn both_at_once(t: &Setup, first: impl Future<Output = ()> + Send + 'stati
 /// A request to the server from beside the test, and its status.
 async fn ask(state: crate::AppState, session: String, method: &'static str, uri: String, body: Value) -> u16 {
     use tower::ServiceExt;
-    let request = axum::http::Request::builder().method(method).uri(uri).header("authorization", format!("Bearer {session}")).header("content-type", "application/json");
-    let answer = crate::api::routes(&state).0.with_state(state.clone()).oneshot(request.body(axum::body::Body::from(body.to_string())).unwrap()).await.unwrap();
+    let request = axum::http::Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("authorization", format!("Bearer {session}"))
+        .header("content-type", "application/json");
+    let answer = crate::api::routes(&state)
+        .0
+        .with_state(state.clone())
+        .oneshot(request.body(axum::body::Body::from(body.to_string())).unwrap())
+        .await
+        .unwrap();
     answer.status().as_u16()
 }
 
@@ -458,7 +495,10 @@ async fn one_job(state: crate::AppState) {
 async fn an_original_is_given_once() {
     let t = setup().await;
     let live = async || -> Vec<(String, Option<String>)> {
-        sqlx::query_as("SELECT url, read_from FROM documents WHERE deleted_at IS NULL ORDER BY url COLLATE \"C\"").fetch_all(&t.s.db.pool).await.unwrap()
+        sqlx::query_as("SELECT url, read_from FROM documents WHERE deleted_at IS NULL ORDER BY url COLLATE \"C\"")
+            .fetch_all(&t.s.db.pool)
+            .await
+            .unwrap()
     };
     let is = |url: &str, from: Option<&str>| (url.to_string(), from.map(String::from));
     for round in 0..6 {
@@ -490,7 +530,10 @@ async fn an_original_is_given_once() {
         both_at_once(&t, one_job(another_server(&t)), one_job(another_server(&t))).await;
         t.work().await;
         let found = live().await;
-        assert!(found == [is(LONG, None), is(ORIGINAL, Some(SHORT))] || found == [is(SHORT, None), is(ORIGINAL, Some(LONG))], "round {round}: {found:?}");
+        assert!(
+            found == [is(LONG, None), is(ORIGINAL, Some(SHORT))] || found == [is(SHORT, None), is(ORIGINAL, Some(LONG))],
+            "round {round}: {found:?}"
+        );
 
         // Two copies of one original that failed. One fills it in, and the other stays as it is, with its text.
         t.s.db.run("DELETE FROM jobs").await;
@@ -499,11 +542,18 @@ async fn an_original_is_given_once() {
         t.send(Way::Page, LONG, PAGE).await;
         both_at_once(&t, one_job(another_server(&t)), one_job(another_server(&t))).await;
         t.work().await;
-        let filled: (String, Option<String>, String, String) = sqlx::query_as("SELECT status, read_from, note, location FROM documents WHERE id = 'mine'").fetch_one(&t.s.db.pool).await.unwrap();
+        let filled: (String, Option<String>, String, String) =
+            sqlx::query_as("SELECT status, read_from, note, location FROM documents WHERE id = 'mine'")
+                .fetch_one(&t.s.db.pool)
+                .await
+                .unwrap();
         let (from, other) = if filled.1.as_deref() == Some(SHORT) { (SHORT, LONG) } else { (LONG, SHORT) };
         assert_eq!(filled, ("ready".into(), Some(from.into()), "My note".into(), "archive".into()), "round {round}");
         let rest: Vec<(String, Option<String>, String, bool)> =
-            sqlx::query_as("SELECT url, read_from, status, content_html LIKE '%<p>%' FROM documents WHERE id != 'mine'").fetch_all(&t.s.db.pool).await.unwrap();
+            sqlx::query_as("SELECT url, read_from, status, content_html LIKE '%<p>%' FROM documents WHERE id != 'mine'")
+                .fetch_all(&t.s.db.pool)
+                .await
+                .unwrap();
         assert_eq!(rest, [(other.to_string(), None, "ready".to_string(), true)], "round {round}");
     }
 }
@@ -540,22 +590,40 @@ async fn a_copy_fills_in_an_original_that_failed() {
             failed_original(&t).await;
             let sent = t.send(way, url, &html_of(url)).await;
             t.s.db.run("INSERT INTO doc_tags (doc_id, name) SELECT id, 'new' FROM documents WHERE id != 'mine'").await;
-            let placeholder: String = sqlx::query_scalar("SELECT id FROM documents WHERE id != 'mine'").fetch_one(&t.s.db.pool).await.unwrap();
+            let placeholder: String =
+                sqlx::query_scalar("SELECT id FROM documents WHERE id != 'mine'").fetch_one(&t.s.db.pool).await.unwrap();
             let first = t.call("GET", "/api/sync", json!(null)).await;
             t.work().await;
             is_filled(&t, url, &what).await;
             assert_eq!((t.s.db.count(TAGS).await, t.s.db.count(AT_THE_TOP).await), (2, 1), "{what}");
             assert_eq!(sent == json!({ "saved": true }), way == Way::TokenPage);
-            let state: (bool, String) = sqlx::query_as("SELECT from_token, read_from_key FROM documents").fetch_one(&t.s.db.pool).await.unwrap();
+            let state: (bool, String) =
+                sqlx::query_as("SELECT from_token, read_from_key FROM documents").fetch_one(&t.s.db.pool).await.unwrap();
             assert_eq!(state, (way == Way::TokenPage, address::key(url)), "{what}");
             // The job went with its document, and the one for the images is that of the original.
-            assert_eq!(t.s.db.count("SELECT count(*) FROM jobs WHERE doc_id != 'mine'").await + t.s.db.count("SELECT count(*) FROM supplied_html").await, 0);
-            assert_eq!(t.s.db.count("SELECT count(*) FROM jobs WHERE doc_id = 'mine' AND kind = 'fetch_images' AND status = 'done'").await, 1, "{what}");
+            assert_eq!(
+                t.s.db.count("SELECT count(*) FROM jobs WHERE doc_id != 'mine'").await
+                    + t.s.db.count("SELECT count(*) FROM supplied_html").await,
+                0
+            );
+            assert_eq!(
+                t.s.db.count("SELECT count(*) FROM jobs WHERE doc_id = 'mine' AND kind = 'fetch_images' AND status = 'done'").await,
+                1,
+                "{what}"
+            );
             // It is found by its new text.
-            assert_eq!(t.call("GET", "/api/documents?q=page%20words", json!(null)).await.as_array().unwrap().len(), usize::from(url == WAYBACK), "{what}");
+            assert_eq!(
+                t.call("GET", "/api/documents?q=page%20words", json!(null)).await.as_array().unwrap().len(),
+                usize::from(url == WAYBACK),
+                "{what}"
+            );
             // One round of a sync has both.
             let next = t.call("GET", &format!("/api/sync?since={}", first["upto"]), json!(null)).await;
-            assert_eq!((&next["deleted"]["documents"], next["documents"].as_array().unwrap().len()), (&json!([placeholder]), 1), "{what}: {next}");
+            assert_eq!(
+                (&next["deleted"]["documents"], next["documents"].as_array().unwrap().len()),
+                (&json!([placeholder]), 1),
+                "{what}: {next}"
+            );
             let (row, old) = (&next["documents"][0], first["documents"].as_array().unwrap().iter().find(|d| d["id"] == "mine").unwrap());
             assert_eq!((&row["id"], &row["status"], &row["read_from"]), (&json!("mine"), &json!("ready"), &json!(url)));
             assert!(row["content_rev"].as_i64() > old["content_rev"].as_i64());
@@ -663,9 +731,11 @@ async fn what_the_filled_original_keeps() {
         // A page without a title: the one from the client, and else the address of the original.
         let page = PAGE.replace("<title>Reading a tide table &amp; a chart</title>", "").replace("<h1", "<p").replace("</h1>", "</p>");
         let token = if way == Way::Page { &t.session } else { &t.phone };
-        for (given, want) in [(json!("From the client"), "From the client".to_string()), (json!(null), format!("{ORIGINAL}/?utm_source=x"))] {
+        for (given, want) in [(json!("From the client"), "From the client".to_string()), (json!(null), format!("{ORIGINAL}/?utm_source=x"))]
+        {
             failed_original(&t).await;
-            let (status, _) = t.s.json(Some(token), "POST", "/api/documents/html", json!({ "url": SHORT, "html": page, "title": given })).await;
+            let (status, _) =
+                t.s.json(Some(token), "POST", "/api/documents/html", json!({ "url": SHORT, "html": page, "title": given })).await;
             assert_eq!(status, 200);
             t.work().await;
             assert_eq!((title().await, t.s.db.count(DOCS).await), (json!(want), 1), "{way:?}");
@@ -731,7 +801,10 @@ async fn the_original_is_tried_again_at_the_same_time() {
             t.work().await;
             // The site of the original has nothing, so it failed again.
             assert_eq!(addresses(&t.doc().await), (Some(SHORT), None));
-            assert_eq!(t.s.db.count("SELECT count(*) FROM documents WHERE id = 'mine' AND status = 'failed' AND read_from IS NULL").await, 1);
+            assert_eq!(
+                t.s.db.count("SELECT count(*) FROM documents WHERE id = 'mine' AND status = 'failed' AND read_from IS NULL").await,
+                1
+            );
         }
     }
 }
@@ -749,7 +822,10 @@ async fn a_copy_that_goes_to_the_trash_fills_in_nothing() {
     t.work().await;
     assert_eq!(t.s.db.count("SELECT count(*) FROM documents WHERE id = 'mine' AND status = 'failed' AND read_from IS NULL").await, 1);
     // It got its text there, so the job came as far as the store.
-    let kept: (String, bool, String) = sqlx::query_as("SELECT url, deleted_at IS NOT NULL, status FROM documents WHERE id != 'mine'").fetch_one(&t.s.db.pool).await.unwrap();
+    let kept: (String, bool, String) = sqlx::query_as("SELECT url, deleted_at IS NOT NULL, status FROM documents WHERE id != 'mine'")
+        .fetch_one(&t.s.db.pool)
+        .await
+        .unwrap();
     assert_eq!(kept, (SHORT.to_string(), true, "ready".to_string()));
 }
 
@@ -757,13 +833,20 @@ async fn a_copy_that_goes_to_the_trash_fills_in_nothing() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_copy_that_was_moved_moves_the_original() {
     let t = setup().await;
-    let location = async || sqlx::query_scalar::<_, String>("SELECT location FROM documents WHERE id = 'mine'").fetch_one(&t.s.db.pool).await.unwrap();
+    let location =
+        async || sqlx::query_scalar::<_, String>("SELECT location FROM documents WHERE id = 'mine'").fetch_one(&t.s.db.pool).await.unwrap();
     for way in [Way::Link, Way::Page, Way::TokenPage] {
-        for (at, to, want) in [("archive", None, "archive"), ("archive", Some("later"), "later"), ("later", Some("archive"), "archive"), ("inbox", None, "inbox")] {
+        for (at, to, want) in [
+            ("archive", None, "archive"),
+            ("archive", Some("later"), "later"),
+            ("later", Some("archive"), "archive"),
+            ("inbox", None, "inbox"),
+        ] {
             failed_original(&t).await;
             sqlx::query("UPDATE documents SET location = $1 WHERE id = 'mine'").bind(at).execute(&t.s.db.pool).await.unwrap();
             t.send(way, SHORT, PAGE).await;
-            let copy: (String, String) = sqlx::query_as("SELECT id, location FROM documents WHERE id != 'mine'").fetch_one(&t.s.db.pool).await.unwrap();
+            let copy: (String, String) =
+                sqlx::query_as("SELECT id, location FROM documents WHERE id != 'mine'").fetch_one(&t.s.db.pool).await.unwrap();
             assert_eq!(copy.1, "inbox");
             if let Some(to) = to {
                 let uri = format!("/api/documents/{}", copy.0);
@@ -776,7 +859,8 @@ async fn a_copy_that_was_moved_moves_the_original() {
     }
     // Saved to another place than the original, and not moved after that.
     failed_original(&t).await;
-    let (status, _) = t.s.json(Some(&t.session), "POST", "/api/documents/html", json!({ "url": SHORT, "html": PAGE, "location": "later" })).await;
+    let (status, _) =
+        t.s.json(Some(&t.session), "POST", "/api/documents/html", json!({ "url": SHORT, "html": PAGE, "location": "later" })).await;
     assert_eq!(status, 200);
     t.work().await;
     assert_eq!((t.s.db.count(DOCS).await, location().await), (1, "archive".to_string()));

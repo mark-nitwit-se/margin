@@ -5,7 +5,9 @@
 
 use crate::flatten;
 use crate::reflow::{Limits, Piece, Recorder};
-use pdf_extract::{dictionary, Dictionary, Document, MediaBox, Object, ObjectId, OutputDev, OutputError, PlainTextOutput, Stream, Transform};
+use pdf_extract::{
+    dictionary, Dictionary, Document, MediaBox, Object, ObjectId, OutputDev, OutputError, PlainTextOutput, Stream, Transform,
+};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -240,7 +242,10 @@ fn shorten_numbers(bytes: &[u8]) -> Cow<'_, [u8]> {
         let end = bytes[i..].iter().position(|b| !b.is_ascii_digit()).map_or(bytes.len(), |p| i + p);
         let before = start.checked_sub(1).map(|p| bytes[p]);
         let after = bytes.get(end);
-        if end - start >= LONG_NUMBER && matches!(before, Some(b' ' | b'[' | b'-')) && matches!(after, Some(b' ' | b']' | b'/' | b'>' | b'\r' | b'\n')) {
+        if end - start >= LONG_NUMBER
+            && matches!(before, Some(b' ' | b'[' | b'-'))
+            && matches!(after, Some(b' ' | b']' | b'/' | b'>' | b'\r' | b'\n'))
+        {
             let number = &mut out.to_mut()[start..end];
             number.fill(b'0');
             let tail = number.len() - 5;
@@ -272,7 +277,13 @@ fn repair_fonts(doc: &mut Document) {
             cmaps.insert(cmap);
         }
         // The width of the characters that are not in the list. The reader looks for it in the font itself.
-        if let Some(width) = font.get_deref(b"FontDescriptor", doc).and_then(Object::as_dict).and_then(|d| d.get_deref(b"MissingWidth", doc)).ok().filter(|w| w.as_float().is_ok()) {
+        if let Some(width) = font
+            .get_deref(b"FontDescriptor", doc)
+            .and_then(Object::as_dict)
+            .and_then(|d| d.get_deref(b"MissingWidth", doc))
+            .ok()
+            .filter(|w| w.as_float().is_ok())
+        {
             missing.push((*id, width.clone()));
         }
         if let Some(new) = repaired_widths(doc, font, &mut room) {
@@ -330,7 +341,10 @@ fn own_descendants(doc: &mut Document) {
     };
     let holders: BTreeSet<ObjectId> = doc.objects.iter().filter_map(holder).collect();
     for holder in holders {
-        let Some(font) = place(doc, holder).filter(|o| matches!(o, Object::Dictionary(_))).map(|o| std::mem::replace(o, Object::Null)) else { continue };
+        let Some(font) = place(doc, holder).filter(|o| matches!(o, Object::Dictionary(_))).map(|o| std::mem::replace(o, Object::Null))
+        else {
+            continue;
+        };
         let id = doc.add_object(font);
         if let Some(place) = place(doc, holder) {
             *place = Object::Reference(id);
@@ -410,7 +424,11 @@ fn cmap_sections(cmap: &[u8]) -> Option<Vec<u8>> {
     let mut at = 0;
     while let Some(begin) = find(at, b"begin") {
         at = begin + 5;
-        let Some(kind) = ["codespacerange", "bfchar", "bfrange", "cidchar", "cidrange"].iter().find(|k| cmap[at..].starts_with(k.as_bytes())) else { continue };
+        let Some(kind) =
+            ["codespacerange", "bfchar", "bfrange", "cidchar", "cidrange"].iter().find(|k| cmap[at..].starts_with(k.as_bytes()))
+        else {
+            continue;
+        };
         let before = cmap[..begin].trim_ascii_end();
         let digits = before.iter().rev().take_while(|b| b.is_ascii_digit()).count();
         let end_word = format!("end{kind}");
@@ -429,7 +447,10 @@ fn mute_bad_fonts(doc: &mut Document) {
     let fonts: Vec<ObjectId> = doc
         .objects
         .iter()
-        .filter(|(_, o)| o.as_dict().is_ok_and(|d| d.has_type(b"Font") && !d.get(b"Subtype").and_then(Object::as_name).is_ok_and(|s| s.starts_with(b"CIDFont"))))
+        .filter(|(_, o)| {
+            o.as_dict()
+                .is_ok_and(|d| d.has_type(b"Font") && !d.get(b"Subtype").and_then(Object::as_name).is_ok_and(|s| s.starts_with(b"CIDFont")))
+        })
         .map(|(id, _)| *id)
         .collect();
     // A page that shows every character of one font.
@@ -443,7 +464,8 @@ fn mute_bad_fonts(doc: &mut Document) {
             "Contents" => content,
         });
         if !read_page(doc, page, Limits::NONE).complete {
-            let descendant = dictionary! { "Type" => "Font", "Subtype" => "CIDFontType2", "BaseFont" => "None", "FontDescriptor" => Dictionary::new() };
+            let descendant =
+                dictionary! { "Type" => "Font", "Subtype" => "CIDFontType2", "BaseFont" => "None", "FontDescriptor" => Dictionary::new() };
             let mute = dictionary! {
                 "Type" => "Font",
                 "Subtype" => "Type0",
@@ -553,7 +575,11 @@ pub mod tests {
 
     #[test]
     fn a_normal_pdf_is_read_in_one_go() {
-        let file = pdf(&[HELVETICA], &["BT /F0 12 Tf 50 700 Td (One two) Tj 0 -40 Td (three.) Tj ET", "BT /F0 12 Tf 50 700 Td (Page two) Tj ET", ""], &[]);
+        let file = pdf(
+            &[HELVETICA],
+            &["BT /F0 12 Tf 50 700 Td (One two) Tj 0 -40 Td (three.) Tj ET", "BT /F0 12 Tf 50 700 Td (Page two) Tj ET", ""],
+            &[],
+        );
         assert_eq!(text(file), ("One two three. Page two".into(), 3, 0));
     }
 
@@ -565,15 +591,20 @@ pub mod tests {
 
     /// A font whose characters are all as wide as this, except those that `narrow` has with a width of their own.
     pub fn font_with(width: i32, narrow: &[(char, i32)]) -> String {
-        let widths: String = (32u8..=126).map(|c| format!("{} ", narrow.iter().find(|(n, _)| *n == c as char).map_or(width, |(_, w)| *w))).collect();
-        format!("<< /Type /Font /Subtype /TrueType /BaseFont /X /Encoding /WinAnsiEncoding /FirstChar 32 /LastChar 126 /Widths [{widths}] >>")
+        let widths: String =
+            (32u8..=126).map(|c| format!("{} ", narrow.iter().find(|(n, _)| *n == c as char).map_or(width, |(_, w)| *w))).collect();
+        format!(
+            "<< /Type /Font /Subtype /TrueType /BaseFont /X /Encoding /WinAnsiEncoding /FirstChar 32 /LastChar 126 /Widths [{widths}] >>"
+        )
     }
 
     /// The form calls its own font "F0" too, and that of the page does not know the letters of the form.
     #[test]
     fn a_form_has_its_own_fonts_and_its_own_place() {
         let page_font = font_with(500, &[('s', 0), ('e', 0), ('l', 0), ('r', 0)]);
-        let form = |name: &str, content: &str| stream(&format!("/Type /XObject /Subtype /Form /BBox [0 0 600 800] /Matrix [1 0 0 1 0 -100] /Resources << /Font << /F0 1001 0 R >> /XObject << {name} >> >>"), content);
+        let form = |name: &str, content: &str| {
+            stream(&format!("/Type /XObject /Subtype /Form /BBox [0 0 600 800] /Matrix [1 0 0 1 0 -100] /Resources << /Font << /F0 1001 0 R >> /XObject << {name} >> >>"), content)
+        };
         // One `Q` too many, and one too few.
         let content = "Q q BT /F0 10 Tf 50 700 Td (a seller in 100%) Tj ET";
         let page = "BT /F0 10 Tf 50 700 Td (Above it.) Tj ET q 1 0 0 1 10 0 cm /X Do Q BT /F0 10 Tf 50 500 Td (Below it.) Tj ET";
@@ -583,14 +614,25 @@ pub mod tests {
         let found: Vec<(&str, f64, f64)> = t.pieces[0].iter().map(|p| (p.text.as_str(), p.x0, p.y)).collect();
         assert_eq!(found, [("Above it.", 50.0, 100.0), ("a seller in 100%", 60.0, 200.0), ("Below it.", 50.0, 300.0)]);
         // A form that draws itself, twice each time.
-        let circle = pdf(&[HELVETICA], &["BT /F0 10 Tf 50 700 Td (Above it.) Tj ET /X Do"], &[&form("/X 1000 0 R", "/X Do /X Do BT /F0 10 Tf 50 700 Td (Once.) Tj ET"), &font_with(400, &[])]);
+        let circle = pdf(
+            &[HELVETICA],
+            &["BT /F0 10 Tf 50 700 Td (Above it.) Tj ET /X Do"],
+            &[&form("/X 1000 0 R", "/X Do /X Do BT /F0 10 Tf 50 700 Td (Once.) Tj ET"), &font_with(400, &[])],
+        );
         assert_eq!(text(circle), ("Above it. Once.".into(), 1, 0));
     }
 
     /// Twelve forms, each of which draws the next one a hundred times.
     #[test]
     fn forms_that_never_end_stop_somewhere() {
-        let more: Vec<String> = (0..11).map(|n| stream(&format!("/Type /XObject /Subtype /Form /BBox [0 0 1 1] /Resources << /XObject << /X {} 0 R >> >>", 1001 + n), &"/X Do ".repeat(100))).collect();
+        let more: Vec<String> = (0..11)
+            .map(|n| {
+                stream(
+                    &format!("/Type /XObject /Subtype /Form /BBox [0 0 1 1] /Resources << /XObject << /X {} 0 R >> >>", 1001 + n),
+                    &"/X Do ".repeat(100),
+                )
+            })
+            .collect();
         let more: Vec<&str> = more.iter().map(String::as_str).collect();
         let file = pdf(&[HELVETICA], &["BT /F0 10 Tf 50 700 Td (Text.) Tj ET /X Do"], &more);
         let start = std::time::Instant::now();
@@ -616,7 +658,10 @@ pub mod tests {
     /// Text without a font cannot be read. That is not a scan.
     #[test]
     fn a_page_whose_text_has_no_font_counts_as_failed() {
-        assert_eq!(text(pdf(&[HELVETICA], &["BT /F0 12 Tf 50 700 Td (good) Tj ET", "BT /F7 12 Tf 50 700 Td (x) Tj ET"], &[])), ("good".into(), 2, 1));
+        assert_eq!(
+            text(pdf(&[HELVETICA], &["BT /F0 12 Tf 50 700 Td (good) Tj ET", "BT /F7 12 Tf 50 700 Td (x) Tj ET"], &[])),
+            ("good".into(), 2, 1)
+        );
         assert_eq!(text(pdf(&[HELVETICA], &["BT 50 700 Td [(x)] TJ ET"], &[])), (String::new(), 1, 1));
         assert_eq!(text(pdf(&[HELVETICA], &["BT 50 700 Td () Tj ET", ""], &[])), (String::new(), 2, 0));
     }
@@ -668,7 +713,10 @@ pub mod tests {
         let widths = |list: Vec<Object>, room: &mut usize| cid_widths(&doc, &dictionary! { "W" => list }, room);
         let list = |n: &[i64]| Object::Array(n.iter().map(|n| Object::Integer(*n)).collect());
         let mut room = 10;
-        assert_eq!(widths(vec![3.into(), 5.into(), 250.into(), 9.into(), list(&[1, 2])], &mut room), Some(vec![3.into(), list(&[250, 250, 250]), 9.into(), list(&[1, 2])]));
+        assert_eq!(
+            widths(vec![3.into(), 5.into(), 250.into(), 9.into(), list(&[1, 2])], &mut room),
+            Some(vec![3.into(), list(&[250, 250, 250]), 9.into(), list(&[1, 2])])
+        );
         assert_eq!(room, 1);
         // Nothing to change, too much, and what is no list of widths.
         assert_eq!(widths(vec![9.into(), list(&[1, 2])], &mut room), None);
@@ -687,12 +735,25 @@ pub mod tests {
         long[4] = Object::Array(vec![7.into(); 1_100_000]);
         let too_long = doc.add_object(long);
         let simple = doc.add_object(vec![Object::Integer(7); 900_000]);
-        let font = |doc: &mut Document, w: ObjectId| doc.add_object(dictionary! { "Type" => "Font", "Subtype" => "CIDFontType2", "W" => w });
+        let font =
+            |doc: &mut Document, w: ObjectId| doc.add_object(dictionary! { "Type" => "Font", "Subtype" => "CIDFontType2", "W" => w });
         let fonts: Vec<ObjectId> = (0..1000).map(|_| font(&mut doc, cid)).collect();
         let others: Vec<ObjectId> = (0..1000).map(|_| font(&mut doc, too_long)).collect();
         // One of these fits in what is left, or none.
-        let of_type_3: Vec<ObjectId> = (0..1000).map(|_| doc.add_object(dictionary! { "Type" => "Font", "Subtype" => "Type3", "FirstChar" => 0, "LastChar" => 9, "Widths" => simple })).collect();
-        let wrong: Vec<ObjectId> = (0..1000).map(|_| doc.add_object(dictionary! { "Type" => "Font", "Subtype" => "TrueType", "FirstChar" => 0, "LastChar" => 9, "Widths" => simple })).collect();
+        let of_type_3: Vec<ObjectId> = (0..1000)
+            .map(|_| {
+                doc.add_object(
+                    dictionary! { "Type" => "Font", "Subtype" => "Type3", "FirstChar" => 0, "LastChar" => 9, "Widths" => simple },
+                )
+            })
+            .collect();
+        let wrong: Vec<ObjectId> = (0..1000)
+            .map(|_| {
+                doc.add_object(
+                    dictionary! { "Type" => "Font", "Subtype" => "TrueType", "FirstChar" => 0, "LastChar" => 9, "Widths" => simple },
+                )
+            })
+            .collect();
         let before = doc.objects.len();
         let start = std::time::Instant::now();
         repair_fonts(&mut doc);
@@ -717,8 +778,10 @@ pub mod tests {
     #[test]
     fn the_widths_of_a_font_inside_of_another() {
         let font = |w: &str| {
-            format!("<< /Type /Font /Subtype /Type0 /BaseFont /X /Encoding /Identity-H /ToUnicode 1000 0 R /DescendantFonts \
-                [<< /Type /Font /Subtype /CIDFontType2 /BaseFont /X /DW 1000 /W [{w}] /FontDescriptor << >> >>] >>")
+            format!(
+                "<< /Type /Font /Subtype /Type0 /BaseFont /X /Encoding /Identity-H /ToUnicode 1000 0 R /DescendantFonts \
+                [<< /Type /Font /Subtype /CIDFontType2 /BaseFont /X /DW 1000 /W [{w}] /FontDescriptor << >> >>] >>"
+            )
         };
         let map = "/CIDInit /ProcSet findresource begin\nbegincmap\n1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n1 beginbfrange\n<0001> <0003> <0061>\nendbfrange\nendcmap\n";
         for w in ["1 3 500", "1 [500 500 500]"] {
@@ -729,7 +792,10 @@ pub mod tests {
 
     #[test]
     fn the_places_of_the_text() {
-        let widths = format!("<< /Type /Font /Subtype /TrueType /BaseFont /X /Encoding /WinAnsiEncoding /FirstChar 32 /LastChar 126 /Widths [{}] >>", "500 ".repeat(95));
+        let widths = format!(
+            "<< /Type /Font /Subtype /TrueType /BaseFont /X /Encoding /WinAnsiEncoding /FirstChar 32 /LastChar 126 /Widths [{}] >>",
+            "500 ".repeat(95)
+        );
         let page = "BT /F0 10 Tf 50 700 Td (Two words) Tj 0 -12 Td (go on here) Tj 0 -40 Td (Next one.) Tj ET BT 0 10 -10 0 20 300 Tm /F0 1 Tf (arXiv) Tj ET";
         // The right page after a bad one, which is read alone.
         let file = pdf(&[&widths, BAD_FONT], &[page, "BT /F1 10 Tf 50 700 Td (x) Tj ET", page], &[]);
@@ -817,7 +883,11 @@ pub mod tests {
             stream("", &map)
         };
         for name in ["/Some-Name-cmap", "Some-Name-cmap"] {
-            assert_eq!(text(pdf(&[font], &["BT /F0 12 Tf 50 700 Td <000300040005> Tj ET"], &[&cmap(name)])), ("Hij".into(), 1, 0), "{name}");
+            assert_eq!(
+                text(pdf(&[font], &["BT /F0 12 Tf 50 700 Td <000300040005> Tj ET"], &[&cmap(name)])),
+                ("Hij".into(), 1, 0),
+                "{name}"
+            );
         }
         assert_eq!(cmap_sections(b"begincmap endcmap"), None);
         assert_eq!(cmap_sections(b"1 beginbfchar <00> <0041>"), None);
@@ -826,7 +896,10 @@ pub mod tests {
     #[test]
     fn numbers_that_are_too_long() {
         let long = "1".repeat(309);
-        let form = stream(&format!("/Type /XObject /Subtype /Form /BBox [-{long} -{long} {long} {long}]"), "BT /F0 12 Tf 50 700 Td (inside) Tj ET");
+        let form = stream(
+            &format!("/Type /XObject /Subtype /Form /BBox [-{long} -{long} {long} {long}]"),
+            "BT /F0 12 Tf 50 700 Td (inside) Tj ET",
+        );
         assert_eq!(text(pdf(&[HELVETICA], &["/X Do"], &[&form])), ("inside".into(), 1, 0));
 
         let short = format!("[{}]", "1".repeat(38));

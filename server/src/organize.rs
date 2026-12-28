@@ -21,7 +21,8 @@ use sqlx::{PgConnection, Row};
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
-pub const KINDS: [&str; 12] = ["essay", "how-to", "reference", "paper", "book", "news", "project", "digest", "story", "recipe", "discussion", "other"];
+pub const KINDS: [&str; 12] =
+    ["essay", "how-to", "reference", "paper", "book", "news", "project", "digest", "story", "recipe", "discussion", "other"];
 pub const PROBLEMS: [&str; 6] = ["captcha", "paywall", "not-found", "empty", "wrong-format", "duplicate"];
 
 /// In characters.
@@ -82,12 +83,19 @@ fn bad(text: impl Into<String>) -> AppError {
 
 /// `topicProblem` in the app has the same rule, and `topic_cases.json` the cases for both.
 pub fn is_topic(name: &str) -> bool {
-    let part = |p: &str| !p.is_empty() && !p.starts_with('-') && !p.ends_with('-') && p.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+    let part = |p: &str| {
+        !p.is_empty()
+            && !p.starts_with('-')
+            && !p.ends_with('-')
+            && p.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    };
     name.len() <= MOST_NAME && name.split('/').count() <= 2 && name.split('/').all(part)
 }
 
 fn topic_name(name: &str) -> ApiResult<&str> {
-    let bad_name = || bad(format!("A topic has small letters a to z, digits and dashes, with at most one / for a topic inside another one, and at most {MOST_NAME} characters. Such as ai/agents."));
+    let bad_name = || {
+        bad(format!("A topic has small letters a to z, digits and dashes, with at most one / for a topic inside another one, and at most {MOST_NAME} characters. Such as ai/agents."))
+    };
     Some(name).filter(|n| is_topic(n)).ok_or_else(bad_name)
 }
 
@@ -158,7 +166,8 @@ fn names(topics: &Value) -> Vec<String> {
 
 /// Those of these topics that the user has, in the same order.
 async fn known(conn: &mut PgConnection, user: &UserId, names: &[String]) -> sqlx::Result<Vec<String>> {
-    let found: Vec<String> = sqlx::query_scalar("SELECT name FROM topics WHERE user_id = $1 AND name = ANY ($2)").bind(user).bind(names).fetch_all(conn).await?;
+    let found: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM topics WHERE user_id = $1 AND name = ANY ($2)").bind(user).bind(names).fetch_all(conn).await?;
     Ok(names.iter().filter(|n| found.contains(n)).cloned().collect())
 }
 
@@ -264,8 +273,18 @@ impl Plan {
         .execute(&mut *tx)
         .await?;
         if let Some(topics) = self.set.get("topics").map(names) {
-            sqlx::query("DELETE FROM doc_topics WHERE doc_id = $1 AND user_id = $2 AND name != ALL ($3)").bind(&doc.id).bind(user).bind(&topics).execute(&mut *tx).await?;
-            sqlx::query("INSERT INTO doc_topics (doc_id, user_id, name) SELECT $1, $2, unnest($3::text[]) ON CONFLICT DO NOTHING").bind(&doc.id).bind(user).bind(&topics).execute(&mut *tx).await?;
+            sqlx::query("DELETE FROM doc_topics WHERE doc_id = $1 AND user_id = $2 AND name != ALL ($3)")
+                .bind(&doc.id)
+                .bind(user)
+                .bind(&topics)
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query("INSERT INTO doc_topics (doc_id, user_id, name) SELECT $1, $2, unnest($3::text[]) ON CONFLICT DO NOTHING")
+                .bind(&doc.id)
+                .bind(user)
+                .bind(&topics)
+                .execute(&mut *tx)
+                .await?;
         }
         if changed.is_empty() {
             return Ok(changed);
@@ -302,13 +321,22 @@ impl Plan {
 /// Puts these changes of a token in the newest row of the log, if that row is from the same token. The row keeps the values from before
 /// its first change, so its undo gives them back however often the token writes. A field that is back at that value leaves the row, and a
 /// row without fields goes. False if the changes need a row of their own.
-async fn merge(tx: &mut PgConnection, user: &UserId, doc: &Doc, token: &str, set: &Values, found_after: Option<&str>) -> sqlx::Result<bool> {
+async fn merge(
+    tx: &mut PgConnection,
+    user: &UserId,
+    doc: &Doc,
+    token: &str,
+    set: &Values,
+    found_after: Option<&str>,
+) -> sqlx::Result<bool> {
     let row = sqlx::query("SELECT id, token_id, before, after, found_title_before, found_title_after FROM organize_log WHERE doc_id = $1 AND user_id = $2 ORDER BY id DESC LIMIT 1")
         .bind(&doc.id)
         .bind(user)
         .fetch_optional(&mut *tx)
         .await?;
-    let Some(row) = row.filter(|r| r.try_get::<Option<String>, _>("token_id").is_ok_and(|t| t.as_deref() == Some(token))) else { return Ok(false) };
+    let Some(row) = row.filter(|r| r.try_get::<Option<String>, _>("token_id").is_ok_and(|t| t.as_deref() == Some(token))) else {
+        return Ok(false);
+    };
     let (id, mut found_title): (i64, Option<String>) = (row.try_get("id")?, row.try_get("found_title_before")?);
     // An edit of the title in between has no row. So a write without a title says nothing new about it.
     let found_after = if set.contains_key("title") { found_after.map(str::to_string) } else { row.try_get("found_title_after")? };
@@ -455,7 +483,12 @@ pub struct LogParams {
 }
 
 /// `GET /documents/{id}/organize-log`: the newest first.
-pub async fn log(State(state): State<AppState>, user: User, Path(id): Path<String>, Query(p): Query<LogParams>) -> ApiResult<Json<Vec<Value>>> {
+pub async fn log(
+    State(state): State<AppState>,
+    user: User,
+    Path(id): Path<String>,
+    Query(p): Query<LogParams>,
+) -> ApiResult<Json<Vec<Value>>> {
     let mut conn = state.db.acquire().await?;
     sqlx::query("SELECT 1 FROM documents WHERE id = $1 AND user_id = $2").bind(&id).bind(&user.id).fetch_one(&mut *conn).await?;
     let rows = sqlx::query(
@@ -495,7 +528,9 @@ pub async fn undo(State(state): State<AppState>, user: User, Json(body): Json<Un
         .bind(&user.id)
         .fetch_one(&mut *tx)
         .await?;
-    let (Value::Object(before), Value::Object(after)) = (row.try_get("before")?, row.try_get("after")?) else { return Err(AppError::not_found()) };
+    let (Value::Object(before), Value::Object(after)) = (row.try_get("before")?, row.try_get("after")?) else {
+        return Err(AppError::not_found());
+    };
     let held: Vec<String> = row.try_get("held_before")?;
     let doc = Doc::lock(&mut tx, &user.id, &row.try_get::<String, _>("doc_id")?).await?;
     let (mut plan, mut left) = (doc.plan(), vec![]);
@@ -550,12 +585,20 @@ impl Removals {
     /// Refuses what must not run beside a removal. Ask in the turn of the user (`db::change`): what had its turn before the mark was
     /// there is stored when the removal gets its first turn, and what comes later sees the mark.
     fn check(&self, user: &UserId) -> Result<(), AppError> {
-        if self.users().contains(user.as_str()) { Err(Self::running()) } else { Ok(()) }
+        if self.users().contains(user.as_str()) {
+            Err(Self::running())
+        } else {
+            Ok(())
+        }
     }
 
     /// One removal at a time for each user.
     pub fn begin(&self, user: &UserId) -> Result<Removal, AppError> {
-        if self.users().insert(user.as_str().into()) { Ok(Removal(self.clone(), user.clone())) } else { Err(Self::running()) }
+        if self.users().insert(user.as_str().into()) {
+            Ok(Removal(self.clone(), user.clone()))
+        } else {
+            Err(Self::running())
+        }
     }
 }
 
@@ -598,7 +641,11 @@ pub async fn remove_all(State(state): State<AppState>, user: User) -> ApiResult<
                 }
                 plan.store(&mut tx, &user.id, &doc, None).await?;
             }
-            sqlx::query("UPDATE documents SET organized_at = NULL, organize_version = NULL WHERE user_id = $1 AND id = ANY ($2)").bind(&user.id).bind(&ids).execute(&mut *tx).await?;
+            sqlx::query("UPDATE documents SET organized_at = NULL, organize_version = NULL WHERE user_id = $1 AND id = ANY ($2)")
+                .bind(&user.id)
+                .bind(&ids)
+                .execute(&mut *tx)
+                .await?;
             documents += ids.len();
             let done = ids.len() < BATCH;
             let topics = if done {
@@ -709,7 +756,11 @@ pub struct TopicPatch {
 /// The documents with a topic, before its name changes or goes away.
 async fn documents_with(tx: &mut PgConnection, user: &UserId, name: &str) -> sqlx::Result<Vec<String>> {
     db::lock(tx, db::Lock::ManyDocuments, user).await?;
-    sqlx::query_scalar("SELECT doc_id FROM doc_topics WHERE user_id = $1 AND name = $2 ORDER BY doc_id").bind(user).bind(name).fetch_all(tx).await
+    sqlx::query_scalar("SELECT doc_id FROM doc_topics WHERE user_id = $1 AND name = $2 ORDER BY doc_id")
+        .bind(user)
+        .bind(name)
+        .fetch_all(tx)
+        .await
 }
 
 /// Makes the search entries of these documents again after the commit, in parts. The topic itself has changed already, so an error here
@@ -719,7 +770,12 @@ async fn reindex(state: AppState, user: UserId, ids: Vec<String>) {
         for part in ids.chunks(BATCH) {
             let mut tx = db::change(&state, &user).await?;
             db::lock(&mut tx, db::Lock::ManyDocuments, &user).await?;
-            let there: Vec<String> = sqlx::query_scalar("SELECT id FROM documents WHERE id = ANY ($1) AND user_id = $2 ORDER BY id FOR NO KEY UPDATE").bind(part).bind(&user).fetch_all(&mut *tx).await?;
+            let there: Vec<String> =
+                sqlx::query_scalar("SELECT id FROM documents WHERE id = ANY ($1) AND user_id = $2 ORDER BY id FOR NO KEY UPDATE")
+                    .bind(part)
+                    .bind(&user)
+                    .fetch_all(&mut *tx)
+                    .await?;
             for id in there {
                 db::reindex_doc(&mut tx, &id).await?;
             }
@@ -733,7 +789,12 @@ async fn reindex(state: AppState, user: UserId, ids: Vec<String>) {
 }
 
 /// `PATCH /topics/{name}`. The topic belongs to the user from now on. Topics inside this one keep their names.
-pub async fn update_topic(State(state): State<AppState>, user: User, Path(name): Path<String>, Json(body): Json<TopicPatch>) -> ApiResult<Json<Value>> {
+pub async fn update_topic(
+    State(state): State<AppState>,
+    user: User,
+    Path(name): Path<String>,
+    Json(body): Json<TopicPatch>,
+) -> ApiResult<Json<Value>> {
     let new = body.name.as_deref().map(topic_name).transpose()?.unwrap_or(&name);
     let about = body.description.as_deref().map(description).transpose()?;
     let mut tx = db::change(&state, &user.id).await?;

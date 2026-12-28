@@ -51,7 +51,11 @@ fn new_name(name: &str) -> Result<String, AppError> {
 }
 
 fn new_role(role: &str) -> Result<&str, AppError> {
-    if matches!(role, "admin" | "member") { Ok(role) } else { Err(AppError::bad_request("The role must be admin or member.")) }
+    if matches!(role, "admin" | "member") {
+        Ok(role)
+    } else {
+        Err(AppError::bad_request("The role must be admin or member."))
+    }
 }
 
 /// What the user sees in the list of devices: the name that the client gives, or else its user agent.
@@ -80,16 +84,19 @@ fn setup_first() -> AppError {
 
 /// Open registration, as an admin set it, or else as `MARGIN_OPEN_REGISTRATION` says.
 async fn registration_open(state: &AppState) -> sqlx::Result<bool> {
-    let value: Option<Value> = sqlx::query_scalar("SELECT value FROM settings WHERE key = 'registration_open'").fetch_optional(&state.db).await?;
+    let value: Option<Value> =
+        sqlx::query_scalar("SELECT value FROM settings WHERE key = 'registration_open'").fetch_optional(&state.db).await?;
     Ok(value.and_then(|v| v.as_bool()).unwrap_or(state.open_registration))
 }
 
 /// True if there is an active admin besides this user. Hold `ServerLock::Accounts` until the change is done.
 async fn another_admin(conn: &mut PgConnection, user: &UserId) -> sqlx::Result<bool> {
-    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM users WHERE id != $1 AND role = 'admin' AND disabled_at IS NULL AND email IS NOT NULL)")
-        .bind(user)
-        .fetch_one(conn)
-        .await
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM users WHERE id != $1 AND role = 'admin' AND disabled_at IS NULL AND email IS NOT NULL)",
+    )
+    .bind(user)
+    .fetch_one(conn)
+    .await
 }
 
 /// Adds a user with the first data of a library. The address is taken if this gives a unique violation.
@@ -136,7 +143,12 @@ pub struct SetupBody {
 
 /// Makes the first account, an admin. It takes over the owner that the database has from the start, with all that
 /// the owner has already. After that there is no owner without an email address, so this can never work again.
-pub async fn setup(State(state): State<AppState>, client: Client, headers: HeaderMap, Json(body): Json<SetupBody>) -> ApiResult<Json<Value>> {
+pub async fn setup(
+    State(state): State<AppState>,
+    client: Client,
+    headers: HeaderMap,
+    Json(body): Json<SetupBody>,
+) -> ApiResult<Json<Value>> {
     let done = || AppError::bad_request("This server is set up already. Sign in.");
     if !setup_required(&state.db).await? {
         return Err(done());
@@ -152,14 +164,15 @@ pub async fn setup(State(state): State<AppState>, client: Client, headers: Heade
 
     let mut tx = state.db.begin().await?;
     db::lock_server(&mut tx, ServerLock::Accounts).await?;
-    let owner: Option<UserId> =
-        sqlx::query_scalar("UPDATE users SET email = $1, name = $2, password_hash = $3, role = 'admin', created_at = $4 WHERE email IS NULL RETURNING id")
-            .bind(&email)
-            .bind(&name)
-            .bind(&hash)
-            .bind(db::now())
-            .fetch_optional(&mut *tx)
-            .await?;
+    let owner: Option<UserId> = sqlx::query_scalar(
+        "UPDATE users SET email = $1, name = $2, password_hash = $3, role = 'admin', created_at = $4 WHERE email IS NULL RETURNING id",
+    )
+    .bind(&email)
+    .bind(&name)
+    .bind(&hash)
+    .bind(db::now())
+    .fetch_optional(&mut *tx)
+    .await?;
     let owner = owner.ok_or_else(done)?;
     let answer = signed_in(&mut tx, &owner, &device_name(body.device.as_deref(), &headers)).await?;
     tx.commit().await?;
@@ -174,7 +187,12 @@ pub struct SignInBody {
     device: Option<String>,
 }
 
-pub async fn sign_in(State(state): State<AppState>, client: Client, headers: HeaderMap, Json(body): Json<SignInBody>) -> ApiResult<Json<Value>> {
+pub async fn sign_in(
+    State(state): State<AppState>,
+    client: Client,
+    headers: HeaderMap,
+    Json(body): Json<SignInBody>,
+) -> ApiResult<Json<Value>> {
     // The same answer for an address without an account and for a wrong password.
     let wrong = || AppError::unauthorized("The email address or the password is not correct.");
     let email = normal_email(&body.email);
@@ -200,11 +218,12 @@ pub async fn sign_in(State(state): State<AppState>, client: Client, headers: Hea
     }
     let mut tx = state.db.begin().await?;
     // The password can change while it is being checked. Then the old one must not give a new session.
-    let same: Option<i32> = sqlx::query_scalar("SELECT 1 FROM users WHERE id = $1 AND password_hash = $2 AND disabled_at IS NULL FOR SHARE")
-        .bind(&id)
-        .bind(&hash)
-        .fetch_optional(&mut *tx)
-        .await?;
+    let same: Option<i32> =
+        sqlx::query_scalar("SELECT 1 FROM users WHERE id = $1 AND password_hash = $2 AND disabled_at IS NULL FOR SHARE")
+            .bind(&id)
+            .bind(&hash)
+            .fetch_optional(&mut *tx)
+            .await?;
     if same.is_none() {
         return Err(wrong());
     }
@@ -222,12 +241,19 @@ pub struct RegisterBody {
 }
 
 /// Makes an account without an invitation, if the server allows it.
-pub async fn register(State(state): State<AppState>, client: Client, headers: HeaderMap, Json(body): Json<RegisterBody>) -> ApiResult<Json<Value>> {
+pub async fn register(
+    State(state): State<AppState>,
+    client: Client,
+    headers: HeaderMap,
+    Json(body): Json<RegisterBody>,
+) -> ApiResult<Json<Value>> {
     if setup_required(&state.db).await? {
         return Err(setup_first());
     }
     if !registration_open(&state).await? {
-        return Err(AppError::forbidden("This server does not let people make an account themselves. Ask its administrator for an invitation."));
+        return Err(AppError::forbidden(
+            "This server does not let people make an account themselves. Ask its administrator for an invitation.",
+        ));
     }
     let (email, name) = (new_email(&body.email)?, new_name(&body.name)?);
     auth::check_new_password(&body.password)?;
@@ -291,7 +317,12 @@ pub struct AcceptBody {
     device: Option<String>,
 }
 
-pub async fn accept_invite(State(state): State<AppState>, client: Client, headers: HeaderMap, Json(body): Json<AcceptBody>) -> ApiResult<Json<Value>> {
+pub async fn accept_invite(
+    State(state): State<AppState>,
+    client: Client,
+    headers: HeaderMap,
+    Json(body): Json<AcceptBody>,
+) -> ApiResult<Json<Value>> {
     state.auth.attempt(&auth::LINKS, &client.0)?;
     // First without a lock: nobody should make the server hash passwords without a link that works.
     find_link(&mut *state.db.begin().await?, &body.token, Some("invite")).await?;
@@ -319,7 +350,12 @@ pub struct ResetBody {
 }
 
 /// Sets a new password with a link from an admin. All sessions of the user end, and a new one starts.
-pub async fn reset_password(State(state): State<AppState>, client: Client, headers: HeaderMap, Json(body): Json<ResetBody>) -> ApiResult<Json<Value>> {
+pub async fn reset_password(
+    State(state): State<AppState>,
+    client: Client,
+    headers: HeaderMap,
+    Json(body): Json<ResetBody>,
+) -> ApiResult<Json<Value>> {
     state.auth.attempt(&auth::LINKS, &client.0)?;
     find_link(&mut *state.db.begin().await?, &body.token, Some("reset")).await?;
     auth::check_new_password(&body.password)?;
@@ -351,7 +387,11 @@ async fn set_password(tx: &mut PgConnection, user: &UserId, hash: &str, keep_ses
 }
 
 async fn end_sessions(conn: &mut PgConnection, user: &UserId, keep: Option<&str>) -> sqlx::Result<u64> {
-    let done = sqlx::query("DELETE FROM sessions WHERE user_id = $1 AND ($2::text IS NULL OR id != $2)").bind(user).bind(keep).execute(&mut *conn).await?;
+    let done = sqlx::query("DELETE FROM sessions WHERE user_id = $1 AND ($2::text IS NULL OR id != $2)")
+        .bind(user)
+        .bind(keep)
+        .execute(&mut *conn)
+        .await?;
     delete_tickets(conn, user).await?;
     Ok(done.rows_affected())
 }
@@ -396,7 +436,8 @@ pub async fn update_me(State(state): State<AppState>, mut user: User, Json(body)
 /// Checks the password of a user who is signed in. The answer is 400, not 401: the session is still good.
 async fn check_own_password(state: &AppState, user: &User, password: &str) -> ApiResult<()> {
     state.auth.attempt(&auth::OWN_PASSWORD, user.id.as_str())?;
-    let hash: Option<String> = sqlx::query_scalar("SELECT password_hash FROM users WHERE id = $1").bind(&user.id).fetch_one(&state.db).await?;
+    let hash: Option<String> =
+        sqlx::query_scalar("SELECT password_hash FROM users WHERE id = $1").bind(&user.id).fetch_one(&state.db).await?;
     if !state.auth.verify_password(password, hash).await? {
         return Err(AppError::bad_request("The current password is not correct."));
     }
@@ -429,9 +470,7 @@ pub async fn list_sessions(State(state): State<AppState>, user: User) -> ApiResu
     .bind(db::now())
     .fetch_all(&state.db)
     .await?;
-    let row = |(id, device, created, used): (String, String, DateTime<Utc>, DateTime<Utc>)| {
-        json!({ "current": id == user.session, "id": id, "device": device, "created_at": db::ts(created), "last_used_at": db::ts(used) })
-    };
+    let row = |(id, device, created, used): (String, String, DateTime<Utc>, DateTime<Utc>)| json!({ "current": id == user.session, "id": id, "device": device, "created_at": db::ts(created), "last_used_at": db::ts(used) });
     Ok(Json(rows.into_iter().map(row).collect()))
 }
 
@@ -470,14 +509,13 @@ pub async fn delete_me(State(state): State<AppState>, user: User, Json(body): Js
 
 /// The API tokens of the user, without the tokens themselves: nobody can see those again.
 pub async fn list_tokens(State(state): State<AppState>, user: User) -> ApiResult<Json<Vec<Value>>> {
-    let rows: Vec<(String, String, String, String, DateTime<Utc>, Option<DateTime<Utc>>)> =
-        sqlx::query_as("SELECT id, name, scope, hint, created_at, last_used_at FROM api_tokens WHERE user_id = $1 ORDER BY created_at DESC, id")
-            .bind(&user.id)
-            .fetch_all(&state.db)
-            .await?;
-    let row = |(id, name, scope, hint, created, used): (String, String, String, String, DateTime<Utc>, Option<DateTime<Utc>>)| {
-        json!({ "id": id, "name": name, "scope": scope, "hint": hint, "created_at": db::ts(created), "last_used_at": used.map(db::ts) })
-    };
+    let rows: Vec<(String, String, String, String, DateTime<Utc>, Option<DateTime<Utc>>)> = sqlx::query_as(
+        "SELECT id, name, scope, hint, created_at, last_used_at FROM api_tokens WHERE user_id = $1 ORDER BY created_at DESC, id",
+    )
+    .bind(&user.id)
+    .fetch_all(&state.db)
+    .await?;
+    let row = |(id, name, scope, hint, created, used): (String, String, String, String, DateTime<Utc>, Option<DateTime<Utc>>)| json!({ "id": id, "name": name, "scope": scope, "hint": hint, "created_at": db::ts(created), "last_used_at": used.map(db::ts) });
     Ok(Json(rows.into_iter().map(row).collect()))
 }
 
@@ -497,13 +535,21 @@ pub async fn create_token(State(state): State<AppState>, user: User, Json(body):
     if name.chars().count() > 60 {
         return Err(AppError::bad_request("The name of a token can have at most 60 characters."));
     }
-    let scope = body.scope.as_deref().map_or(Some(Scope::Add), Scope::from_id).ok_or_else(|| AppError::bad_request("The scope of a token must be add, read or organize."))?;
+    let scope = body
+        .scope
+        .as_deref()
+        .map_or(Some(Scope::Add), Scope::from_id)
+        .ok_or_else(|| AppError::bad_request("The scope of a token must be add, read or organize."))?;
     let mut tx = state.db.begin().await?;
     // One request at a time for each user, so that the count is right. An admin can turn the user off at the same moment,
     // which deletes the tokens: none must come after that.
     sqlx::query("SELECT 1 FROM users WHERE id = $1 AND disabled_at IS NULL FOR NO KEY UPDATE").bind(&user.id).fetch_one(&mut *tx).await?;
     // A new password can end the session while this waits, and it deletes tokens: none of that session must come after it.
-    let session = sqlx::query("SELECT 1 FROM sessions WHERE id = $1 AND user_id = $2 FOR KEY SHARE").bind(&user.session).bind(&user.id).fetch_optional(&mut *tx).await?;
+    let session = sqlx::query("SELECT 1 FROM sessions WHERE id = $1 AND user_id = $2 FOR KEY SHARE")
+        .bind(&user.session)
+        .bind(&user.id)
+        .fetch_optional(&mut *tx)
+        .await?;
     session.ok_or_else(auth::signed_out)?;
     let count: i64 = sqlx::query_scalar("SELECT count(*) FROM api_tokens WHERE user_id = $1").bind(&user.id).fetch_one(&mut *tx).await?;
     if count >= MAX_TOKENS {
@@ -606,7 +652,11 @@ async fn remove_user_rows(state: &AppState, id: &UserId) -> Result<(Vec<Option<S
     sqlx::query("DELETE FROM users WHERE id = $1").bind(id).execute(&mut *tx).await?;
     if !others {
         let owner = UserId::from(uuid::Uuid::new_v4().to_string().as_str());
-        sqlx::query("INSERT INTO users (id, name, role, created_at) VALUES ($1, '', 'admin', $2)").bind(&owner).bind(db::now()).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO users (id, name, role, created_at) VALUES ($1, '', 'admin', $2)")
+            .bind(&owner)
+            .bind(db::now())
+            .execute(&mut *tx)
+            .await?;
         db::seed_views(&mut tx, &owner).await?;
     }
     tx.commit().await?;
@@ -659,7 +709,12 @@ pub struct UserPatch {
     disabled: Option<bool>,
 }
 
-pub async fn update_user(State(state): State<AppState>, admin: Admin, Path(id): Path<String>, Json(body): Json<UserPatch>) -> ApiResult<Json<Value>> {
+pub async fn update_user(
+    State(state): State<AppState>,
+    admin: Admin,
+    Path(id): Path<String>,
+    Json(body): Json<UserPatch>,
+) -> ApiResult<Json<Value>> {
     let id = UserId::from(id.as_str());
     if let Some(role) = &body.role {
         new_role(role)?;
@@ -670,7 +725,10 @@ pub async fn update_user(State(state): State<AppState>, admin: Admin, Path(id): 
     let mut tx = state.db.begin().await?;
     db::lock_server(&mut tx, ServerLock::Accounts).await?;
     let (role, disabled): (String, bool) =
-        sqlx::query_as("SELECT role, disabled_at IS NOT NULL FROM users WHERE id = $1 AND email IS NOT NULL FOR NO KEY UPDATE").bind(&id).fetch_one(&mut *tx).await?;
+        sqlx::query_as("SELECT role, disabled_at IS NOT NULL FROM users WHERE id = $1 AND email IS NOT NULL FOR NO KEY UPDATE")
+            .bind(&id)
+            .fetch_one(&mut *tx)
+            .await?;
     let new_role = body.role.unwrap_or_else(|| role.clone());
     let new_disabled = body.disabled.unwrap_or(disabled);
     let was_admin = role == "admin" && !disabled;
@@ -709,7 +767,15 @@ pub async fn delete_user(State(state): State<AppState>, admin: Admin, Path(id): 
 }
 
 /// Makes a link that works once, and returns its token. The database keeps the hash only, so the link is shown once.
-async fn add_link(conn: &mut PgConnection, admin: &Admin, kind: &str, email: Option<&str>, role: Option<&str>, user: Option<&UserId>, life: Duration) -> sqlx::Result<Value> {
+async fn add_link(
+    conn: &mut PgConnection,
+    admin: &Admin,
+    kind: &str,
+    email: Option<&str>,
+    role: Option<&str>,
+    user: Option<&UserId>,
+    life: Duration,
+) -> sqlx::Result<Value> {
     let (id, token, now) = (uuid::Uuid::new_v4().to_string(), auth::new_token(), db::now());
     sqlx::query(
         "INSERT INTO account_links (id, kind, token_hash, email, role, user_id, created_by, created_at, expires_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
@@ -733,7 +799,10 @@ pub async fn create_reset_link(State(state): State<AppState>, admin: Admin, Path
     let id = UserId::from(id.as_str());
     let mut tx = state.db.begin().await?;
     let (disabled, role): (bool, String) =
-        sqlx::query_as("SELECT disabled_at IS NOT NULL, role FROM users WHERE id = $1 AND email IS NOT NULL").bind(&id).fetch_one(&mut *tx).await?;
+        sqlx::query_as("SELECT disabled_at IS NOT NULL, role FROM users WHERE id = $1 AND email IS NOT NULL")
+            .bind(&id)
+            .fetch_one(&mut *tx)
+            .await?;
     if disabled {
         return Err(AppError::bad_request("This account is turned off. Turn it on first."));
     }
@@ -798,7 +867,11 @@ pub struct ServerSettingsBody {
     registration_open: Option<bool>,
 }
 
-pub async fn update_server_settings(State(state): State<AppState>, _: Admin, Json(body): Json<ServerSettingsBody>) -> ApiResult<Json<Value>> {
+pub async fn update_server_settings(
+    State(state): State<AppState>,
+    _: Admin,
+    Json(body): Json<ServerSettingsBody>,
+) -> ApiResult<Json<Value>> {
     if let Some(open) = body.registration_open {
         db::set_setting(&mut *state.db.acquire().await?, "registration_open", &json!(open)).await?;
     }
@@ -824,8 +897,10 @@ pub async fn reset_password_cli(pool: &PgPool, email: &str, enable: bool) -> any
     let hash = auth::Auth::new(None, false).hash_password(&password).await.map_err(|e| anyhow::anyhow!(e.1))?;
     let mut tx = pool.begin().await?;
     db::lock_server(&mut tx, ServerLock::Accounts).await?;
-    let user: Option<(UserId, bool)> =
-        sqlx::query_as("SELECT id, disabled_at IS NOT NULL FROM users WHERE email = $1 FOR NO KEY UPDATE").bind(&email).fetch_optional(&mut *tx).await?;
+    let user: Option<(UserId, bool)> = sqlx::query_as("SELECT id, disabled_at IS NOT NULL FROM users WHERE email = $1 FOR NO KEY UPDATE")
+        .bind(&email)
+        .fetch_optional(&mut *tx)
+        .await?;
     let Some((id, disabled)) = user else {
         anyhow::bail!("There is no user with the email address {}. To see all users: margin-server list-users", printable(&email));
     };
@@ -848,12 +923,16 @@ pub async fn reset_password_cli(pool: &PgPool, email: &str, enable: bool) -> any
 /// `margin-server list-users`: the text to print.
 pub async fn list_users_cli(pool: &PgPool) -> anyhow::Result<String> {
     let users: Vec<(String, String, String, bool)> =
-        sqlx::query_as("SELECT email, name, role, disabled_at IS NOT NULL FROM users WHERE email IS NOT NULL ORDER BY created_at, id").fetch_all(pool).await?;
+        sqlx::query_as("SELECT email, name, role, disabled_at IS NOT NULL FROM users WHERE email IS NOT NULL ORDER BY created_at, id")
+            .fetch_all(pool)
+            .await?;
     if users.is_empty() {
         return Ok("This server has no users yet.".into());
     }
     let head = ["EMAIL", "NAME", "ROLE", "STATUS"].map(String::from);
-    let rows = users.into_iter().map(|(email, name, role, disabled)| [printable(&email), printable(&name), role, if disabled { "off" } else { "on" }.into()]);
+    let rows = users
+        .into_iter()
+        .map(|(email, name, role, disabled)| [printable(&email), printable(&name), role, if disabled { "off" } else { "on" }.into()]);
     let rows: Vec<[String; 4]> = std::iter::once(head).chain(rows).collect();
     let width = |i: usize| rows.iter().map(|r| r[i].chars().count()).max().unwrap_or(0);
     let (email, name, role) = (width(0), width(1), width(2));

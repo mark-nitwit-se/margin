@@ -1,8 +1,8 @@
 //! RSS and Atom subscriptions. New entries become documents in the Feed.
 
 use crate::auth::UserId;
-use crate::net::Fetcher;
 use crate::jobs::{self, Job};
+use crate::net::Fetcher;
 use crate::{address, db, fetch, import, net, parser, AppState};
 use anyhow::{anyhow, Context, Result};
 use feed_rs::model::Feed;
@@ -46,11 +46,7 @@ pub fn feed_title(feed: &Feed, url: &str) -> String {
 }
 
 pub fn feed_site_url(feed: &Feed) -> Option<String> {
-    feed.links
-        .iter()
-        .find(|l| l.rel.as_deref() != Some("self"))
-        .or(feed.links.first())
-        .map(|l| l.href.clone())
+    feed.links.iter().find(|l| l.rel.as_deref() != Some("self")).or(feed.links.first()).map(|l| l.href.clone())
 }
 
 struct Entry {
@@ -65,12 +61,8 @@ struct Entry {
 }
 
 fn entry_key(entry: &feed_rs::model::Entry) -> String {
-    let link = entry
-        .links
-        .iter()
-        .find(|l| l.rel.as_deref().unwrap_or("alternate") == "alternate")
-        .or(entry.links.first())
-        .map(|l| l.href.clone());
+    let link =
+        entry.links.iter().find(|l| l.rel.as_deref().unwrap_or("alternate") == "alternate").or(entry.links.first()).map(|l| l.href.clone());
     db::clean(link.unwrap_or_else(|| entry.id.clone()))
 }
 
@@ -117,16 +109,25 @@ async fn known_items(conn: &mut PgConnection, user: &UserId, feed_id: &str, addr
         "SELECT d.url FROM unnest($3::text[], $4::text[]) AS a (key, url) JOIN documents d ON {} WHERE d.user_id = $1 AND d.feed_id = $2",
         address::same("a.key", "a.url")
     );
-    let known: Vec<String> = sqlx::query_scalar(AssertSqlSafe(known)).bind(user).bind(feed_id).bind(keys).bind(addresses).fetch_all(conn).await?;
+    let known: Vec<String> =
+        sqlx::query_scalar(AssertSqlSafe(known)).bind(user).bind(feed_id).bind(keys).bind(addresses).fetch_all(conn).await?;
     Ok(known.iter().map(|url| address::item_key(url)).collect())
 }
 
 /// Stores the entries of a feed that are not in the database yet, for the user who has the feed. Returns the number added.
 /// `job` is the job of a new subscription, if there is one, and the address that answered. A job does not wait long (see
 /// `jobs::change_with_result`), and it does everything in this one change.
-pub async fn store_entries(state: &AppState, job: Option<(&Job, &str)>, feed_id: &str, feed_name: &str, feed: &Feed, limit: usize) -> Result<usize> {
+pub async fn store_entries(
+    state: &AppState,
+    job: Option<(&Job, &str)>,
+    feed_id: &str,
+    feed_name: &str,
+    feed: &Feed,
+    limit: usize,
+) -> Result<usize> {
     let keys: Vec<String> = feed.entries.iter().take(limit).map(entry_key).collect();
-    let owner: Option<UserId> = sqlx::query_scalar("SELECT user_id FROM feeds WHERE id = $1").bind(feed_id).fetch_optional(&state.db).await?;
+    let owner: Option<UserId> =
+        sqlx::query_scalar("SELECT user_id FROM feeds WHERE id = $1").bind(feed_id).fetch_optional(&state.db).await?;
     let Some(owner) = owner else { return Ok(0) };
     // An entry can be in the feed twice.
     let mut seen = known_items(&mut *state.db.acquire().await?, &owner, feed_id, &keys).await?;
@@ -143,7 +144,8 @@ pub async fn store_entries(state: &AppState, job: Option<(&Job, &str)>, feed_id:
         None => db::change(state, &owner).await?,
     };
     // The lock on the feed keeps a second refresh of the same feed from adding the same entries.
-    let owner: Option<UserId> = sqlx::query_scalar("SELECT user_id FROM feeds WHERE id = $1 FOR NO KEY UPDATE").bind(feed_id).fetch_optional(&mut *tx).await?;
+    let owner: Option<UserId> =
+        sqlx::query_scalar("SELECT user_id FROM feeds WHERE id = $1 FOR NO KEY UPDATE").bind(feed_id).fetch_optional(&mut *tx).await?;
     let Some(owner) = owner else { return Ok(0) };
     if let Some((_, url)) = job {
         // The address that answered is kept, unless the user has another subscription to it.
@@ -193,7 +195,12 @@ pub async fn store_entries(state: &AppState, job: Option<(&Job, &str)>, feed_id:
         db::index_doc(&mut tx, &id, &e.title, e.author.as_deref(), &e.text).await?;
         added += 1;
     }
-    sqlx::query("UPDATE feeds SET last_fetched_at = $1, last_error = NULL WHERE id = $2 AND user_id = $3").bind(db::now()).bind(feed_id).bind(&owner).execute(&mut *tx).await?;
+    sqlx::query("UPDATE feeds SET last_fetched_at = $1, last_error = NULL WHERE id = $2 AND user_id = $3")
+        .bind(db::now())
+        .bind(feed_id)
+        .bind(&owner)
+        .execute(&mut *tx)
+        .await?;
     tx.commit().await?;
     Ok(added)
 }
@@ -217,7 +224,12 @@ pub async fn set_error(state: &AppState, patience: Option<std::time::Duration>, 
             },
             None => db::change(state, user).await?,
         };
-        sqlx::query("UPDATE feeds SET last_error = $1 WHERE id = $2 AND user_id = $3").bind(db::clean(error_text(e))).bind(feed_id).bind(user).execute(&mut *tx).await?;
+        sqlx::query("UPDATE feeds SET last_error = $1 WHERE id = $2 AND user_id = $3")
+            .bind(db::clean(error_text(e)))
+            .bind(feed_id)
+            .bind(user)
+            .execute(&mut *tx)
+            .await?;
         tx.commit().await
     };
     if let Err(e) = store.await {
@@ -272,12 +284,17 @@ mod tests {
             format!("{start}{}{end}", "x".repeat(size - start.len() - end.len()))
         };
         // Without a length and without an end: only a reader that stops gives an answer.
-        let endless = || async { Body::from_stream(futures_util::stream::repeat_with(|| Ok::<_, std::io::Error>(Bytes::from_static(&[b'x'; 64 * 1024])))) };
+        let endless = || async {
+            Body::from_stream(futures_util::stream::repeat_with(|| Ok::<_, std::io::Error>(Bytes::from_static(&[b'x'; 64 * 1024]))))
+        };
         let site = Router::new()
             .route("/fits", get(move || async move { feed(fetch::MAX_FEED) }))
             .route("/over", get(move || async move { feed(fetch::MAX_FEED + 1) }))
             .route("/endless", get(endless))
-            .route("/page", get(|| async { r#"<html><head><link rel="alternate" type="application/rss+xml" href="/endless"></head></html>"# }));
+            .route(
+                "/page",
+                get(|| async { r#"<html><head><link rel="alternate" type="application/rss+xml" href="/endless"></head></html>"# }),
+            );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = format!("http://{}", listener.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(listener, site).await });

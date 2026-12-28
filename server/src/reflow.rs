@@ -234,7 +234,10 @@ impl<'a> Twice<'a> {
             for y in y - 1..=y + 1 {
                 // Not more than the last ones, so that a page with one letter many times takes no time.
                 let same = |[gx, gy, size, width]: &[f64; 4]| {
-                    (g.x - gx).abs() <= near && (g.y - gy).abs() <= near && (g.size - size).abs() <= 0.05 * g.size && (g.width - width).abs() <= 0.2 * g.width
+                    (g.x - gx).abs() <= near
+                        && (g.y - gy).abs() <= near
+                        && (g.size - size).abs() <= 0.05 * g.size
+                        && (g.width - width).abs() <= 0.2 * g.width
                 };
                 if self.places.get(&(x, y, text)).is_some_and(|all| all.iter().rev().take(8).any(same)) {
                     return true;
@@ -329,7 +332,8 @@ impl Row {
     /// There is a piece right before or right after this one.
     fn touches(&self, p: &Piece) -> bool {
         let any = |edges: &BTreeSet<i64>, from: f64, to: f64| edges.range((from * 100.0) as i64..=(to * 100.0) as i64).next().is_some();
-        any(&self.edges.1, p.x0 - 0.4 * self.size, p.x0 + 0.3 * self.size) || any(&self.edges.0, p.x1 - 0.3 * self.size, p.x1 + 0.4 * self.size)
+        any(&self.edges.1, p.x0 - 0.4 * self.size, p.x0 + 0.3 * self.size)
+            || any(&self.edges.0, p.x1 - 0.3 * self.size, p.x1 + 0.4 * self.size)
     }
 }
 
@@ -374,7 +378,9 @@ fn rows(mut pieces: Vec<Piece>) -> Vec<Row> {
     let key = |y: f64| (y * 4.0) as i64;
     let largest = pieces.first().map_or(0.0, |p| p.size);
     for p in pieces {
-        let near = by_y.range(key(p.y - largest.min(p.size * 4.0) * 0.65)..=key(p.y + largest.min(p.size * 4.0) * 0.65)).flat_map(|(_, i)| i.iter().copied());
+        let near = by_y
+            .range(key(p.y - largest.min(p.size * 4.0) * 0.65)..=key(p.y + largest.min(p.size * 4.0) * 0.65))
+            .flat_map(|(_, i)| i.iter().copied());
         let mut best: Option<(f64, usize)> = None;
         for i in near {
             let row = &rows[i];
@@ -409,7 +415,9 @@ fn parts(row: Row, number: usize) -> Vec<Part> {
     for p in pieces {
         let n = p.text.chars().count() as f64;
         let small = p.size < 0.85 * size && p.y < y - 0.15 * size;
-        let raised = small && n <= 6.0 && p.text.chars().all(|c| c.is_ascii_digit() || matches!(c, ',' | ' ' | '*' | '†' | '‡' | '§' | '¶' | '–' | '-'));
+        let raised = small
+            && n <= 6.0
+            && p.text.chars().all(|c| c.is_ascii_digit() || matches!(c, ',' | ' ' | '*' | '†' | '‡' | '§' | '¶' | '–' | '-'));
         let text = if raised { format!("{}{}{}", RAISED.0, p.text, RAISED.1) } else { p.text };
         if let Some((last, chars, space)) = out.last_mut() {
             let gap = (p.x0 - last.x1) / size;
@@ -554,7 +562,12 @@ fn drop_running(pages: &mut [Vec<Vec<Part>>], body: f64) {
                 // The number of the page beside the name of a chapter, which is new on many pages. The number alone says what it is.
                 let words = text.split_whitespace();
                 let ends = [words.clone().next(), words.last()];
-                keys.extend(ends.into_iter().flatten().filter_map(number).map(|(n, roman)| format!("#{}{}", n - page as i64, if roman { "r" } else { "" })));
+                keys.extend(
+                    ends.into_iter()
+                        .flatten()
+                        .filter_map(number)
+                        .map(|(n, roman)| format!("#{}{}", n - page as i64, if roman { "r" } else { "" })),
+                );
                 found = alone(&text).filter(|_| size <= 1.05 * body);
                 // In a PDF of a page or two, nothing else can say that this is its number.
                 if bottom && found == Some(Alone::Maybe(page as i64 + 1, false)) {
@@ -580,11 +593,15 @@ fn drop_running(pages: &mut [Vec<Vec<Part>>], body: f64) {
             counts.insert((e.page, n, roman));
         }
     }
-    let running: HashSet<(&str, i64)> = places.iter().filter(|((key, _), on)| on_most(on, if key.starts_with('#') { 4 } else { 3 })).map(|(at, _)| *at).collect();
+    let running: HashSet<(&str, i64)> =
+        places.iter().filter(|((key, _), on)| on_most(on, if key.starts_with('#') { 4 } else { 3 })).map(|(at, _)| *at).collect();
     let goes = |e: &Edge| {
         let number = match e.number {
             Some(Alone::Sure) => true,
-            Some(Alone::Maybe(n, roman)) => (1..=2).any(|by| counts.contains(&(e.page + by, n + by as i64, roman)) || e.page.checked_sub(by).is_some_and(|p| counts.contains(&(p, n - by as i64, roman)))),
+            Some(Alone::Maybe(n, roman)) => (1..=2).any(|by| {
+                counts.contains(&(e.page + by, n + by as i64, roman))
+                    || e.page.checked_sub(by).is_some_and(|p| counts.contains(&(p, n - by as i64, roman)))
+            }),
             None => false,
         };
         number || e.keys.iter().any(|key| [e.y, e.y + 1].iter().any(|y| running.contains(&(key.as_str(), *y))))
@@ -642,7 +659,12 @@ fn regions(parts: Vec<Part>, depth: usize, out: &mut Vec<Region>) {
         let over = |p: &Part| p.x0 < x && p.x1 > x;
         // The last line of a paragraph over both can be short.
         let ends = both.last().is_some_and(|last| {
-            over(last) && p.x1 <= x && !on_right.contains(&p.row) && same_size(last.size, p.size) && p.y - last.y <= 1.5 * p.size && !ends_sentence(&last.text)
+            over(last)
+                && p.x1 <= x
+                && !on_right.contains(&p.row)
+                && same_size(last.size, p.size)
+                && p.y - last.y <= 1.5 * p.size
+                && !ends_sentence(&last.text)
         });
         if over(&p) || ends {
             flush(&mut left, &mut right, out);
@@ -651,7 +673,11 @@ fn regions(parts: Vec<Part>, depth: usize, out: &mut Vec<Region>) {
             if !both.is_empty() {
                 out.push(region(std::mem::take(&mut both)));
             }
-            if p.x1 <= x { left.push(p) } else { right.push(p) }
+            if p.x1 <= x {
+                left.push(p)
+            } else {
+                right.push(p)
+            }
         }
     }
     flush(&mut left, &mut right, out);
@@ -709,7 +735,13 @@ fn strips(parts: &[&Part], from: f64, to: f64) -> Vec<f64> {
         }
     }
     let mut over = 0;
-    let over: Vec<i32> = more.iter().map(|n| { over += n; over }).collect();
+    let over: Vec<i32> = more
+        .iter()
+        .map(|n| {
+            over += n;
+            over
+        })
+        .collect();
     let middle = STEPS / 5..STEPS * 4 / 5;
     let least = over[middle.clone()].iter().min().copied().unwrap_or(0);
     let mut found: Vec<(usize, usize)> = vec![];
@@ -800,7 +832,30 @@ fn marker(text: &str) -> Option<(Marker, &str)> {
     if rest.is_empty() {
         return None;
     }
-    if matches!(first, "•" | "‹" | "‣" | "◦" | "▪" | "▫" | "■" | "□" | "●" | "○" | "∙" | "·" | "–" | "—" | "-" | "*" | "➢" | "✓" | "\u{f0b7}" | "\u{f0a7}" | "\u{f0d8}" | "\u{f0fc}") {
+    if matches!(
+        first,
+        "•" | "‹"
+            | "‣"
+            | "◦"
+            | "▪"
+            | "▫"
+            | "■"
+            | "□"
+            | "●"
+            | "○"
+            | "∙"
+            | "·"
+            | "–"
+            | "—"
+            | "-"
+            | "*"
+            | "➢"
+            | "✓"
+            | "\u{f0b7}"
+            | "\u{f0a7}"
+            | "\u{f0d8}"
+            | "\u{f0fc}"
+    ) {
         return Some((Marker::Bullet, rest));
     }
     let number = first.strip_suffix(['.', ')'])?;
@@ -813,7 +868,8 @@ fn has_letter_label(text: &str) -> bool {
     let Some((first, _)) = text.split_once([' ', CELLS]) else { return false };
     let Some(label) = first.strip_suffix(')') else { return false };
     let label = label.strip_prefix('(').unwrap_or(label);
-    (label.len() == 1 && label.bytes().all(|b| b.is_ascii_alphabetic())) || (!label.is_empty() && label.len() <= 4 && label.bytes().all(|b| b"ivx".contains(&b)))
+    (label.len() == 1 && label.bytes().all(|b| b.is_ascii_alphabetic()))
+        || (!label.is_empty() && label.len() <= 4 && label.bytes().all(|b| b"ivx".contains(&b)))
 }
 
 fn is_label(text: &str) -> bool {
@@ -899,7 +955,11 @@ impl Words {
                     break;
                 }
                 let word = plain(word);
-                if word.contains('-') { words.hyphened.insert(word) } else { words.whole.insert(word) };
+                if word.contains('-') {
+                    words.hyphened.insert(word)
+                } else {
+                    words.whole.insert(word)
+                };
             }
         }
         words
@@ -1008,7 +1068,18 @@ impl Builder<'_> {
 
     fn flush_pages(&mut self) {
         for page in std::mem::take(&mut self.pages) {
-            self.blocks.push(Block { kind: Kind::Page(page), text: String::new(), lines: 0, size: 0.0, table: false, apart: true, start: 0.0, full: false, part: 0.0, middle: false });
+            self.blocks.push(Block {
+                kind: Kind::Page(page),
+                text: String::new(),
+                lines: 0,
+                size: 0.0,
+                table: false,
+                apart: true,
+                start: 0.0,
+                full: false,
+                part: 0.0,
+                middle: false,
+            });
         }
     }
 
@@ -1032,7 +1103,9 @@ impl Builder<'_> {
         match marker(&line.text) {
             Some((Marker::Bullet, _)) if !line.text.starts_with(['-', '*', '–', '—', '·']) => return false,
             Some((Marker::Number(n), _)) if block.kind == Kind::Item(Marker::Number(n.wrapping_sub(1))) => return false,
-            Some((Marker::Bullet, _)) if block.kind == Kind::Item(Marker::Bullet) && (line.x0 - block.start).abs() < 0.5 * size => return false,
+            Some((Marker::Bullet, _)) if block.kind == Kind::Item(Marker::Bullet) && (line.x0 - block.start).abs() < 0.5 * size => {
+                return false
+            }
             Some(_) if short || ended => return false,
             _ => {}
         }
@@ -1062,7 +1135,8 @@ impl Builder<'_> {
             }
             if same_size(block.size, line.size) {
                 let hyphen = block.text.ends_with(HYPHENS) || block.text.ends_with('\u{ad}');
-                let on = !ends_sentence(&block.text) && (hyphen || starts_low(&line.text) || (block.full && full && block.lines > 1 && line.x0 <= r.left + 0.5 * line.size));
+                let on = !ends_sentence(&block.text)
+                    && (hyphen || starts_low(&line.text) || (block.full && full && block.lines > 1 && line.x0 <= r.left + 0.5 * line.size));
                 return on.then_some(i);
             }
             if block.size > line.size {
@@ -1086,7 +1160,11 @@ fn leading(pages: &[Vec<Region>], body: f64) -> f64 {
     steps.sort_by(f64::total_cmp);
     // The smaller half: a list with one line in each paragraph has many wide steps. A few lines do not say that all are far apart.
     let step = steps.get(steps.len() * 2 / 5).copied().unwrap_or(1.2);
-    if steps.len() < 8 { step.min(1.3) } else { step }
+    if steps.len() < 8 {
+        step.min(1.3)
+    } else {
+        step
+    }
 }
 
 // ---------------------------------------------------------------- headings and lists
@@ -1106,7 +1184,9 @@ fn is_title_case(text: &str) -> bool {
 
 fn find_headings(blocks: &mut [Block], body: f64) {
     let letters = |b: &Block| b.text.chars().filter(|c| c.is_alphabetic()).count();
-    let large = |b: &Block| b.kind == Kind::Text && !b.table && b.size >= 1.15 * body && b.lines <= 3 && b.text.chars().count() <= 200 && letters(b) >= 2;
+    let large = |b: &Block| {
+        b.kind == Kind::Text && !b.table && b.size >= 1.15 * body && b.lines <= 3 && b.text.chars().count() <= 200 && letters(b) >= 2
+    };
     let size = |b: &Block| (b.size * 2.0).round() as i64;
     let mut sizes: Vec<i64> = blocks.iter().filter(|b| large(b)).map(size).collect();
     sizes.sort_by(|a, b| b.cmp(a));
@@ -1150,7 +1230,8 @@ fn find_headings(blocks: &mut [Block], body: f64) {
 
 /// A number alone is no list, such as "1. Introduction" or the first line of a legal text.
 fn check_lists(blocks: &mut [Block]) {
-    let items: Vec<(usize, Kind)> = blocks.iter().enumerate().filter(|(_, b)| !matches!(b.kind, Kind::Page(_))).map(|(i, b)| (i, b.kind)).collect();
+    let items: Vec<(usize, Kind)> =
+        blocks.iter().enumerate().filter(|(_, b)| !matches!(b.kind, Kind::Page(_))).map(|(i, b)| (i, b.kind)).collect();
     for (at, (i, kind)) in items.iter().enumerate() {
         let Kind::Item(Marker::Number(n)) = *kind else { continue };
         // A footnote can be between two items, at the end of a page.
@@ -1225,7 +1306,11 @@ fn shorten<'a>(text: &'a str, pages: &Marks, max: usize) -> &'a str {
             MARK => {
                 mark = !mark;
                 // More than any mark has.
-                if mark { pages.html(1, false).len() + 60 } else { 0 }
+                if mark {
+                    pages.html(1, false).len() + 60
+                } else {
+                    0
+                }
             }
             '&' | '<' | '>' => 5,
             c if c == RAISED.0 || c == RAISED.1 => {
@@ -1331,7 +1416,8 @@ pub fn reflow(pages: Vec<Vec<Piece>>, heights: &[u32], cut: bool, max: usize) ->
             out
         })
         .collect();
-    let mut empty: Vec<bool> = pages.iter().map(|p| !p.iter().flat_map(|r| &r.lines).any(|l| l.text.chars().any(char::is_alphanumeric))).collect();
+    let mut empty: Vec<bool> =
+        pages.iter().map(|p| !p.iter().flat_map(|r| &r.lines).any(|l| l.text.chars().any(char::is_alphanumeric))).collect();
     if empty.iter().all(|e| *e) {
         return None;
     }

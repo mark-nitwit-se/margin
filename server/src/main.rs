@@ -1,76 +1,76 @@
 mod accounts;
 mod address;
+#[cfg(test)]
+mod address_tests;
 mod api;
+#[cfg(test)]
+mod api_token_tests;
 mod archive;
+#[cfg(test)]
+mod archive_tests;
 mod auth;
 mod blobs;
 mod bulk;
+#[cfg(test)]
+mod bulk_tests;
+#[cfg(test)]
+mod capture_tests;
 mod content;
+#[cfg(test)]
+mod content_tests;
 mod convert;
 mod db;
 mod digest;
 mod error;
 mod events;
+#[cfg(test)]
+mod events_tests;
 mod exports;
+#[cfg(test)]
+mod exports_tests;
 mod feeds;
 mod fetch;
 mod filter;
 mod flatten;
 mod full_text;
+#[cfg(test)]
+mod full_text_tests;
 mod hackernews;
+#[cfg(test)]
+mod highlight_tests;
+#[cfg(test)]
+mod html_tests;
 mod images;
+#[cfg(test)]
+mod images_tests;
 mod import;
+#[cfg(test)]
+mod isolation_tests;
 mod jobs;
+#[cfg(test)]
+mod metadata_tests;
 mod net;
 mod notebooks;
+#[cfg(test)]
+mod notebooks_tests;
 mod organize;
+#[cfg(test)]
+mod organize_tests;
 mod parser;
 mod pdf;
+#[cfg(test)]
+mod pdf_files_tests;
+#[cfg(test)]
+mod progress_tests;
 mod reflow;
 mod review;
 mod shares;
 mod sync;
-mod web;
-#[cfg(test)]
-mod address_tests;
-#[cfg(test)]
-mod archive_tests;
-#[cfg(test)]
-mod api_token_tests;
-#[cfg(test)]
-mod bulk_tests;
-#[cfg(test)]
-mod capture_tests;
-#[cfg(test)]
-mod content_tests;
-#[cfg(test)]
-mod events_tests;
-#[cfg(test)]
-mod exports_tests;
-#[cfg(test)]
-mod full_text_tests;
-#[cfg(test)]
-mod html_tests;
-#[cfg(test)]
-mod highlight_tests;
-#[cfg(test)]
-mod images_tests;
-#[cfg(test)]
-mod isolation_tests;
-#[cfg(test)]
-mod notebooks_tests;
-#[cfg(test)]
-mod metadata_tests;
-#[cfg(test)]
-mod progress_tests;
-#[cfg(test)]
-mod organize_tests;
-#[cfg(test)]
-mod pdf_files_tests;
 #[cfg(test)]
 mod sync_tests;
 #[cfg(test)]
 mod testdb;
+mod web;
 
 use sqlx::PgPool;
 use std::net::SocketAddr;
@@ -301,7 +301,21 @@ async fn serve() -> anyhow::Result<()> {
     jobs::prune(&mut conn, 30, chrono::Utc::now()).await?;
     drop(conn);
     let auth = Arc::new(auth::Auth::new(setup_token(), trust_proxy));
-    let state = AppState { db: pool, http, data_dir, auth, open_registration, jobs: Arc::default(), turns: db::Turns::default(), importing: Arc::default(), imports: db::Turns::default(), opened: db::Opened::default(), live: events::Live::default(), shared_pages: shares::turns(), removals: organize::Removals::default() };
+    let state = AppState {
+        db: pool,
+        http,
+        data_dir,
+        auth,
+        open_registration,
+        jobs: Arc::default(),
+        turns: db::Turns::default(),
+        importing: Arc::default(),
+        imports: db::Turns::default(),
+        opened: db::Opened::default(),
+        live: events::Live::default(),
+        shared_pages: shares::turns(),
+        removals: organize::Removals::default(),
+    };
 
     // Before the worker and the first request: a file that no import knows is a leftover now, not an upload in progress.
     content::clean_up(&state).await;

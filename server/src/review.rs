@@ -49,12 +49,19 @@ pub async fn get_review(State(state): State<AppState>, user: User, Query(p): Que
     // Two requests at once, such as from two tabs, must not make two selections.
     db::lock(&mut tx, db::Lock::Review, &user.id).await?;
     let stored: Option<(Vec<String>, Vec<String>)> =
-        sqlx::query_as("SELECT highlight_ids, done_ids FROM reviews WHERE user_id = $1 AND day = $2").bind(&user.id).bind(day).fetch_optional(&mut *tx).await?;
+        sqlx::query_as("SELECT highlight_ids, done_ids FROM reviews WHERE user_id = $1 AND day = $2")
+            .bind(&user.id)
+            .bind(day)
+            .fetch_optional(&mut *tx)
+            .await?;
     let (ids, done) = match stored {
         Some(stored) => stored,
         None => (select(&mut tx, &user.id, day).await?, vec![]),
     };
-    let sql = format!("{} WHERE h.id = ANY($1) AND d.user_id = $2 AND d.deleted_at IS NULL ORDER BY array_position($1, h.id)", api::SELECT_HL_WITH_DOC);
+    let sql = format!(
+        "{} WHERE h.id = ANY($1) AND d.user_id = $2 AND d.deleted_at IS NULL ORDER BY array_position($1, h.id)",
+        api::SELECT_HL_WITH_DOC
+    );
     let rows = sqlx::query(AssertSqlSafe(sql)).bind(&ids).bind(&user.id).fetch_all(&mut *tx).await?;
     tx.commit().await?;
     let mut items = vec![];
@@ -69,7 +76,10 @@ pub async fn get_review(State(state): State<AppState>, user: User, Query(p): Que
 /// Chooses the highlights of a day and stores them. Needs the lock, and that the day has no row yet. An empty selection is not stored, so
 /// a user does not have to wait for the next day after their first highlights.
 async fn select(tx: &mut PgConnection, user: &UserId, day: NaiveDate) -> sqlx::Result<Vec<String>> {
-    let settings: Option<Value> = sqlx::query_scalar("SELECT value FROM user_settings WHERE user_id = $1 AND key = 'client'").bind(user).fetch_optional(&mut *tx).await?;
+    let settings: Option<Value> = sqlx::query_scalar("SELECT value FROM user_settings WHERE user_id = $1 AND key = 'client'")
+        .bind(user)
+        .fetch_optional(&mut *tx)
+        .await?;
     let count = settings.and_then(|s| s["reviewCount"].as_f64()).map_or(COUNT, |n| (n as i64).clamp(1, MOST));
     // An image without a description says nothing here: it has no text, or the word that the client puts there (`imageText` in highlight.ts).
     let ids: Vec<String> = sqlx::query_scalar(
@@ -92,7 +102,12 @@ async fn select(tx: &mut PgConnection, user: &UserId, day: NaiveDate) -> sqlx::R
     if !ids.is_empty() {
         // The day before can still be today on another device.
         sqlx::query("DELETE FROM reviews WHERE user_id = $1 AND day < $2::date - 1").bind(user).bind(day).execute(&mut *tx).await?;
-        sqlx::query("INSERT INTO reviews (user_id, day, highlight_ids) VALUES ($1, $2, $3)").bind(user).bind(day).bind(&ids).execute(tx).await?;
+        sqlx::query("INSERT INTO reviews (user_id, day, highlight_ids) VALUES ($1, $2, $3)")
+            .bind(user)
+            .bind(day)
+            .bind(&ids)
+            .execute(tx)
+            .await?;
     }
     Ok(ids)
 }
@@ -122,7 +137,12 @@ pub async fn mark(State(state): State<AppState>, user: User, Path(id): Path<Stri
     .fetch_one(&mut *tx)
     .await?;
     if !done {
-        sqlx::query("UPDATE reviews SET done_ids = array_append(done_ids, $3) WHERE user_id = $1 AND day = $2").bind(&user.id).bind(day).bind(&id).execute(&mut *tx).await?;
+        sqlx::query("UPDATE reviews SET done_ids = array_append(done_ids, $3) WHERE user_id = $1 AND day = $2")
+            .bind(&user.id)
+            .bind(day)
+            .bind(&id)
+            .execute(&mut *tx)
+            .await?;
         sqlx::query("UPDATE highlights h SET reviewed_at = $3 FROM documents d WHERE h.id = $1 AND d.id = h.doc_id AND d.user_id = $2")
             .bind(&id)
             .bind(&user.id)
@@ -207,7 +227,10 @@ mod tests {
         t.s.db.run("UPDATE highlights SET reviewed_at = now() - interval '8 days' WHERE doc_id = 'seen'").await;
         let items = t.items(today()).await;
         assert_eq!(t.ids(today()).await, ["old-0", "often-0", "rarely-0", "seen-0", "new-0"]);
-        assert_eq!((&items[1]["review"], &items[1]["doc_title"], &items[1]["doc_author"], &items[1]["done"], &items[1]["tags"]), (&json!("often"), &json!("T often"), &json!("A often"), &json!(false), &json!([])));
+        assert_eq!(
+            (&items[1]["review"], &items[1]["doc_title"], &items[1]["doc_author"], &items[1]["done"], &items[1]["tags"]),
+            (&json!("often"), &json!("T often"), &json!("A often"), &json!(false), &json!([]))
+        );
         assert_eq!(items[0]["review"], json!(null));
     }
 
@@ -248,7 +271,18 @@ mod tests {
         for n in 0..25 {
             t.doc("a", &format!("d{n:02}"), &[30 + n]).await;
         }
-        for (count, expected) in [(json!(null), 5), (json!(1), 1), (json!(12), 12), (json!(20), 20), (json!(500), 20), (json!(0), 1), (json!(-3), 1), (json!(2.9), 2), (json!("x"), 5), (json!(1e300), 20)] {
+        for (count, expected) in [
+            (json!(null), 5),
+            (json!(1), 1),
+            (json!(12), 12),
+            (json!(20), 20),
+            (json!(500), 20),
+            (json!(0), 1),
+            (json!(-3), 1),
+            (json!(2.9), 2),
+            (json!("x"), 5),
+            (json!(1e300), 20),
+        ] {
             t.settings(json!({ "reviewCount": count })).await;
             t.s.db.run("DELETE FROM reviews").await;
             assert_eq!(t.ids(today()).await.len(), expected, "{count}");
@@ -388,7 +422,10 @@ mod tests {
         assert_eq!(t.s.json(Some(&t.token), "DELETE", "/api/highlights/d-1", json!(null)).await.0, 200);
         assert_eq!(t.ids(today()).await, ["e-0", "d-0"]);
         assert_eq!(t.done(today(), "d-1").await.0, 404);
-        for (sql, expected) in [("UPDATE documents SET deleted_at = now() WHERE id = 'e'", vec!["d-0"]), ("UPDATE documents SET deleted_at = NULL", vec!["e-0", "d-0"])] {
+        for (sql, expected) in [
+            ("UPDATE documents SET deleted_at = now() WHERE id = 'e'", vec!["d-0"]),
+            ("UPDATE documents SET deleted_at = NULL", vec!["e-0", "d-0"]),
+        ] {
             t.s.db.run(sql).await;
             assert_eq!(t.ids(today()).await, expected);
         }
@@ -401,7 +438,13 @@ mod tests {
         t.s.db.run("INSERT INTO reviews SELECT 'a', current_date - n, '{d-0}' FROM generate_series(3, 5) n").await;
         t.s.db.run("INSERT INTO reviews VALUES ('b', current_date - 5, '{theirs-0}')").await;
         t.ids(today() + Days::new(1)).await;
-        assert_eq!((t.s.db.count("SELECT count(*) FROM reviews WHERE user_id = 'a'").await, t.s.db.count("SELECT count(*) FROM reviews WHERE user_id = 'b'").await), (2, 1));
+        assert_eq!(
+            (
+                t.s.db.count("SELECT count(*) FROM reviews WHERE user_id = 'a'").await,
+                t.s.db.count("SELECT count(*) FROM reviews WHERE user_id = 'b'").await
+            ),
+            (2, 1)
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -410,14 +453,30 @@ mod tests {
         for n in 0..10 {
             t.doc("a", &format!("d{n}"), &[40, 41]).await;
         }
-        let calls: Vec<_> = (0..12).map(|_| tokio::spawn({ let t = t.clone(); async move { t.ids(today()).await } })).collect();
+        let calls: Vec<_> = (0..12)
+            .map(|_| {
+                tokio::spawn({
+                    let t = t.clone();
+                    async move { t.ids(today()).await }
+                })
+            })
+            .collect();
         let first = t.ids(today()).await;
         assert_eq!(first.len(), 5);
         for call in calls {
             assert_eq!(call.await.unwrap(), first);
         }
         // All are done at once, while others read, and none is lost.
-        let calls: Vec<_> = first.iter().cloned().map(|id| tokio::spawn({ let t = t.clone(); async move { (t.done(today(), &id).await.0, t.ids(today()).await.len()) } })).collect();
+        let calls: Vec<_> = first
+            .iter()
+            .cloned()
+            .map(|id| {
+                tokio::spawn({
+                    let t = t.clone();
+                    async move { (t.done(today(), &id).await.0, t.ids(today()).await.len()) }
+                })
+            })
+            .collect();
         for call in calls {
             assert_eq!(call.await.unwrap(), (200, 5));
         }

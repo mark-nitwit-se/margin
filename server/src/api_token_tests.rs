@@ -92,10 +92,16 @@ async fn a_token_is_shown_once() {
 async fn names_and_numbers_have_limits() {
     let t = Setup::new().await;
     for empty in ["", " \u{0} "] {
-        assert_eq!(t.call("POST", "/api/account/tokens", json!({ "name": empty })).await, (400, json!({ "error": "Type a name for the token." })));
+        assert_eq!(
+            t.call("POST", "/api/account/tokens", json!({ "name": empty })).await,
+            (400, json!({ "error": "Type a name for the token." }))
+        );
     }
     let too_long = json!({ "name": "é".repeat(61) });
-    assert_eq!(t.call("POST", "/api/account/tokens", too_long).await, (400, json!({ "error": "The name of a token can have at most 60 characters." })));
+    assert_eq!(
+        t.call("POST", "/api/account/tokens", too_long).await,
+        (400, json!({ "error": "The name of a token can have at most 60 characters." }))
+    );
     for _ in 0..18 {
         t.make(&"é".repeat(60)).await;
     }
@@ -141,7 +147,10 @@ async fn a_token_adds_links_for_its_owner() {
     assert_eq!((status, text.as_str()), (200, r#"{"saved":true}"#));
     // It is in the library of the owner, with the same job as for a save in the app.
     let (_, docs) = t.call("GET", "/api/documents", json!(null)).await;
-    assert_eq!((&docs[0]["url"], &docs[0]["location"], &docs[0]["tags"]), (&json!("https://x.example.com/page"), &json!("later"), &json!(["phone"])));
+    assert_eq!(
+        (&docs[0]["url"], &docs[0]["location"], &docs[0]["tags"]),
+        (&json!("https://x.example.com/page"), &json!("later"), &json!(["phone"]))
+    );
     assert_eq!(t.s.db.count("SELECT count(*) FROM documents WHERE user_id = 'a'").await, 1);
     assert_eq!(t.s.db.count("SELECT count(*) FROM documents").await, 1);
     assert_eq!(t.s.db.count("SELECT count(*) FROM jobs WHERE user_id = 'a' AND kind = 'fetch_article' AND priority = 0").await, 1);
@@ -243,11 +252,17 @@ async fn a_token_sends_a_page() {
         let answer = t.s.send(Some(&token), "POST", &format!("{prefix}/documents/html"), Send::Json(body)).await;
         assert_eq!(answer, (200, r#"{"saved":true}"#.to_string()));
         let doc = &t.call("GET", "/api/documents", json!(null)).await.1[0];
-        assert_eq!((&doc["url"], &doc["title"], &doc["location"], &doc["tags"], &doc["status"]), (&json!(url), &json!("From the phone"), &json!("later"), &json!(["phone"]), &json!("processing")));
+        assert_eq!(
+            (&doc["url"], &doc["title"], &doc["location"], &doc["tags"], &doc["status"]),
+            (&json!(url), &json!("From the phone"), &json!("later"), &json!(["phone"]), &json!("processing"))
+        );
     }
     // The same job as for a page of the extension, and no request to the site.
     assert_eq!(t.s.db.count("SELECT count(*) FROM jobs j JOIN supplied_html s ON s.job_id = j.id WHERE j.kind = 'read_html' AND j.user_id = 'a' AND j.priority = 0").await, 2);
-    assert_eq!((t.s.db.count("SELECT count(*) FROM jobs").await, t.s.db.count("SELECT count(*) FROM documents WHERE user_id = 'a'").await), (2, 2));
+    assert_eq!(
+        (t.s.db.count("SELECT count(*) FROM jobs").await, t.s.db.count("SELECT count(*) FROM documents WHERE user_id = 'a'").await),
+        (2, 2)
+    );
 }
 
 /// As with a link. What happens to a document that failed is in `a_page_from_a_token_fills_a_document_that_failed`.
@@ -330,7 +345,10 @@ async fn a_page_from_a_token_fills_a_document_that_failed() {
     assert_eq!(kept().await, before, "only what reading it again needs");
     assert_eq!(t.s.db.count("SELECT count(*) FROM jobs j JOIN supplied_html s ON s.job_id = j.id WHERE j.kind = 'read_html'").await, 2);
     assert_eq!(t.s.db.count("SELECT count(*) FROM jobs").await, 2);
-    assert_eq!(t.s.db.count("SELECT count(*) FROM documents WHERE status = 'processing' AND error IS NULL AND url NOT LIKE '%/other'").await, 2);
+    assert_eq!(
+        t.s.db.count("SELECT count(*) FROM documents WHERE status = 'processing' AND error IS NULL AND url NOT LIKE '%/other'").await,
+        2
+    );
     assert_eq!(t.s.db.count("SELECT count(*) FROM documents WHERE status = 'failed' AND error = 'x' AND url LIKE '%/other'").await, 1);
     // The first page counts, not one that comes while it waits or after it was read.
     let rows = all_rows(&t).await;
@@ -383,7 +401,10 @@ async fn pages_from_a_token_that_are_refused() {
     }
     assert_eq!((t.s.db.count("SELECT count(*) FROM documents").await, t.s.db.count("SELECT count(*) FROM jobs").await), (0, 0));
     // The largest page is good. A session has a limit of its own, and the Feed.
-    assert_eq!(t.s.json(Some(&token), "POST", HTML, json!({ "url": url, "html": "x".repeat(most) })).await, (200, json!({ "saved": true })));
+    assert_eq!(
+        t.s.json(Some(&token), "POST", HTML, json!({ "url": url, "html": "x".repeat(most) })).await,
+        (200, json!({ "saved": true }))
+    );
     let body = json!({ "url": format!("{url}2"), "html": "x".repeat(most + 1), "location": "feed", "tags": ["mine"] });
     let (status, v) = t.call("POST", HTML, body).await;
     assert_eq!((status, &v["location"], &v["tags"], &v["already_saved"]), (200, &json!("feed"), &json!(["mine"]), &json!(false)));
@@ -421,7 +442,11 @@ async fn pages_from_a_token_are_limited() {
             Ok::<_, std::io::Error>(vec![b'x'; 1024 * 1024])
         });
         let body = axum::body::Body::from_stream(futures_util::StreamExt::take(body, 20));
-        let req = axum::http::Request::post(HTML).header("authorization", format!("Bearer {token}")).header("content-type", "application/json").body(body).unwrap();
+        let req = axum::http::Request::post(HTML)
+            .header("authorization", format!("Bearer {token}"))
+            .header("content-type", "application/json")
+            .body(body)
+            .unwrap();
         let res = api::routes(&t.s.state).0.with_state(t.s.state.clone()).oneshot(req).await.unwrap();
         assert_eq!((res.status().as_u16(), asked.load(Ordering::Relaxed)), (status, read));
     }
@@ -439,7 +464,10 @@ async fn pages_from_a_token_are_limited() {
     for _ in 2..auth::TOKEN_SAVES.max {
         assert_eq!(t.save(&other, url).await.0, 200);
     }
-    assert_eq!(send(&other, HTML, page(url, "x ")).await, (429, json!({ "error": "There were too many attempts. Try again in 15 minutes." })));
+    assert_eq!(
+        send(&other, HTML, page(url, "x ")).await,
+        (429, json!({ "error": "There were too many attempts. Try again in 15 minutes." }))
+    );
 }
 
 /// The routes that every API token opens. A change here is a decision: a token lies in a phone Shortcut or a script, and
@@ -516,7 +544,9 @@ async fn a_token_opens_nothing_else() {
                     Send::Nothing,
                     Send::Json(json!({ "name": "x", "role": "member", "url": "https://y.example.com", "html": "<p>x</p>" })),
                     // Good enough for the public routes to look at it.
-                    Send::Json(json!({ "name": "x", "email": "a@example.com", "password": "not the password", "token": "x", "setup_token": "x" })),
+                    Send::Json(
+                        json!({ "name": "x", "email": "a@example.com", "password": "not the password", "token": "x", "setup_token": "x" }),
+                    ),
                     Send::Form(vec![("file", Some("a.pdf"), "%PDF-1.4 x".into())]),
                 ];
                 // A GET route also answers HEAD.
@@ -528,7 +558,11 @@ async fn a_token_opens_nothing_else() {
                         assert_eq!(real, unknown, "{method} {path}: the answer must not show that the token is real");
                         if route.access != Access::Public {
                             // Saving is open to other tokens, so its answer speaks of tokens.
-                            let closed = if ADD_OPENS.contains(&format!("{} {}", route.method, route.path).as_str()) { BAD_TOKEN } else { SIGNED_OUT };
+                            let closed = if ADD_OPENS.contains(&format!("{} {}", route.method, route.path).as_str()) {
+                                BAD_TOKEN
+                            } else {
+                                SIGNED_OUT
+                            };
                             let text = if method == "HEAD" { "" } else { closed };
                             assert_eq!(real, (401, text.to_string()), "{scope:?}: {method} {path}");
                         }
@@ -578,8 +612,14 @@ async fn a_token_that_reads_changes_nothing() {
     let tokens = [t.make_for("Script", Scope::Read).await.token, t.make_for("Job", Scope::Organize).await.token];
     let token = &tokens[0];
     db::seed_views(&mut t.s.db.pool.acquire().await.unwrap(), &crate::auth::UserId::from("a")).await.unwrap();
-    let doc = t.call("POST", "/api/documents", json!({ "url": "https://x.example.com/page", "tags": ["one"] })).await.1["id"].as_str().unwrap().to_string();
-    let pdf = t.s.send(Some(&t.session), "POST", "/api/documents/upload", Send::Form(vec![("file", Some("paper.pdf"), "%PDF paper".into())])).await.1;
+    let doc = t.call("POST", "/api/documents", json!({ "url": "https://x.example.com/page", "tags": ["one"] })).await.1["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let pdf =
+        t.s.send(Some(&t.session), "POST", "/api/documents/upload", Send::Form(vec![("file", Some("paper.pdf"), "%PDF paper".into())]))
+            .await
+            .1;
     let pdf = serde_json::from_str::<Value>(&pdf).unwrap()["id"].as_str().unwrap().to_string();
     let highlight = json!({ "text": "words", "start_offset": 0, "end_offset": 5, "tags": ["idea"] });
     assert_eq!(t.call("POST", &format!("/api/documents/{doc}/highlights"), highlight).await.0, 200);
@@ -771,7 +811,8 @@ async fn a_new_password_deletes(scope: Scope) {
     let of_b = t.s.session(&b).await;
     assert_eq!(t.s.json(Some(&of_b), "POST", "/api/account/tokens", json!({ "name": "Other", "scope": scope.id() })).await.0, 200);
     let t = &t;
-    let reads = |token: String| async move { (t.works(&token).await, t.s.send(Some(&token), "GET", "/api/v1/tags", Send::Nothing).await.0) };
+    let reads =
+        |token: String| async move { (t.works(&token).await, t.s.send(Some(&token), "GET", "/api/v1/tags", Send::Nothing).await.0) };
 
     // Signing out the other devices is no new password.
     let read = t.make_for("Script", scope).await.token;
@@ -902,7 +943,9 @@ async fn turning_a_user_off_deletes_their_tokens() {
 async fn no_cache_keeps_a_new_token() {
     use tower::ServiceExt;
     let t = Setup::new().await;
-    let req = axum::http::Request::post("/api/account/tokens").header("authorization", format!("Bearer {}", t.session)).header("content-type", "application/json");
+    let req = axum::http::Request::post("/api/account/tokens")
+        .header("authorization", format!("Bearer {}", t.session))
+        .header("content-type", "application/json");
     let req = req.body(axum::body::Body::from(r#"{"name":"Phone"}"#)).unwrap();
     let res = api::routes(&t.s.state).0.with_state(t.s.state.clone()).oneshot(req).await.unwrap();
     assert_eq!((res.status().as_u16(), res.headers()["cache-control"].to_str().unwrap()), (200, "no-store"));

@@ -48,10 +48,13 @@ impl TestDb {
         let mut db = TestDb::empty().await;
         db::migrate(&db.pool).await.unwrap();
         db.owner = sqlx::query_scalar("SELECT id FROM users").fetch_one(&db.pool).await.unwrap();
-        sqlx::query(AssertSqlSafe(format!("CREATE FUNCTION owner() RETURNS text LANGUAGE sql IMMUTABLE AS $$ SELECT '{}' $$", db.owner.as_str())))
-            .execute(&db.pool)
-            .await
-            .unwrap();
+        sqlx::query(AssertSqlSafe(format!(
+            "CREATE FUNCTION owner() RETURNS text LANGUAGE sql IMMUTABLE AS $$ SELECT '{}' $$",
+            db.owner.as_str()
+        )))
+        .execute(&db.pool)
+        .await
+        .unwrap();
         db
     }
 
@@ -79,7 +82,11 @@ impl TestDb {
         let schema = format!("t_{}", uuid::Uuid::new_v4().simple());
         sqlx::query(AssertSqlSafe(format!("CREATE SCHEMA {schema}"))).execute(&mut conn).await.unwrap();
         conn.close().await.unwrap();
-        let pool = PgPoolOptions::new().max_connections(5).connect_with(options().application_name(&schema).options([("search_path", &schema)])).await.unwrap();
+        let pool = PgPoolOptions::new()
+            .max_connections(5)
+            .connect_with(options().application_name(&schema).options([("search_path", &schema)]))
+            .await
+            .unwrap();
         TestDb { pool, owner: UserId::from(""), schema }
     }
 

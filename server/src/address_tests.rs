@@ -40,7 +40,10 @@ impl Setup {
     }
 
     async fn urls(&self) -> Vec<(String, Option<String>)> {
-        sqlx::query_as("SELECT url, url_key FROM documents WHERE url IS NOT NULL ORDER BY user_id, id").fetch_all(&self.s.db.pool).await.unwrap()
+        sqlx::query_as("SELECT url, url_key FROM documents WHERE url IS NOT NULL ORDER BY user_id, id")
+            .fetch_all(&self.s.db.pool)
+            .await
+            .unwrap()
     }
 }
 
@@ -84,8 +87,11 @@ async fn a_token_learns_and_changes_nothing() {
     let doc = t.save("https://example.test/a/?utm_source=x#top").await;
     let row = "SELECT to_jsonb(d)::text FROM documents d ORDER BY id";
     let before: Vec<String> = sqlx::query_scalar(row).fetch_all(&t.s.db.pool).await.unwrap();
-    for (url, count) in [("https://example.test/a", 1), ("https://example.test/a/#b", 1), ("https://example.test/b", 2), ("https://example.test/b/", 2)] {
-        let (status, text) = t.s.send(Some(&token), "POST", "/api/documents", Send::Json(json!({ "url": url, "tags": ["x"], "location": "later" }))).await;
+    for (url, count) in
+        [("https://example.test/a", 1), ("https://example.test/a/#b", 1), ("https://example.test/b", 2), ("https://example.test/b/", 2)]
+    {
+        let (status, text) =
+            t.s.send(Some(&token), "POST", "/api/documents", Send::Json(json!({ "url": url, "tags": ["x"], "location": "later" }))).await;
         assert_eq!((status, text.as_str()), (200, r#"{"saved":true}"#), "{url}");
         assert_eq!(t.s.db.count(DOCS).await, count, "{url}");
     }
@@ -138,7 +144,10 @@ async fn the_same_address_of_two_users_is_two_documents() {
     let (status, theirs) = t.s.json(Some(&other), "POST", "/api/documents", json!({ "url": "https://example.test/a/#x" })).await;
     assert_eq!(status, 200);
     assert_ne!(mine["id"], theirs["id"]);
-    let form = Send::Form(vec![("dry_run", None, "true".into()), ("file", Some("links.txt"), "https://example.test/a\nhttps://example.test/b".into())]);
+    let form = Send::Form(vec![
+        ("dry_run", None, "true".into()),
+        ("file", Some("links.txt"), "https://example.test/a\nhttps://example.test/b".into()),
+    ]);
     let (_, text) = t.s.send(Some(&other), "POST", "/api/import", form).await;
     let v: Value = serde_json::from_str(&text).unwrap();
     assert_eq!((&v["links"], &v["existing_links"]), (&json!(1), &json!(1)));
@@ -219,7 +228,10 @@ async fn pages_together_are_the_whole_list() {
         different.dedup();
         assert_eq!(different.len(), all.len(), "{list}");
         // A bulk action takes the same documents. It does not look at the page, and an order leaves nothing out.
-        let params: serde_json::Map<String, Value> = url::form_urlencoded::parse(format!("{list}&x=").as_bytes()).filter(|(k, _)| k != "x").map(|(k, v)| (k.into(), json!(v))).collect();
+        let params: serde_json::Map<String, Value> = url::form_urlencoded::parse(format!("{list}&x=").as_bytes())
+            .filter(|(k, _)| k != "x")
+            .map(|(k, v)| (k.into(), json!(v)))
+            .collect();
         let count = t.ok("POST", "/api/documents/bulk", json!({ "select": { "list": params }, "action": { "count": true } })).await;
         assert_eq!(count["count"], all.len(), "{list}");
     }

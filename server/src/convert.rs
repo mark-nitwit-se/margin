@@ -54,7 +54,14 @@ pub async fn run(path: &Path, email: Option<&str>, data_dir: &Path) -> Result<()
     tx.commit().await?;
     tracing::info!(
         "copied {} documents, {} tags, {} highlights, {} feeds, {} views, {} imports and {} waiting jobs from {}",
-        done.documents, done.tags, done.highlights, done.feeds, done.views, done.imports, done.jobs, path.display()
+        done.documents,
+        done.tags,
+        done.highlights,
+        done.feeds,
+        done.views,
+        done.imports,
+        done.jobs,
+        path.display()
     );
     let missing = done.files.iter().filter(|f| !data_dir.join(f).exists()).count();
     if missing > 0 {
@@ -200,17 +207,28 @@ async fn check_empty(tx: &mut PgConnection, user: &UserId) -> Result<()> {
 /// library cannot go to two users. The numbers of imports and jobs move up if other users have some already.
 async fn convert(old: &Connection, tx: &mut PgConnection, user: &UserId) -> Result<Copied> {
     copy(old, tx, user).await.map_err(|e| {
-        let taken = e.chain().filter_map(|c| c.downcast_ref::<sqlx::Error>()).any(|c| c.as_database_error().is_some_and(|d| d.is_unique_violation()));
-        if taken { e.context("This library is in Margin already, for a different user. Nothing was changed.") } else { e }
+        let taken = e
+            .chain()
+            .filter_map(|c| c.downcast_ref::<sqlx::Error>())
+            .any(|c| c.as_database_error().is_some_and(|d| d.is_unique_violation()));
+        if taken {
+            e.context("This library is in Margin already, for a different user. Nothing was changed.")
+        } else {
+            e
+        }
     })
 }
 
 async fn copy(old: &Connection, tx: &mut PgConnection, user: &UserId) -> Result<Copied> {
     // Nothing else must write while the library is copied.
-    sqlx::query("LOCK TABLE documents, feeds, views, highlights, imports, jobs, user_settings IN SHARE ROW EXCLUSIVE MODE").execute(&mut *tx).await?;
+    sqlx::query("LOCK TABLE documents, feeds, views, highlights, imports, jobs, user_settings IN SHARE ROW EXCLUSIVE MODE")
+        .execute(&mut *tx)
+        .await?;
     check_empty(tx, user).await?;
     let (first_import, first_job): (i64, i64) =
-        sqlx::query_as("SELECT (SELECT coalesce(max(id), 0) FROM imports), (SELECT coalesce(max(id), 0) FROM jobs)").fetch_one(&mut *tx).await?;
+        sqlx::query_as("SELECT (SELECT coalesce(max(id), 0) FROM imports), (SELECT coalesce(max(id), 0) FROM jobs)")
+            .fetch_one(&mut *tx)
+            .await?;
     let mut done = Copied::default();
 
     for q in rows(old, "imports", "ORDER BY id", |o| {
@@ -309,10 +327,12 @@ async fn copy(old: &Connection, tx: &mut PgConnection, user: &UserId) -> Result<
     }
 
     for q in rows(old, "doc_tags", "", |o| {
-        sqlx::query("INSERT INTO doc_tags (doc_id, name) SELECT id, $2 FROM documents WHERE id = $1 AND user_id = $3 ON CONFLICT DO NOTHING")
-            .bind(o.need("doc_id"))
-            .bind(db::clean_tag(&o.need("name")))
-            .bind(user)
+        sqlx::query(
+            "INSERT INTO doc_tags (doc_id, name) SELECT id, $2 FROM documents WHERE id = $1 AND user_id = $3 ON CONFLICT DO NOTHING",
+        )
+        .bind(o.need("doc_id"))
+        .bind(db::clean_tag(&o.need("name")))
+        .bind(user)
     })? {
         done.tags += q.execute(&mut *tx).await.context("tags")?.rows_affected() as usize;
     }
@@ -550,7 +570,10 @@ mod tests {
         assert_eq!((done.documents, done.tags, done.highlights, done.feeds, done.views, done.imports, done.jobs), (4, 1, 1, 1, 3, 1, 2));
         assert_eq!(db.count("SELECT count(*) FROM documents d JOIN imports i ON i.id = d.import_id WHERE d.user_id = 'other' AND i.user_id = 'other' AND i.id = 7").await, 2);
         for table in ["documents", "feeds", "views", "jobs"] {
-            let n: Vec<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*) FROM {table} GROUP BY user_id"))).fetch_all(&db.pool).await.unwrap();
+            let n: Vec<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*) FROM {table} GROUP BY user_id")))
+                .fetch_all(&db.pool)
+                .await
+                .unwrap();
             assert!(n.len() == 2 && n[0] == n[1], "{table}");
         }
         drop((old, writer));

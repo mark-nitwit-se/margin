@@ -36,10 +36,12 @@ fn zip(entries: &[(String, &[u8])]) -> Vec<u8> {
 }
 
 const PDF: &[u8] = b"%PDF-1.4\n\x00\xff not a complete file";
-const PAGE: &[u8] = b"<h2 onclick=\"x()\">Heading</h2>\n<script>alert(1)</script><p>Pelicans read slowly.</p><img src=\"http://127.0.0.1:1/1.jpg\">";
+const PAGE: &[u8] =
+    b"<h2 onclick=\"x()\">Heading</h2>\n<script>alert(1)</script><p>Pelicans read slowly.</p><img src=\"http://127.0.0.1:1/1.jpg\">";
 
 fn form(csv: Vec<u8>, content: Option<Vec<u8>>, dry_run: bool) -> Send {
-    let mut fields = vec![("location", None, b"inbox".to_vec()), ("dry_run", None, dry_run.to_string().into_bytes()), ("file", Some("export.csv"), csv)];
+    let mut fields =
+        vec![("location", None, b"inbox".to_vec()), ("dry_run", None, dry_run.to_string().into_bytes()), ("file", Some("export.csv"), csv)];
     fields.extend(content.map(|c| ("content", Some("../../content.zip"), c)));
     Send::Bytes(fields)
 }
@@ -58,7 +60,13 @@ async fn setup() -> Setup {
     let count = hits.clone();
     let port = net::tests::site(move |_| {
         count.fetch_add(1, Ordering::SeqCst);
-        net::tests::page("text/html", &format!("<html><head><title>From the web</title></head><body><article><p>{}</p></article></body></html>", "Words of the web. ".repeat(60)))
+        net::tests::page(
+            "text/html",
+            &format!(
+                "<html><head><title>From the web</title></head><body><article><p>{}</p></article></body></html>",
+                "Words of the web. ".repeat(60)
+            ),
+        )
     })
     .await;
     let s = TestServer::new(TestDb::new().await);
@@ -78,7 +86,11 @@ impl Setup {
         let (mut out, mut open) = (vec![], vec![self.s.state.data_dir.join(folder)]);
         while let Some(dir) = open.pop() {
             for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-                if e.path().is_dir() { open.push(e.path()) } else { out.push(e.path()) }
+                if e.path().is_dir() {
+                    open.push(e.path())
+                } else {
+                    out.push(e.path())
+                }
             }
         }
         out
@@ -100,7 +112,11 @@ impl Setup {
     }
 
     async fn doc(&self, n: usize) -> Value {
-        let id: String = sqlx::query_scalar("SELECT id FROM documents WHERE url LIKE '%/' || $1").bind(n.to_string()).fetch_one(&self.s.db.pool).await.unwrap();
+        let id: String = sqlx::query_scalar("SELECT id FROM documents WHERE url LIKE '%/' || $1")
+            .bind(n.to_string())
+            .fetch_one(&self.s.db.pool)
+            .await
+            .unwrap();
         self.s.json(Some(&self.token), "GET", &format!("/api/documents/{id}"), json!(null)).await.1
     }
 
@@ -144,7 +160,10 @@ async fn an_export_with_its_content() {
 
     // The preview reads the CSV only, and leaves no file.
     let (status, v) = t.import(form(rows.clone(), Some(content.clone()), true)).await;
-    assert_eq!((status, &v["links"], &v["ignored"], &v["invalid"], &v["with_content"]), (200, &json!(5), &json!(2), &json!(0), &json!(null)));
+    assert_eq!(
+        (status, &v["links"], &v["ignored"], &v["invalid"], &v["with_content"]),
+        (200, &json!(5), &json!(2), &json!(0), &json!(null))
+    );
     assert!(t.files("imports").is_empty());
 
     let (status, v) = t.import(form(rows.clone(), Some(content.clone()), false)).await;
@@ -157,10 +176,26 @@ async fn an_export_with_its_content() {
     t.work_until_none(PROCESSING).await;
     let one = t.doc(1).await;
     let html = one["content_html"].as_str().unwrap();
-    assert!(html.contains("<h2>Heading</h2>") && html.contains("Pelicans") && !html.contains("script") && !html.contains("alert") && !html.contains("onclick"), "{html}");
-    assert_eq!((&one["title"], &one["status"], &one["location"], &one["category"]), (&json!("Title 1"), &json!("ready"), &json!("archive"), &json!("article")));
-    assert_eq!((&one["reading_progress"], &one["word_count"], &one["image_url"]), (&json!(0.25), &json!(4), &json!("http://127.0.0.1:1/1.jpg")));
-    assert_eq!((&one["excerpt"], &one["tags"], &one["saved_at"]), (&json!("Heading Pelicans read slowly."), &json!(["one", "two"]), &json!("2025-01-20T18:08:46.321Z")));
+    assert!(
+        html.contains("<h2>Heading</h2>")
+            && html.contains("Pelicans")
+            && !html.contains("script")
+            && !html.contains("alert")
+            && !html.contains("onclick"),
+        "{html}"
+    );
+    assert_eq!(
+        (&one["title"], &one["status"], &one["location"], &one["category"]),
+        (&json!("Title 1"), &json!("ready"), &json!("archive"), &json!("article"))
+    );
+    assert_eq!(
+        (&one["reading_progress"], &one["word_count"], &one["image_url"]),
+        (&json!(0.25), &json!(4), &json!("http://127.0.0.1:1/1.jpg"))
+    );
+    assert_eq!(
+        (&one["excerpt"], &one["tags"], &one["saved_at"]),
+        (&json!("Heading Pelicans read slowly."), &json!(["one", "two"]), &json!("2025-01-20T18:08:46.321Z"))
+    );
     // Its image is queued after the pages.
     let jobs = t.jobs_of(1).await;
     assert_eq!((jobs.len(), &jobs[0], jobs[1].0.as_str()), (2, &("import_content".into(), "done".into()), "fetch_images"));
@@ -169,10 +204,16 @@ async fn an_export_with_its_content() {
     assert_eq!(found.as_array().unwrap().len(), 1);
 
     let two = t.doc(2).await;
-    assert_eq!((&two["title"], &two["status"], &two["category"], &two["url"]), (&json!("Title 2"), &json!("ready"), &json!("pdf"), &json!(urls[2])));
+    assert_eq!(
+        (&two["title"], &two["status"], &two["category"], &two["url"]),
+        (&json!("Title 2"), &json!("ready"), &json!("pdf"), &json!(urls[2]))
+    );
     assert_eq!(t.jobs_of(2).await, [("import_content".into(), "done".into()), ("extract_pdf".into(), "done".into())]);
     let (hash, path, size): (String, Option<String>, i64) =
-        sqlx::query_as("SELECT file_hash, file_path, file_size FROM documents WHERE category = 'pdf'").fetch_one(&t.s.db.pool).await.unwrap();
+        sqlx::query_as("SELECT file_hash, file_path, file_size FROM documents WHERE category = 'pdf'")
+            .fetch_one(&t.s.db.pool)
+            .await
+            .unwrap();
     assert_eq!((std::fs::read(blobs::path(&t.s.state.data_dir, &hash)).unwrap().as_slice(), path, size), (PDF, None, PDF.len() as i64));
     assert_eq!((t.files("blobs").len(), t.files("files").len()), (1, 0));
     assert_eq!(t.s.db.count("SELECT count(*) FROM blobs WHERE media_type = 'application/pdf'").await, 1);
@@ -196,7 +237,14 @@ async fn an_export_with_its_content() {
     assert_eq!((status, &v["links"], &v["with_content"]), (200, &json!(2), &json!(0)));
     assert!(t.files("imports").is_empty());
     // Asked in the database: to open a document makes it seen.
-    assert_eq!(t.s.db.count("SELECT count(*) FROM documents WHERE NOT seen AND reading_progress = 0.5 AND furthest_progress = 0.5 AND url LIKE '%/8'").await, 1);
+    assert_eq!(
+        t.s.db
+            .count(
+                "SELECT count(*) FROM documents WHERE NOT seen AND reading_progress = 0.5 AND furthest_progress = 0.5 AND url LIKE '%/8'"
+            )
+            .await,
+        1
+    );
     assert_eq!(t.s.db.count("SELECT count(*) FROM documents WHERE seen AND reading_progress = 0 AND url LIKE '%/9'").await, 1);
 }
 
@@ -218,7 +266,9 @@ async fn files_that_are_refused_leave_nothing() {
     let mut cut = b"--XX\r\nContent-Disposition: form-data; name=\"content\"; filename=\"c.zip\"\r\n\r\n".to_vec();
     cut.extend(good());
     let app = crate::api::routes(&t.s.state).0.with_state(t.s.state.clone());
-    let req = axum::http::Request::post("/api/import").header("authorization", format!("Bearer {}", t.token)).header("content-type", "multipart/form-data; boundary=XX");
+    let req = axum::http::Request::post("/api/import")
+        .header("authorization", format!("Bearer {}", t.token))
+        .header("content-type", "multipart/form-data; boundary=XX");
     let res = tower::ServiceExt::oneshot(app, req.body(axum::body::Body::from(cut)).unwrap()).await.unwrap();
     assert_eq!(res.status(), 400);
     // The ZIP alone.
@@ -324,7 +374,9 @@ async fn the_content_of_a_user_stays_with_that_user() {
     let path: String = sqlx::query_scalar("SELECT content_path FROM imports WHERE user_id = 'a'").fetch_one(&t.s.db.pool).await.unwrap();
     assert!(path.starts_with(&format!("{}/", content::user_folder(&t.user))));
     // The database refuses a document that points to the import of someone else.
-    let stolen = sqlx::query("UPDATE documents SET import_id = (SELECT id FROM imports WHERE user_id = 'a') WHERE user_id = 'b'").execute(&t.s.db.pool).await;
+    let stolen = sqlx::query("UPDATE documents SET import_id = (SELECT id FROM imports WHERE user_id = 'a') WHERE user_id = 'b'")
+        .execute(&t.s.db.pool)
+        .await;
     assert!(stolen.unwrap_err().as_database_error().unwrap().is_foreign_key_violation());
     // A third user has a document without an import, and a job that asks for the same entry.
     t.s.db.user("c").await;
@@ -334,10 +386,20 @@ async fn the_content_of_a_user_stays_with_that_user() {
         .await
         .unwrap();
     let payload = jobs::content_payload(&format!("Library/T ({}).html", id(1)), Some("C"));
-    jobs::enqueue(&mut t.s.db.pool.acquire().await.unwrap(), &UserId::from("c"), jobs::IMPORT_CONTENT, "c1", Some(&payload), chrono::Utc::now()).await.unwrap();
+    jobs::enqueue(
+        &mut t.s.db.pool.acquire().await.unwrap(),
+        &UserId::from("c"),
+        jobs::IMPORT_CONTENT,
+        "c1",
+        Some(&payload),
+        chrono::Utc::now(),
+    )
+    .await
+    .unwrap();
 
     t.work_until_none(PROCESSING).await;
-    let texts: Vec<(String, String)> = sqlx::query_as("SELECT user_id, content_html FROM documents ORDER BY user_id").fetch_all(&t.s.db.pool).await.unwrap();
+    let texts: Vec<(String, String)> =
+        sqlx::query_as("SELECT user_id, content_html FROM documents ORDER BY user_id").fetch_all(&t.s.db.pool).await.unwrap();
     assert_eq!(texts[..2], [("a".into(), "<p>alpha</p>".into()), ("b".into(), "<p>beta</p>".into())]);
     assert!(texts[2].1.contains("Words of the web") && !texts[2].1.contains("alpha"));
     let doc: String = sqlx::query_scalar("SELECT id FROM documents WHERE user_id = 'a'").fetch_one(&t.s.db.pool).await.unwrap();
@@ -353,7 +415,11 @@ async fn a_deleted_user_takes_the_zip_along() {
     let admin = t.s.session(&t.s.db.user("admin").await).await;
     t.s.db.run("UPDATE users SET role = 'admin' WHERE id = 'admin'").await;
     let send = |token: String| {
-        let body = form(csv(&[(1, "https://x.example.com/1", "0", "new", "False")]), Some(zip(&[(format!("Library/T ({}).html", id(1)), PAGE)])), false);
+        let body = form(
+            csv(&[(1, "https://x.example.com/1", "0", "new", "False")]),
+            Some(zip(&[(format!("Library/T ({}).html", id(1)), PAGE)])),
+            false,
+        );
         let s = &t.s;
         async move { assert_eq!(s.send(Some(&token), "POST", "/api/import", body).await.0, 200) }
     };
@@ -444,7 +510,8 @@ async fn delete_failed_leaves_the_files_of_other_pdfs() {
     assert_eq!(t.s.json(Some(&t.token), "DELETE", &path, json!(null)).await, (200, json!({ "deleted": 4 })));
     assert_eq!(failed_count(&t).await, 0);
     // The one that is ready and the one in the Trash keep their file.
-    let left: Vec<(String, String)> = sqlx::query_as("SELECT right(url, 2), file_hash FROM documents ORDER BY url").fetch_all(&t.s.db.pool).await.unwrap();
+    let left: Vec<(String, String)> =
+        sqlx::query_as("SELECT right(url, 2), file_hash FROM documents ORDER BY url").fetch_all(&t.s.db.pool).await.unwrap();
     assert_eq!(left.iter().map(|(u, _)| u.as_str()).collect::<Vec<_>>(), ["/5", "/6"]);
     t.s.db.run("UPDATE blobs SET created_at = now() - interval '61 minutes'").await;
     assert_eq!(blobs::sweep(&t.s.state).await.unwrap(), 0);
@@ -463,7 +530,10 @@ async fn the_zip_stays_until_the_last_part() {
     t.s.db.run("UPDATE documents SET read_from = 'x', read_from_key = 'x'").await;
     let storing = t.s.state.importing.clone().read_owned().await;
     t.work_until_none(WAITING).await;
-    assert_eq!(t.s.db.count("SELECT count(*) FROM documents WHERE status = 'ready' AND read_from IS NULL AND read_from_key IS NULL").await, 1);
+    assert_eq!(
+        t.s.db.count("SELECT count(*) FROM documents WHERE status = 'ready' AND read_from IS NULL AND read_from_key IS NULL").await,
+        1
+    );
     assert_eq!((t.s.db.count(STORED).await, t.files("imports").len()), (1, 1));
     drop(storing);
     crate::content::remove_finished(&t.s.state).await;

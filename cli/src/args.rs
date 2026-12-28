@@ -253,7 +253,9 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Request, String> 
             match command {
                 None => command = Some(find_command(&arg)?),
                 // A command of two words, such as `topics add`.
-                Some(c) => match COMMANDS.iter().find(|long| operands.is_empty() && !only_operands && long.name.strip_prefix(c.name).and_then(|l| l.strip_prefix(' ')) == Some(&arg)) {
+                Some(c) => match COMMANDS.iter().find(|long| {
+                    operands.is_empty() && !only_operands && long.name.strip_prefix(c.name).and_then(|l| l.strip_prefix(' ')) == Some(&arg)
+                }) {
                     Some(long) => command = Some(long),
                     None => operands.push(arg),
                 },
@@ -283,7 +285,11 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Request, String> 
         let own = command.map_or(&[][..], |c| c.flags);
         let Some(flag) = GLOBAL.iter().chain(own).find(|f| f.name == name) else {
             let place = command.map_or("before the command".into(), |c| format!("for margin {}", c.name));
-            return Err(format!("There is no {} {place}. See: margin help{}", one_line(&name), command.map_or(String::new(), |c| format!(" {}", c.name))));
+            return Err(format!(
+                "There is no {} {place}. See: margin help{}",
+                one_line(&name),
+                command.map_or(String::new(), |c| format!(" {}", c.name))
+            ));
         };
         let value = match (flag.value, joined) {
             (None, None) => String::new(),
@@ -311,11 +317,16 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Request, String> 
     }
     if operands.len() > most {
         // It can be a token that somebody typed here, so it is not shown.
-        return Err(format!("margin {} takes {} after its name. See: margin help {}", command.name, match most {
+        return Err(format!(
+            "margin {} takes {} after its name. See: margin help {}",
+            command.name,
+            match most {
                 0 => "nothing",
                 1 => "one thing",
                 _ => "two things at most",
-            }, command.name));
+            },
+            command.name
+        ));
     }
     if command.name == "help" {
         return Ok(Request::Help(Some(operands.join(" ")).filter(|name| !name.is_empty()).map(|name| find_command(&name)).transpose()?));
@@ -333,7 +344,10 @@ fn flag_lines(flags: &[Flag]) -> String {
 
 pub fn help(command: Option<&Command>) -> String {
     let Some(c) = command else {
-        let commands: String = COMMANDS.iter().map(|c| format!("  {:<22} {}\n", format!("{} {}", c.name, c.operands).trim_end(), c.about.lines().next().unwrap_or(""))).collect();
+        let commands: String = COMMANDS
+            .iter()
+            .map(|c| format!("  {:<22} {}\n", format!("{} {}", c.name, c.operands).trim_end(), c.about.lines().next().unwrap_or("")))
+            .collect();
         return format!(
             "margin: save links to your Margin server, read the library and export highlights.\n\n\
              Usage: margin <command> [flags]\n\nCommands:\n{commands}\nFlags for every command:\n{}  {:<22} Show the version of this tool\n\n\
@@ -346,7 +360,13 @@ pub fn help(command: Option<&Command>) -> String {
     };
     let own = if c.flags.is_empty() { String::new() } else { format!("Flags:\n{}\n", flag_lines(c.flags)) };
     let operands = if c.operands.is_empty() { String::new() } else { format!(" {}", c.operands) };
-    format!("Usage: margin {}{operands} [flags]\n\n{}\n\n{own}Flags for every command:\n{}\nExample: {}\n", c.name, c.about, flag_lines(&GLOBAL), c.example)
+    format!(
+        "Usage: margin {}{operands} [flags]\n\n{}\n\n{own}Flags for every command:\n{}\nExample: {}\n",
+        c.name,
+        c.about,
+        flag_lines(&GLOBAL),
+        c.example
+    )
 }
 
 #[cfg(test)]
@@ -381,8 +401,33 @@ mod tests {
     #[test]
     fn wrong_usage() {
         for line in [
-            "", "nothing", "save", "list extra", "show", "show a b", "list --tag", "list --json=1", "list --to later", "--json list", "list --tag a --tag b", "tags --all", "-x", "help nothing", "help topics nothing", "organize", "organize nothing",
-            "topics x", "topics add", "topics add a b", "topics add a --json", "organize next x", "organize text", "organize run x", "organize set", "organize set a - b", "organize set a --kind x --kind y",
+            "",
+            "nothing",
+            "save",
+            "list extra",
+            "show",
+            "show a b",
+            "list --tag",
+            "list --json=1",
+            "list --to later",
+            "--json list",
+            "list --tag a --tag b",
+            "tags --all",
+            "-x",
+            "help nothing",
+            "help topics nothing",
+            "organize",
+            "organize nothing",
+            "topics x",
+            "topics add",
+            "topics add a b",
+            "topics add a --json",
+            "organize next x",
+            "organize text",
+            "organize run x",
+            "organize set",
+            "organize set a - b",
+            "organize set a --kind x --kind y",
         ] {
             assert!(read(line).is_err(), "{line}");
         }
@@ -406,7 +451,15 @@ mod tests {
 
     #[test]
     fn a_token_in_the_arguments_is_not_shown() {
-        for line in ["--token margin_secret list", "login --token=margin_secret", "login margin_secret", "show a margin_secret", "organize margin_secret", "topics margin_secret", "organize set a - margin_secret"] {
+        for line in [
+            "--token margin_secret list",
+            "login --token=margin_secret",
+            "login margin_secret",
+            "show a margin_secret",
+            "organize margin_secret",
+            "topics margin_secret",
+            "organize set a - margin_secret",
+        ] {
             assert!(!read(line).err().unwrap().contains("secret"), "{line}");
         }
     }

@@ -19,7 +19,8 @@ struct Setup {
 }
 
 fn answer(kind: &str, body: &[u8]) -> Vec<u8> {
-    [format!("HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).as_bytes(), body].concat()
+    [format!("HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).as_bytes(), body]
+        .concat()
 }
 
 async fn setup() -> Setup {
@@ -28,7 +29,10 @@ async fn setup() -> Setup {
     let port = net::tests::raw_site(move |head| {
         let path = head.split_whitespace().nth(1).unwrap().to_string();
         log.lock().unwrap().push(path.clone());
-        let html = format!("<html><head><title>A page</title></head><body><article><p>{}</p></article></body></html>", "Words of the page. ".repeat(60));
+        let html = format!(
+            "<html><head><title>A page</title></head><body><article><p>{}</p></article></body></html>",
+            "Words of the page. ".repeat(60)
+        );
         match path.as_str() {
             p if p.starts_with("/files/") => answer("application/pdf", PDF),
             "/wrong-type.html" => answer("text/html; charset=utf-8", PDF),
@@ -39,12 +43,22 @@ async fn setup() -> Setup {
             // A page with the type of a PDF.
             "/login.pdf" => answer("application/pdf", html.as_bytes()),
             "/page" => answer("text/html", html.as_bytes()),
-            "/old.txt" => answer("text/plain", format!("The harbour log.\x0c\n\nPage 2\x08 begins here.\n\n{}", "Words of the log. ".repeat(60)).as_bytes()),
+            "/old.txt" => answer(
+                "text/plain",
+                format!("The harbour log.\x0c\n\nPage 2\x08 begins here.\n\n{}", "Words of the log. ".repeat(60)).as_bytes(),
+            ),
             "/image" => answer("text/html", b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR"),
             "/zip" => answer("application/zip", b"PK\x03\x04\x14\0\0\0"),
-            "/huge.pdf" => [format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", fetch::MAX_PDF + 1).as_bytes(), PDF, &[0; 9000]].concat(),
+            "/huge.pdf" => {
+                [format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", fetch::MAX_PDF + 1).as_bytes(), PDF, &[0; 9000]].concat()
+            }
             // It ends before it is complete.
-            "/cut.pdf" => [format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", PDF.len() + 9009).as_bytes(), PDF, &[0; 9000]].concat(),
+            "/cut.pdf" => [
+                format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", PDF.len() + 9009).as_bytes(),
+                PDF,
+                &[0; 9000],
+            ]
+            .concat(),
             "/huge" => answer("text/html", "<p>x</p>".repeat(3 * 1024 * 1024).as_bytes()),
             "/busy" => b"HTTP/1.1 503 Busy\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
             _ => b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
@@ -91,10 +105,22 @@ impl Setup {
     /// The document is a PDF with exactly these bytes.
     async fn is_pdf(&self, id: &str, bytes: &[u8]) -> Value {
         let doc = self.doc(id).await;
-        assert_eq!((&doc["category"], &doc["status"], &doc["error"], &doc["content_html"]), (&json!("pdf"), &json!("ready"), &json!(null), &json!("")), "{doc}");
-        let (hash, size, kind): (String, i64, String) =
-            sqlx::query_as("SELECT b.hash, d.file_size, b.media_type FROM documents d JOIN blobs b ON b.hash = d.file_hash WHERE d.id = $1").bind(id).fetch_one(&self.s.db.pool).await.unwrap();
-        assert_eq!((std::fs::read(blobs::path(&self.s.state.data_dir, &hash)).unwrap().as_slice(), size, kind.as_str()), (bytes, bytes.len() as i64, blobs::PDF));
+        assert_eq!(
+            (&doc["category"], &doc["status"], &doc["error"], &doc["content_html"]),
+            (&json!("pdf"), &json!("ready"), &json!(null), &json!("")),
+            "{doc}"
+        );
+        let (hash, size, kind): (String, i64, String) = sqlx::query_as(
+            "SELECT b.hash, d.file_size, b.media_type FROM documents d JOIN blobs b ON b.hash = d.file_hash WHERE d.id = $1",
+        )
+        .bind(id)
+        .fetch_one(&self.s.db.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            (std::fs::read(blobs::path(&self.s.state.data_dir, &hash)).unwrap().as_slice(), size, kind.as_str()),
+            (bytes, bytes.len() as i64, blobs::PDF)
+        );
         doc
     }
 
@@ -132,7 +158,11 @@ async fn a_link_to_a_pdf_becomes_a_pdf() {
         let id = t.save(path).await;
         t.work().await;
         let doc = t.is_pdf(&id, PDF).await;
-        assert_eq!((&doc["title"], &doc["url"], &doc["location"]), (&json!(title), &json!(format!("{}{path}", t.site)), &json!("inbox")), "{path}");
+        assert_eq!(
+            (&doc["title"], &doc["url"], &doc["location"]),
+            (&json!(title), &json!(format!("{}{path}", t.site)), &json!("inbox")),
+            "{path}"
+        );
         assert_eq!(t.call("GET", "/api/documents?q=report", json!(null)).await.as_array().unwrap().len(), 1);
     }
     let id = t.save("/late-start.pdf").await;
@@ -164,7 +194,11 @@ async fn what_is_no_page_and_no_pdf_fails() {
         let id = t.save(path).await;
         t.work().await;
         let doc = t.doc(&id).await;
-        assert_eq!((&doc["status"], &doc["error"], &doc["content_html"], &doc["category"]), (&json!("failed"), &json!(error), &json!(""), &json!("article")), "{path}");
+        assert_eq!(
+            (&doc["status"], &doc["error"], &doc["content_html"], &doc["category"]),
+            (&json!("failed"), &json!(error), &json!(""), &json!("article")),
+            "{path}"
+        );
     }
     assert_eq!((t.s.db.count("SELECT count(*) FROM blobs").await, t.temporary_files()), (0, 0));
     // A text from an old system.
@@ -200,11 +234,18 @@ async fn a_pdf_under_the_name_of_a_page_in_an_import() {
     let t = setup().await;
     let id = |n: usize| format!("01jj2ee77j04atdj5pccdzq6{n:02}");
     let as_text = String::from_utf8_lossy(PDF).into_owned();
-    let entries: [(usize, &[u8]); 5] = [(1, PDF), (2, as_text.as_bytes()), (3, &PDF[..30]), (4, as_text.as_bytes()), (5, b"PK\x03\x04\0\0")];
+    let entries: [(usize, &[u8]); 5] =
+        [(1, PDF), (2, as_text.as_bytes()), (3, &PDF[..30]), (4, as_text.as_bytes()), (5, b"PK\x03\x04\0\0")];
     let mut csv = "Title,URL,ID,Document tags,Saved date,Reading progress,Location,Seen\n".to_string();
     let mut zip = zip::ZipWriter::new(std::io::Cursor::new(vec![]));
     for (n, bytes) in entries {
-        let path = if n == 4 { "gone".to_string() } else if n == 5 { "page".into() } else { format!("files/{n}.pdf") };
+        let path = if n == 4 {
+            "gone".to_string()
+        } else if n == 5 {
+            "page".into()
+        } else {
+            format!("files/{n}.pdf")
+        };
         csv += &format!("Title {n},{}/{path},{},[],2025-01-20 18:08:46.321000+00:00,0.25,archive,True\n", t.site, id(n));
         zip.start_file(format!("Library/Title {n} ({}).html", id(n)), zip::write::SimpleFileOptions::default()).unwrap();
         zip.write_all(bytes).unwrap();
@@ -228,7 +269,10 @@ async fn a_pdf_under_the_name_of_a_page_in_an_import() {
         assert_eq!((&doc["title"], &doc["reading_progress"], &doc["location"]), (&json!(title), &json!(0.25), &json!("archive")));
     }
     let gone = t.doc(&doc_id("Title 4").await).await;
-    assert_eq!((&gone["status"], &gone["error"], &gone["content_html"]), (&json!("failed"), &json!("The page was not found (404)."), &json!("")));
+    assert_eq!(
+        (&gone["status"], &gone["error"], &gone["content_html"]),
+        (&json!("failed"), &json!("The page was not found (404)."), &json!(""))
+    );
     assert_eq!(t.doc(&doc_id("A page").await).await["status"], "ready");
     let mut asked = t.asked.lock().unwrap().clone();
     asked.sort();
@@ -244,7 +288,10 @@ async fn a_feed_item_that_links_to_a_pdf_keeps_its_text() {
     t.call("POST", "/api/documents/item/full-text", json!(null)).await;
     t.work().await;
     let doc = t.doc("item").await;
-    assert_eq!((&doc["full_text"], &doc["content_html"], &doc["category"], &doc["status"]), (&json!("kept"), &json!("<p>What the feed says.</p>"), &json!("rss"), &json!("ready")));
+    assert_eq!(
+        (&doc["full_text"], &doc["content_html"], &doc["category"], &doc["status"]),
+        (&json!("kept"), &json!("<p>What the feed says.</p>"), &json!("rss"), &json!("ready"))
+    );
     assert_eq!((t.s.db.count("SELECT count(*) FROM blobs").await, t.temporary_files()), (0, 0));
 }
 
@@ -264,7 +311,10 @@ async fn pdfs_that_were_stored_as_articles() {
     t.as_text("a", "about", "/files/5.pdf", "<p>A file that starts with %PDF-1.7 is a PDF.</p>").await;
     t.s.db.run("UPDATE documents SET deleted_at = now() WHERE id = 'trash'").await;
     let mark = "INSERT INTO highlights (id, doc_id, user_id, text, color, start_offset, end_offset, created_at, updated_at) VALUES";
-    sqlx::query(sqlx::AssertSqlSafe(format!("{mark} ('h', 'marked', 'a', 'PDF', 'yellow', 1, 4, now(), now())"))).execute(&t.s.db.pool).await.unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(format!("{mark} ('h', 'marked', 'a', 'PDF', 'yellow', 1, 4, now(), now())")))
+        .execute(&t.s.db.pool)
+        .await
+        .unwrap();
 
     let now = chrono::Utc::now();
     assert_eq!(jobs::enqueue_pdfs_as_text(&t.s.state, now).await.unwrap(), 5);
@@ -274,11 +324,17 @@ async fn pdfs_that_were_stored_as_articles() {
     // One gets a highlight before its job runs.
     t.as_text("a", "late", "/files/6.pdf", &text).await;
     assert_eq!(jobs::enqueue_pdfs_as_text(&t.s.state, now).await.unwrap(), 1);
-    sqlx::query(sqlx::AssertSqlSafe(format!("{mark} ('h2', 'late', 'a', 'PDF', 'yellow', 1, 4, now(), now())"))).execute(&t.s.db.pool).await.unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(format!("{mark} ('h2', 'late', 'a', 'PDF', 'yellow', 1, 4, now(), now())")))
+        .execute(&t.s.db.pool)
+        .await
+        .unwrap();
     t.work().await;
 
     let doc = t.is_pdf("bare", PDF).await;
-    assert_eq!((&doc["title"], &doc["location"], &doc["reading_progress"], &doc["furthest_progress"], &doc["word_count"]), (&json!("From the import"), &json!("archive"), &json!(0.0), &json!(0.0), &json!(0)));
+    assert_eq!(
+        (&doc["title"], &doc["location"], &doc["reading_progress"], &doc["furthest_progress"], &doc["word_count"]),
+        (&json!("From the import"), &json!("archive"), &json!(0.0), &json!(0.0), &json!(0))
+    );
     assert_eq!(t.s.db.count("SELECT count(*) FROM documents WHERE id IN ('bare', 'wrapped') AND category = 'pdf' AND file_hash IS NOT NULL AND excerpt IS DISTINCT FROM '%PDF-1.7' AND organized_at IS NULL AND content_html = ''").await, 2);
     assert_eq!(t.s.db.count("SELECT count(*) FROM document_search WHERE doc_id IN ('bare', 'wrapped') AND body LIKE '%endobj%'").await, 0);
     // Whatever went wrong, the document is as it was.
@@ -289,7 +345,10 @@ async fn pdfs_that_were_stored_as_articles() {
     assert_eq!(t.s.db.count("SELECT count(*) FROM documents WHERE id IN ('gone', 'busy', 'page') AND status = 'ready' AND error IS NULL AND word_count = 99").await, 3);
     assert_eq!(t.s.db.count("SELECT count(*) FROM documents WHERE id IN ('marked', 'trash', 'about', 'late') AND category = 'article' AND word_count = 99").await, 4);
     // Only an answer that stays the same leaves a mark, and a highlight that came in the meantime.
-    let marked: Vec<String> = sqlx::query_scalar("SELECT id FROM documents WHERE pdf_refetched_at IS NOT NULL ORDER BY id").fetch_all(&t.s.db.pool).await.unwrap();
+    let marked: Vec<String> = sqlx::query_scalar("SELECT id FROM documents WHERE pdf_refetched_at IS NOT NULL ORDER BY id")
+        .fetch_all(&t.s.db.pool)
+        .await
+        .unwrap();
     assert_eq!(marked, ["gone", "late", "page"]);
     let mut asked = t.asked.lock().unwrap().clone();
     asked.sort();
@@ -324,11 +383,18 @@ async fn a_pdf_that_comes_too_slowly() {
         let id = t.call("POST", "/api/documents", json!({ "url": format!("{site}{path}") })).await["id"].as_str().unwrap().to_string();
         t.work().await;
         let (doc, ms) = (t.doc(&id).await, started.elapsed().as_millis());
-        assert_eq!((&doc["status"], &doc["error"]), (&json!("failed"), &json!("The site sent this PDF too slowly, so Margin stopped. Download it yourself and upload the file.")));
+        assert_eq!(
+            (&doc["status"], &doc["error"]),
+            (&json!("failed"), &json!("The site sent this PDF too slowly, so Margin stopped. Download it yourself and upload the file."))
+        );
         assert!(ms >= least && ms < most, "{path}: {ms} ms");
     }
     t.as_text("a", "old", "", "<div>%PDF-1.7 x</div>").await;
-    sqlx::query("UPDATE documents SET url = $1 WHERE id = 'old'").bind(format!("{site}/drips.pdf?old")).execute(&t.s.db.pool).await.unwrap();
+    sqlx::query("UPDATE documents SET url = $1 WHERE id = 'old'")
+        .bind(format!("{site}/drips.pdf?old"))
+        .execute(&t.s.db.pool)
+        .await
+        .unwrap();
     assert_eq!(jobs::enqueue_pdfs_as_text(&t.s.state, chrono::Utc::now()).await.unwrap(), 1);
     t.work().await;
     assert_eq!(t.s.db.count("SELECT count(*) FROM documents WHERE id = 'old' AND status = 'ready' AND pdf_refetched_at IS NULL").await, 1);
