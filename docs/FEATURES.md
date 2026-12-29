@@ -12,6 +12,7 @@
 - Read a PDF as pages or as text, with your font, size and layout. A scan has no text view.
 - Listen to an article, or to the text of a PDF, with the voices of your device. The spoken sentence is marked, and the text follows. It uses only voices that the browser says are on the device, and they work offline. You can allow online voices too.
 - Three layouts for articles and for the text of a PDF: scroll, pages, and two columns side by side. Print an article with its highlights and notes, or without them.
+- "Fetch again" for a saved article: Margin gets the page once more, you compare the new version with the old one, and keep one of them. Your highlights move along.
 - Highlights of text and images, by selection or by keyboard, with handles to change where they begin and end, notes, colours, a Notebook with Markdown export
 - A daily review: a few old highlights each day, the ones that you have not seen for the longest time first. You say which come back more often, less often or never.
 - A public link for a document, if you make one: it shows your highlights and notes to anyone who has it, but not the text of the article

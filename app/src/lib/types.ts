@@ -2,6 +2,23 @@ export type Location = 'inbox' | 'later' | 'shortlist' | 'archive' | 'feed';
 export type DocStatus = 'processing' | 'ready' | 'failed';
 /** `pending` while the server reads the page of a feed item. `done`: the page replaced the text of the feed. `kept`: it did not. */
 export type FullText = 'pending' | 'done' | 'kept' | 'failed';
+/** `ready`: the new version waits on the server until the user keeps it or stays with the old one. */
+export type Refetch = 'pending' | 'ready' | 'failed';
+/** The new version of an article. The document itself has not changed. */
+export interface NewVersion {
+  /** Another one for each fetch. */
+  id: string;
+  state: Refetch;
+  /** Why the fetch failed, in words for the user. */
+  error: string | null;
+  /** Only of one that is ready. */
+  content_html: string | null;
+  word_count: number;
+  title: string | null;
+  author: string | null;
+  site_name: string | null;
+  fetched_at: string | null;
+}
 export type LibraryMode = 'triage' | 'shortlist' | 'classic';
 
 /** The metadata that the user can edit. An empty text removes a value. */
@@ -72,6 +89,8 @@ export interface Doc {
   text_size?: number | null;
   /** When its public link was made. Null without one, and missing in a row from before there were links. */
   shared_at?: string | null;
+  /** How far a new version of an article is that the user asked for with "Fetch again". Null or missing if there is none. */
+  refetch?: Refetch | null;
   /**
    * What a job outside the server says of the document, or the user. Missing in a row from before there was this. The summary is plain
    * text from a program that read text from strangers: show it as text, never as HTML.
@@ -91,6 +110,12 @@ export interface Doc {
   /** The number of the last change, and of the last change of the content. See `SyncPage`. */
   rev: number;
   content_rev: number;
+  /**
+   * The `content_rev` that a new version of the article got when it took the place of the text ("Fetch again"). What is from before it,
+   * such as the range of a highlight, is about another text. A higher `content_rev` alone does not say that: copies of images raise it
+   * too. Null or missing if the text was never replaced this way.
+   */
+  replaced_rev?: number | null;
 }
 
 /** The selection of one day. The server makes it once, so it is the same all day. */
@@ -467,6 +492,8 @@ export interface SyncContent {
     id: string;
     /** The copy is current while the document has the same number. */
     content_rev: number;
+    /** As in the document. Missing with a server from before it. */
+    replaced_rev?: number | null;
     content_html: string;
     images: StoredImage[];
     full_text: FullText | null;

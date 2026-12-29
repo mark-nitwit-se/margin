@@ -90,6 +90,13 @@ test('the range of a highlight', () => {
   // A new highlight that waits gets the range itself.
   const [made, ...none] = add([], make('n', 'a', { text_page: 2, note: 'n', tags: ['t'] }), change('n', 'a', { range: { ...b, text_page: 1 }, fromRange: a }), change('n', 'a', { range: c, fromRange: b }));
   assert.deepEqual([none, made.kind, made.body.start_offset, made.body.end_offset, made.body.text, made.body.text_page, made.body.note, made.body.tags], [[], 'highlight', 2, 9, c.text, undefined, 'n', ['t']]);
+  // It goes with the number of its text, and with none if it has none.
+  const numbered = add([], from(b, a, { content_rev: 7 }), change('h', 'a', { color: 'pink', from: 'yellow' }));
+  assert.deepEqual(requestsOf(numbered[0])[0].body, { color: 'pink', add_tags: [], remove_tags: [], ...b, content_rev: 7 });
+  assert.equal(add(numbered, from(c, b, { content_rev: 9 }))[0].content_rev, 9);
+  assert.ok(!('content_rev' in add(numbered, from(a, b, { content_rev: 9 }))[0]));
+  assert.equal(add([], make('n', 'a', { content_rev: 7 }), change('n', 'a', { range: b, fromRange: a, content_rev: 9 }))[0].body.content_rev, 9);
+  assert.equal(add([], make('n', 'a', { content_rev: 7 }), change('n', 'a', { color: 'pink' }))[0].body.content_rev, 7);
   assert.deepEqual(add(tried(add([], make('n', 'a'))), change('n', 'a', { range: b, fromRange: a })).map((x) => x.kind), ['highlight', 'mark']);
   // The lists have it at once, and nothing else changes.
   const rows = library([doc('a')], [mark('h', 'a', { note: 'n', tags: ['t'], text_page: 3 })]);

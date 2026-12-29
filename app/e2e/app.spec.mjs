@@ -88,6 +88,35 @@ test('a saved page, a highlight and its note', async ({ app: page, margin, site 
   await expect(note).toHaveValue('Where the boats wait');
 });
 
+test('a new version of a page takes the highlight along', async ({ app: page, margin, site }) => {
+  const { id } = await margin.save(`${site.url}/longer`);
+  await sidebar(page, 'Inbox').click();
+  await row(page, 'The story').click();
+  const article = page.locator('.scroll .article');
+  await expect(article).toContainText('Paragraph 40');
+  const { left, right, y, endY } = await placeOf(article, 'quiet harbour', 1);
+  await page.mouse.move(left + 1, y);
+  await page.mouse.down();
+  await page.mouse.move(right - 1, endY, { steps: 5 });
+  await page.mouse.up();
+  const marked = article.locator('p', { has: page.locator('mark') });
+  await expect(marked).toHaveText(/^Paragraph 2 /);
+
+  await page.getByRole('button', { name: 'Fetch again', exact: true }).click();
+  await expect(page.getByText(/^New version: [\d,]+ words/)).toBeVisible();
+  // It is only to look at. The document is still the old one.
+  await page.getByRole('button', { name: 'Show new' }).click();
+  await expect(page.getByRole('heading', { name: 'The longer story', level: 1 })).toBeVisible();
+  expect((await margin.api('GET', `/documents/${id}`)).title).toBe('The story');
+  await page.getByRole('button', { name: 'Keep new' }).click();
+  await expect(page.getByRole('button', { name: 'Keep new' })).toBeHidden();
+  await expect(article).toContainText('This was not there before');
+  await expect(marked).toHaveText(/^Paragraph 2 /);
+  await page.reload();
+  await expect(article).toContainText('This was not there before');
+  await expect(marked).toHaveText(/^Paragraph 2 /);
+});
+
 test('lists, undo, and the address', async ({ app: page, margin, site }) => {
   const harbour = await margin.save(`${site.url}/harbour`);
   await margin.save(`${site.url}/lighthouse`);

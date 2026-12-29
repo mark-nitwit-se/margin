@@ -49,6 +49,9 @@ job_kinds! {
     /// Fetches a PDF again whose bytes are stored as the text of an article. The document is ready already, and this job changes it only
     /// when it has the PDF. See `enqueue_pdfs_as_text`.
     RefetchPdf = "refetch_pdf",
+    /// Fetches the page of an article that is ready already, for a new version that the user can keep. It never changes the document. See
+    /// refetch.rs.
+    FetchAgain = "fetch_again",
 }
 
 /// What the library shows when a job failed for good.
@@ -60,6 +63,8 @@ pub(super) enum OnFailure {
     FeedGetsError,
     /// The item keeps the text of the feed (`full_text::give_up`).
     KeepsFeedText,
+    /// The new version says why, and the document stays as it is (`refetch::give_up`).
+    NewVersionFails,
     /// The PDF has no text view yet, and the next start looks again (`not_tried`).
     PdfNotTried,
     /// Nothing. The job only adds to a document that is good without it.
@@ -98,6 +103,7 @@ impl JobKind {
             JobKind::FetchArticle | JobKind::ReadHtml | JobKind::ExtractPdf | JobKind::ImportContent => OnFailure::DocumentFails,
             JobKind::RefreshFeed => OnFailure::FeedGetsError,
             JobKind::FetchFullText => OnFailure::KeepsFeedText,
+            JobKind::FetchAgain => OnFailure::NewVersionFails,
             // Nobody could read the file, so this says nothing about the PDF.
             JobKind::ReflowPdf => OnFailure::PdfNotTried,
             // An article is good without its images, and one that has the bytes of a PDF stays as it is (`refetch_pdf`).
@@ -109,7 +115,9 @@ impl JobKind {
     pub(super) fn after_stops(self) -> AfterStops {
         match self {
             JobKind::ExtractPdf | JobKind::ReflowPdf => AfterStops::GivesUpPdf,
-            JobKind::FetchArticle | JobKind::ReadHtml | JobKind::FetchFullText | JobKind::ImportContent => AfterStops::GivesUpPage,
+            JobKind::FetchArticle | JobKind::ReadHtml | JobKind::FetchFullText | JobKind::ImportContent | JobKind::FetchAgain => {
+                AfterStops::GivesUpPage
+            }
             JobKind::RefreshFeed | JobKind::FetchImages | JobKind::RefetchPdf => AfterStops::RunsAgain,
         }
     }
@@ -143,6 +151,14 @@ pub(super) struct ContentPayload {
     pub title: Option<String>,
 }
 
+/// The payload of a `fetch_again` job.
+#[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub(super) struct VersionPayload {
+    /// The `id` in `refetches`. If another one is there when the job runs, nobody waits for this one.
+    pub version: String,
+}
+
 fn json(payload: impl Serialize) -> Value {
     serde_json::to_value(payload).expect("a payload is plain JSON")
 }
@@ -173,7 +189,17 @@ pub fn content_payload(entry: &str, title: Option<&str>) -> Value {
     json(ContentPayload { entry: Some(entry.into()), title: title.map(Into::into) })
 }
 
+/// For a `fetch_again` job.
+pub fn version_payload(version: &str) -> Value {
+    json(VersionPayload { version: version.into() })
+}
+
 impl Job {
+    /// The new version that a `fetch_again` job is for.
+    pub fn version(&self) -> String {
+        self.payload::<VersionPayload>().version
+    }
+
     /// The payload as this type. One that cannot be read counts as none.
     pub(super) fn payload<T: Default + for<'a> Deserialize<'a>>(&self) -> T {
         let Some(payload) = &self.payload else { return T::default() };

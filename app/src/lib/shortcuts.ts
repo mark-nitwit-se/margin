@@ -76,6 +76,7 @@ const REGISTRY = [
   { id: 'reading.inbox', label: 'Inbox', keys: ['shift+e'], fixed: [] },
   { id: 'reading.favorite', label: 'Favorite', keys: ['f'], fixed: [] },
   { id: 'reading.retry', label: 'Retry a document that failed', keys: ['r'], fixed: [] },
+  { id: 'reading.fetchAgain', label: 'Fetch the page of an article again', keys: [], fixed: [] },
   { id: 'reading.delete', label: 'Delete', keys: ['#'], fixed: [] },
   { id: 'reading.back', label: 'Back to the list', keys: [], fixed: ['Escape'] },
 

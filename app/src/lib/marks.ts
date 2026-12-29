@@ -1,5 +1,5 @@
 import { byPosition, pageOfOffset, spanOf, textMarksIn, type Color, type Flat } from './highlight.ts';
-import { applyTags, markRange, mergedReview, newId, rowOfNew, tagChange, type MarkRange, type NewHighlight } from './queue.ts';
+import { applyTags, markRange, mergedReview, newId, rowOfNew, tagChange, type MarkChange, type MarkRange, type NewHighlight, type ShownText } from './queue.ts';
 import { ApiError } from './requests.ts';
 import { mergeHighlights } from './syncrules.ts';
 import { rangeBack, textOf, type Span } from './words.ts';
@@ -18,7 +18,7 @@ export interface MarksHost {
   /** The requests of `api.ts`. Each one waits in the queue if the server is not there. */
   add(docId: string, id: string, body: NewHighlight, replaces: string[]): Promise<Pick<Highlight, 'created_at' | 'updated_at'>>;
   /** `h` is the highlight as the user saw it. */
-  update(h: Highlight, change: { color?: string; tags?: string[]; range?: MarkRange }): Promise<Highlight>;
+  update(h: Highlight, change: MarkChange): Promise<Highlight>;
   remove(h: Highlight): Promise<unknown>;
   /** The highlights of a document that is closed by now. */
   load(docId: string): Promise<Highlight[]>;
@@ -147,7 +147,7 @@ export class Marks {
    * `page` is set for the pages of a PDF: the offsets are then into the text of that page, and only highlights there merge. In the text
    * of a PDF the page is only for the order and the label. Gives the highlight, or nothing if there is no text or it failed.
    */
-  async add(at: Span & { page?: number }, text: MarkText, feedText: boolean): Promise<Highlight | undefined> {
+  async add(at: Span & { page?: number }, text: MarkText, shown: ShownText): Promise<Highlight | undefined> {
     const page = at.page ?? null;
     const old = textMarksIn(this.all, at, { page, touching: true });
     const start = Math.min(at.start, ...old.map((h) => h.start_offset));
@@ -164,13 +164,13 @@ export class Marks {
       color: old[0]?.color,
       review: mergedReview(old),
       tags: [...new Set(old.flatMap((h) => h.tags))],
-      feed_text: feedText,
+      ...shown,
     };
     return this.make(body, old);
   }
 
-  addImage(image: string, at: number, text: string, feedText: boolean): Promise<Highlight | undefined> {
-    return this.make({ text, start_offset: at, end_offset: at, image, feed_text: feedText });
+  addImage(image: string, at: number, text: string, shown: ShownText): Promise<Highlight | undefined> {
+    return this.make({ text, start_offset: at, end_offset: at, image, ...shown });
   }
 
   /** `old`: the highlights that the new one takes the place of. */
@@ -265,16 +265,16 @@ export class Marks {
 
   // ------------------------------------------------------------ the range
 
-  /** Gives a highlight of text another range. `text` is the one that shows, and `pdf` says that it is that of a PDF. */
-  async setRange(h: Highlight, span: Span, text: Flat, pdf: boolean) {
+  /** Gives a highlight of text another range. `text` is the one that shows, `pdf` says that it is that of a PDF, and `rev` is its `content_rev`. */
+  async setRange(h: Highlight, span: Span, text: Flat, pdf: boolean, rev?: number) {
     const before = markRange(h);
     const range: MarkRange = { start_offset: span.start, end_offset: span.end, text: textOf(text, span), ...(pdf && { text_page: pageOfOffset(text, span.start) ?? undefined }) };
     // Without the nodes, because an undo can come much later.
-    const was = { text: text.text, breaks: text.breaks, pages: text.pages };
+    const was = { text: text.text, breaks: text.breaks, pages: text.pages, rev };
     this.hold(h.id);
     this.showRange(h.id, range);
     try {
-      const saved = await this.host.update(h, { range });
+      const saved = await this.host.update(h, { range, ...(rev !== undefined && { content_rev: rev }) });
       // An older server does not know the range, and leaves it out.
       if (saved.start_offset !== range.start_offset || saved.end_offset !== range.end_offset) throw new Error('This server cannot change a highlight yet.');
       this.patch(h.id, { updated_at: saved.updated_at });
@@ -291,7 +291,7 @@ export class Marks {
   }
 
   /** The document can be closed by now, or open again. Gives what to say, if not all of the old range came back. */
-  private async undoRange(id: string, before: MarkRange, text: Pick<Flat, 'text' | 'breaks' | 'pages'>): Promise<string | void> {
+  private async undoRange(id: string, before: MarkRange, text: Pick<Flat, 'text' | 'breaks' | 'pages'> & { rev?: number }): Promise<string | void> {
     const gone = 'This highlight is gone.';
     const list = this.closed ? await this.host.load(this.docId).catch((e) => (isStatus(e, 404) ? [] : Promise.reject(e))) : this.all;
     const now = list.find((h) => h.id === id);
@@ -302,7 +302,8 @@ export class Marks {
     const whole = span.start === before.start_offset && span.end === before.end_offset;
     const range: MarkRange = whole ? before : { start_offset: span.start, end_offset: span.end, text: textOf(text, span), ...(before.text_page && { text_page: pageOfOffset(text, span.start) ?? undefined }) };
     try {
-      await this.host.update(now, { range });
+      // Its offsets are into the text of then.
+      await this.host.update(now, { range, ...(text.rev !== undefined && { content_rev: text.rev }) });
     } catch (e) {
       if (isStatus(e, 404)) return gone;
       throw e;

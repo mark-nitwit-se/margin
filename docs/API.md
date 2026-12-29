@@ -188,7 +188,7 @@ curl 'https://margin.example.com/api/v1/documents?location=later&sort=oldest&lim
 - `shared_at` says when the public link of the document was made. It is null if there is none. The link itself is not in any answer here.
 - `summary`, `kind`, `language`, `problem` and `topics` are what a job wrote with an `organize` token, or the user. They are null, or an empty list, until then. See "Organize the library" for the values. **Show `summary` as text, never as HTML:** a program wrote it that read a page from a stranger, and it can have anything in it.
 - `found_title` is the title from before a token with the scope `organize` changed it. It is null if the title is not from a token.
-- `rev`, `content_rev`, `text_size` and `edited_fields` are for the apps of Margin. They may change or go away.
+- `rev`, `content_rev`, `replaced_rev`, `refetch`, `text_size` and `edited_fields` are for the apps of Margin. They may change or go away.
 
 ### `GET /api/v1/documents/{id}`
 

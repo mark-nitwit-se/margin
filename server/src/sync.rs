@@ -267,6 +267,8 @@ struct DocContent {
     id: String,
     /// The number of this content. The copy is current while the document has the same one.
     content_rev: i64,
+    /// As in the document. A client can have a newer text than its row and its highlights, and this says if they still belong together.
+    replaced_rev: Option<i64>,
     content_html: String,
     images: Vec<documents::DocImage>,
     /// Which text this is, as in the document: `done` is the full article of a feed item.
@@ -331,7 +333,7 @@ pub async fn content(State(state): State<AppState>, user: User, Json(body): Json
         });
     }
     let rows = sqlx::query(
-        "SELECT id, content_rev, CASE WHEN id = ANY ($3) THEN '' ELSE content_html END AS content_html, full_text, pdf_text, file_size, file_hash, category = 'pdf' AND (file_hash IS NOT NULL OR file_path IS NOT NULL) AS has_file
+        "SELECT id, content_rev, replaced_rev, CASE WHEN id = ANY ($3) THEN '' ELSE content_html END AS content_html, full_text, pdf_text, file_size, file_hash, category = 'pdf' AND (file_hash IS NOT NULL OR file_path IS NOT NULL) AS has_file
          FROM documents WHERE id = ANY ($1) AND user_id = $2 ORDER BY array_position($1, id)",
     )
     .bind(&ids)
@@ -346,6 +348,7 @@ pub async fn content(State(state): State<AppState>, user: User, Json(body): Json
             images: images.remove(&id).unwrap_or_default(),
             id,
             content_rev: r.try_get("content_rev")?,
+            replaced_rev: r.try_get("replaced_rev")?,
             content_html: r.try_get("content_html")?,
             full_text: r.try_get("full_text")?,
             pdf_text: r.try_get("pdf_text")?,

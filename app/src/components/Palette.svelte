@@ -52,6 +52,7 @@
     ...(app.openDocId && app.reader?.otherPdfView ? [{ label: { pages: 'Show the pages of the PDF', text: 'Show the text of the PDF' }[app.reader.otherPdfView], keys: app.keyOf('reading.pdfText'), run: () => app.reader?.otherPdfView && app.reader.showPdf(app.reader.otherPdfView) }] : []),
     ...(app.openDocId && app.reader?.canPrint ? [{ label: 'Print', keys: app.keyOf('reading.print') || PRINT_KEY, run: () => app.reader?.print() }] : []),
     ...(app.openDocId && app.reader?.canPrint === 'article' ? [{ label: 'Print without annotations', run: () => app.reader?.print(true) }] : []),
+    ...(app.openDocId && app.reader?.canFetchAgain ? [{ label: 'Fetch again', keys: app.keyOf('reading.fetchAgain'), run: () => app.reader?.fetchAgain() }] : []),
     ...(app.openDocId && current && !current.deleted_at ? [{ label: 'Share highlights…', keys: app.keyOf('reading.share'), run: () => app.openShare(current) }] : []),
     ...(app.openDocId && app.canDescribe(current)
       ? [

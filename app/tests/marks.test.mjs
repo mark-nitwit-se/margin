@@ -75,7 +75,7 @@ function setup(...list) {
 
 test('a new highlight is there before the answer, and takes only the times from it', async () => {
   const t = setup(mark('z', 'nine'));
-  const made = t.marks.add(words('two', 'three'), plain, true);
+  const made = t.marks.add(words('two', 'three'), plain, { feed_text: true });
   const [id] = t.seen.made;
   assert.equal(t.ids(), `${id} z`, 'in the order of the text');
   assert.deepEqual([t.open().doc, t.open().id, t.open().replaces, t.open().body], ['d', id, [], { text: 'two three', start_offset: 4, end_offset: 13, page: undefined, text_page: undefined, note: undefined, color: undefined, review: undefined, tags: [], feed_text: true }]);
@@ -97,7 +97,7 @@ test('a new highlight takes the place of those that it touches, with all that th
   const b = mark('b', 'five', 'six', { note: 'second', tags: ['y', 'z'], color: 'blue', review: 'often' });
   const t = setup(a, b, mark('c', 'nine'));
   t.now.drafts.b = 'second, not sent yet';
-  const made = t.marks.add(words('three', 'five'), plain, false);
+  const made = t.marks.add(words('three', 'five'), plain, { feed_text: false });
   const [id] = t.seen.made;
   assert.equal(t.ids(), `${id} c`);
   const { body, replaces } = t.open();
@@ -116,7 +116,7 @@ test('a new highlight takes the place of those that it touches, with all that th
 
 test('a merge in which one delete fails keeps both, and its draft', async () => {
   const t = setup(mark('a', 'two', 'two', { note: 'one' }), mark('b', 'five', 'five', { note: 'two' }));
-  const made = t.marks.add(words('two', 'five'), plain, false);
+  const made = t.marks.add(words('two', 'five'), plain, { feed_text: false });
   const [id] = t.seen.made;
   await t.ok();
   await t.end(REFUSED);
@@ -130,7 +130,7 @@ test('a merge in which one delete fails keeps both, and its draft', async () => 
 
 test('a merge with a highlight that another device deleted says nothing, and forgets its draft', async () => {
   const t = setup(mark('a', 'two'));
-  const made = t.marks.add(words('two', 'five'), plain, false);
+  const made = t.marks.add(words('two', 'five'), plain, { feed_text: false });
   await t.ok();
   await t.end(GONE);
   assert.equal((await made).id, t.ids());
@@ -140,7 +140,7 @@ test('a merge with a highlight that another device deleted says nothing, and for
 test('a new highlight that the server refuses goes away, and the old ones come back', async () => {
   const a = mark('a', 'two', 'two', { note: 'one' });
   const t = setup(a, mark('b', 'nine'));
-  const made = t.marks.add(words('two', 'five'), plain, false);
+  const made = t.marks.add(words('two', 'five'), plain, { feed_text: false });
   await t.end(REFUSED);
   assert.equal(await made, undefined);
   assert.deepEqual([t.ids(), t.of('a'), t.requests(), t.seen.errors, t.seen.old], ['a b', a, [], ['It broke.'], []]);
@@ -149,7 +149,7 @@ test('a new highlight that the server refuses goes away, and the old ones come b
 test('a new highlight in a text that the server has replaced asks for the new one, while the reader is open', async () => {
   for (const closed of [false, true]) {
     const t = setup();
-    const made = t.marks.add(words('two'), plain, true);
+    const made = t.marks.add(words('two'), plain, { feed_text: true });
     if (closed) t.marks.close();
     await t.end(OLD_TEXT);
     assert.equal(await made, undefined);
@@ -160,30 +160,30 @@ test('a new highlight in a text that the server has replaced asks for the new on
 test('a highlight of an image is left out of merges', async () => {
   const at = TEXT.indexOf('four');
   const t = setup(image('i', at));
-  t.marks.add(words('three', 'five'), plain, false);
+  t.marks.add(words('three', 'five'), plain, { feed_text: false });
   assert.deepEqual([t.open().replaces, t.open().body.note], [[], undefined]);
   assert.ok(t.of('i'));
   // And a new one for an image takes in nothing.
-  t.marks.addImage('https://example.com/b.png', at, 'Another', false);
+  t.marks.addImage('https://example.com/b.png', at, 'Another', { feed_text: false, content_rev: 7 });
   const { body, replaces } = t.open(1);
-  assert.deepEqual([body, replaces], [{ text: 'Another', start_offset: at, end_offset: at, image: 'https://example.com/b.png', feed_text: false }, []]);
+  assert.deepEqual([body, replaces], [{ text: 'Another', start_offset: at, end_offset: at, image: 'https://example.com/b.png', feed_text: false, content_rev: 7 }, []]);
   assert.equal(t.of(t.seen.made[1]).image, 'https://example.com/b.png');
 });
 
 test('the pages of a PDF and its text do not merge with each other', async () => {
   const t = setup(mark('page', 'two', 'three', { page: 2 }), mark('text', 'two', 'three', { text_page: 2 }));
-  t.marks.add({ ...words('three', 'four'), page: 2 }, plain, false);
+  t.marks.add({ ...words('three', 'four'), page: 2 }, plain, { feed_text: false });
   assert.deepEqual([t.open().replaces, t.open().body.page], [['page'], 2]);
-  t.marks.add({ ...words('three', 'four'), page: 3 }, plain, false);
+  t.marks.add({ ...words('three', 'four'), page: 3 }, plain, { feed_text: false });
   assert.deepEqual(t.open(1).replaces, []);
-  t.marks.add(words('three', 'four'), { ...plain, pageOf: () => 2 }, false);
+  t.marks.add(words('three', 'four'), { ...plain, pageOf: () => 2 }, { feed_text: false });
   assert.deepEqual([t.open(2).replaces, t.open(2).body.page, t.open(2).body.text_page], [['text'], undefined, 2]);
 });
 
 test('the user deletes a new highlight before its request has an answer', async () => {
   // In the app the delete goes out after the answer to the first request (`order.ts`).
   const t = setup(mark('b', 'nine'));
-  const made = t.marks.add(words('two'), plain, false);
+  const made = t.marks.add(words('two'), plain, { feed_text: false });
   const [id] = t.seen.made;
   t.marks.remove(t.of(id));
   assert.equal(t.ids(), 'b');
@@ -197,7 +197,7 @@ test('the user deletes a new highlight before its request has an answer', async 
 
   // Refused: there is nothing to delete. Only what the new one replaced comes back.
   const u = setup(mark('a', 'two'));
-  const refused = u.marks.add(words('two', 'three'), plain, false);
+  const refused = u.marks.add(words('two', 'three'), plain, { feed_text: false });
   const [gone] = u.seen.made;
   u.marks.remove(u.of(gone));
   assert.equal(u.ids(), '');
@@ -212,8 +212,8 @@ test('a second merge takes in a new highlight before its request has an answer',
   const a = mark('a', 'two', 'two', { note: 'one' });
   const before = Date.now();
   const t = setup(a);
-  const first = t.marks.add(words('two', 'three'), plain, false);
-  const second = t.marks.add(words('three', 'five'), plain, false);
+  const first = t.marks.add(words('two', 'three'), plain, { feed_text: false });
+  const second = t.marks.add(words('three', 'five'), plain, { feed_text: false });
   const [x, y] = t.seen.made;
   assert.deepEqual([t.ids(), t.open(1).replaces, t.open(1).body.text, t.open(1).body.note], [y, [x], 'two three four five', 'one']);
   await t.ok();
@@ -233,8 +233,8 @@ test('a second merge takes in a new highlight before its request has an answer',
 
 test('a second merge goes on if the first one is refused', async () => {
   const t = setup(mark('a', 'two', 'two', { note: 'one' }));
-  const first = t.marks.add(words('two', 'three'), plain, false);
-  const second = t.marks.add(words('three', 'five'), plain, false);
+  const first = t.marks.add(words('two', 'three'), plain, { feed_text: false });
+  const second = t.marks.add(words('three', 'five'), plain, { feed_text: false });
   const [x, y] = t.seen.made;
   await t.end(REFUSED);
   assert.equal(await first, undefined);
@@ -247,8 +247,8 @@ test('a second merge goes on if the first one is refused', async () => {
 
   // Both are refused: the first one was never on the server, so it does not come back.
   const u = setup(mark('a', 'two'));
-  u.marks.add(words('two', 'three'), plain, false);
-  u.marks.add(words('three', 'five'), plain, false);
+  u.marks.add(words('two', 'three'), plain, { feed_text: false });
+  u.marks.add(words('three', 'five'), plain, { feed_text: false });
   await u.end(REFUSED);
   await u.end(REFUSED);
   assert.equal(u.ids(), 'a');
@@ -256,7 +256,7 @@ test('a second merge goes on if the first one is refused', async () => {
 
 test('a new highlight whose answer was lost is one like the others as soon as a list has it', async () => {
   const t = setup();
-  t.marks.add(words('two'), plain, false);
+  t.marks.add(words('two'), plain, { feed_text: false });
   const [id] = t.seen.made;
   await t.end(new ApiError(0, 'The server did not answer. The change may have arrived.'));
   assert.equal(t.ids(), '');
@@ -277,7 +277,7 @@ test('a list from before a change does not take it back', async () => {
   const before = Date.now();
   t.marks.remove(a);
   t.marks.patch('b', { note: 'new' });
-  const made = t.marks.add(words('five'), plain, false);
+  const made = t.marks.add(words('five'), plain, { feed_text: false });
   const [id] = t.seen.made;
   const other = mark('other', 'seven');
   t.marks.take([a, b, c, other], before);
@@ -439,6 +439,17 @@ test('a range that the server refuses goes back, unless it is another one by now
   assert.equal(t.of('a').text, 'two three four five');
 });
 
+test('a new range says which text it is in, and its undo too', async () => {
+  const t = setup(mark('a', 'two'));
+  t.marks.setRange(t.of('a'), words('two', 'four'), flat, false, 7);
+  assert.equal(t.open().change.content_rev, 7);
+  await t.ok();
+  assert.ok(!('content_rev' in t.of('a')));
+  t.seen.undo[0].run();
+  // The document can have a new version by then, and the old range means nothing in it.
+  assert.equal(t.open().change.content_rev, 7);
+});
+
 test('a server that leaves the range out counts as a refusal', async () => {
   const t = setup(mark('a', 'two'));
   t.marks.setRange(t.of('a'), words('two', 'four'), flat, false);
@@ -531,7 +542,7 @@ test('an undo says what did not come back', async () => {
 
 test('a change goes to its end after the reader closed, without anything for the screen', async () => {
   const t = setup(mark('a', 'two'), mark('b', 'nine'));
-  const made = t.marks.add(words('two', 'four'), plain, false);
+  const made = t.marks.add(words('two', 'four'), plain, { feed_text: false });
   t.marks.setTags(t.of('b'), ['x']);
   await t.settle();
   t.marks.close();
@@ -585,7 +596,7 @@ test('offline, what shows is what the queue gives with the rows of the last sync
     const { highlights } = apply({ documents: [], highlights: rows, feeds: [], views: [] }, copy.queue);
     assert.deepEqual(shown.map(plainRow).sort(byId), highlights.map(plainRow).sort(byId));
   };
-  const merged = await marks.add(words('two', 'three'), plain, false);
+  const merged = await marks.add(words('two', 'three'), plain, { feed_text: false });
   same();
   await marks.setColor(marks.find('b'), 'pink');
   marks.setTags(marks.find(merged.id), ['x', 'y']);

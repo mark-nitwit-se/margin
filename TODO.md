@@ -115,7 +115,7 @@ What can lose something of the user, leak something, or stop the server for ever
 - [ ] Confirm the licence. The Cargo files say `AGPL-3.0-or-later`; there is no LICENSE file yet.
 - [ ] Turn on private vulnerability reporting for the repository on GitHub (Settings, Advanced Security). `SECURITY.md` sends people there.
 - [ ] More tests of the screens. `app/e2e` has the main ways through the app in Chromium at one size: the first account, saving, a highlight with its note, moving, offline, a PDF, a dialog and the palette. Nothing tests the phone layout, the pages of the paged layouts, reading aloud, feeds, settings, Organize or another browser.
-- [ ] The random sequences of the queue (`queue-model.mjs`, also against the real server) have no notes, no progress, no text of a feed item that was replaced (`feed_text`) and no change of another device in between.
+- [ ] The random sequences of the queue (`queue-model.mjs`, also against the real server) have no notes, no progress, no text that was replaced (`feed_text`, and `content_rev` after "Fetch again") and no change of another device in between.
 - [ ] Publish the image for real, so that nobody has to build it. `.github/workflows/image.yml` builds it for amd64 and arm64, by hand or for a tag `v*`, and has not run yet. Left: a first run, the visibility of the package (public cannot be undone), `docker-compose.yml` with the published image as its default, a signature, and a release process (version numbers, notes, and tests that passed before a tag publishes).
 
 ## Features

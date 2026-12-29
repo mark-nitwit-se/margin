@@ -32,6 +32,18 @@ export interface NewHighlight {
   /** How often the daily review shows it. */
   review?: Frequency;
   feed_text?: boolean;
+  content_rev?: number;
+}
+
+/**
+ * Which text the reader shows, for a change that means nothing in another one. The server refuses an offset and leaves out a reading
+ * progress if another text has taken its place since then.
+ */
+export interface ShownText {
+  /** The text of a feed item, and not its full article. */
+  feed_text: boolean;
+  /** `content_rev` of the document whose text it is. Missing with a server from before it. */
+  content_rev?: number;
 }
 
 /** The row of a new highlight, from the time when the user made it until the one of the server is here. */
@@ -60,8 +72,17 @@ export interface MarkRange {
   text_page?: number;
 }
 
+/** What the user changes in a highlight. `content_rev` goes with the range, as in `ShownText`. */
+export interface MarkChange {
+  color?: string;
+  tags?: string[];
+  range?: MarkRange;
+  content_rev?: number;
+  review?: Frequency;
+}
+
 /** A highlight with a change of the user in it. A range without a page of the PDF text takes the page away. */
-export const rowOfChanged = (h: Highlight, { range, review, ...values }: { color?: string; tags?: string[]; range?: MarkRange; review?: Frequency }, at: string): Highlight => ({
+export const rowOfChanged = (h: Highlight, { range, review, content_rev: _, ...values }: MarkChange, at: string): Highlight => ({
   ...h,
   ...values,
   ...(review && { review: storedReview(review) }),
@@ -103,8 +124,11 @@ export type Change =
   | { kind: 'seen'; target: ''; ids: string[]; seen: boolean }
   /** `replaces`: the highlights that it was merged from. They are deleted by changes of their own, but only if this one works. */
   | { kind: 'highlight'; target: string; doc: string; body: NewHighlight; replaces?: string[] }
-  /** `from`, `fromRange` and `fromReview` are what the user saw. Those of the range and the review are missing in a queue of an older version. */
-  | { kind: 'mark'; target: string; doc: string; quote: string; color?: string; from?: string; add: string[]; remove: string[]; range?: MarkRange; fromRange?: MarkRange; review?: Frequency; fromReview?: Frequency }
+  /**
+   * `from`, `fromRange` and `fromReview` are what the user saw. Those of the range and the review are missing in a queue of an older version.
+   * `content_rev` is that of the text that `range` is about.
+   */
+  | { kind: 'mark'; target: string; doc: string; quote: string; color?: string; from?: string; add: string[]; remove: string[]; range?: MarkRange; fromRange?: MarkRange; content_rev?: number; review?: Frequency; fromReview?: Frequency }
   | { kind: 'unmark'; target: string; doc: string };
 
 export type Queued = Change & {
@@ -328,7 +352,7 @@ function join(queue: Queued[], change: Change, more: More): Queued[] {
       if (queue.some((e) => e.kind === 'unmark' && e.target === change.target)) return queue;
       const made = queue.find((e) => e.kind === 'highlight' && e.target === change.target);
       if (made?.kind === 'highlight' && !made.tried && !more.tried) {
-        const body = { ...made.body, ...(change.color !== undefined && { color: change.color }), tags: applyTags(made.body.tags ?? [], change), ...(change.review !== undefined && { review: change.review }), ...(change.range && { text_page: undefined, ...change.range }) };
+        const body = { ...made.body, ...(change.color !== undefined && { color: change.color }), tags: applyTags(made.body.tags ?? [], change), ...(change.review !== undefined && { review: change.review }), ...(change.range && { text_page: undefined, ...change.range, ...(change.content_rev !== undefined && { content_rev: change.content_rev }) }) };
         // A new id, because another tab can be about to send the entry as it was.
         return queue.map((e) => (e === made ? { ...made, body, id: more.id } : e));
       }
@@ -338,11 +362,13 @@ function join(queue: Queued[], change: Change, more: More): Queued[] {
       if (open && next.color === next.from) next.color = undefined;
       const range = change.range ?? old?.range;
       const fromRange = old?.fromRange ?? change.fromRange;
+      const content_rev = change.range ? change.content_rev : old?.content_rev;
       // The words of the highlight before all of this, so that the user knows which one it is.
       if (old?.range) next.quote = old.quote;
       delete next.range;
       delete next.fromRange;
-      if (range && !(open && sameRange(range, fromRange))) Object.assign(next, { range, fromRange });
+      delete next.content_rev;
+      if (range && !(open && sameRange(range, fromRange))) Object.assign(next, { range, fromRange, ...(content_rev !== undefined && { content_rev }) });
       const review = change.review ?? old?.review;
       const fromReview = old?.fromReview ?? change.fromReview;
       delete next.review;
@@ -563,7 +589,7 @@ export function requestsOf(e: Queued): QueueRequest[] {
     case 'highlight':
       return [{ method: 'POST', path: `/documents/${e.doc}/highlights`, body: { ...e.body, id: e.target } }];
     case 'mark':
-      return [{ method: 'PATCH', path: `/highlights/${e.target}`, body: { color: e.color, add_tags: e.add, remove_tags: e.remove, ...(e.review && { review: e.review }), ...e.range } }];
+      return [{ method: 'PATCH', path: `/highlights/${e.target}`, body: { color: e.color, add_tags: e.add, remove_tags: e.remove, ...(e.review && { review: e.review }), ...e.range, ...(e.range && e.content_rev !== undefined && { content_rev: e.content_rev }) } }];
     case 'unmark':
       return [{ method: 'DELETE', path: `/highlights/${e.target}` }];
   }

@@ -2,11 +2,12 @@ import { connection } from './connection.svelte';
 import { copy, NotHere } from './copy';
 import { PDF } from './files';
 import { NOT_YET, Order, type Flush } from './order';
-import { frequencyOf, inScope, metadataProblem, markRange, rowOfChanged, rowOfNew, scopeOfBulk, scopeOfList, tagChange, waiting, type Change, type NewHighlight, type QueueRequest, type Scope } from './queue';
+import { frequencyOf, inScope, metadataProblem, markRange, rowOfChanged, rowOfNew, scopeOfBulk, scopeOfList, tagChange, waiting, type Change, type MarkChange, type NewHighlight, type QueueRequest, type Scope, type ShownText } from './queue';
+import type { NewPlace } from './movemarks';
 import { ApiError, isAnswer, OfflineError, Requests } from './requests';
 import { shareLink, type SharePreview } from './shares';
 import type {
-  AccountLink, ApiToken, Counts, Device, Digest, Doc, ExportCounts, ExportKind, Feed, FullText, Highlight, ImportRecord, ImportSummary, Invite, ListParams, Location, LogEntry, Metadata, NewLink, Organized, OrganizeDone, PdfText, Person, Review, ReviewItem, Role, SavedView, ServerStatus, Settings, SignedIn, SyncAnswer, SyncContent, Tag, TokenScope, Topic, User,
+  AccountLink, ApiToken, Counts, Device, Digest, Doc, ExportCounts, ExportKind, Feed, FullText, Highlight, ImportRecord, ImportSummary, Invite, ListParams, Location, LogEntry, Metadata, NewLink, NewVersion, Organized, OrganizeDone, PdfText, Person, Review, ReviewItem, Role, SavedView, ServerStatus, Settings, SignedIn, SyncAnswer, SyncContent, Tag, TokenScope, Topic, User,
 } from './types';
 
 export type { ListParams };
@@ -243,26 +244,26 @@ export const api = {
   /**
    * Offline, the copy keeps the progress, and the next sync sends it. `furthest` is how far the user read, as far as this call
    * knows: the server keeps the highest one, and 0 changes nothing. `feed_text`: the reader shows the text of a feed item, not its
-   * full article. The server then ignores a progress that is about the wrong text.
+   * full article. The server then ignores a progress that is about the wrong text, and so it does with `content_rev`.
    */
-  async saveProgress(id: string, place: number, furthest: number, feed_text: boolean) {
+  async saveProgress(id: string, place: number, furthest: number, text: ShownText) {
     try {
       if (connection.offline) throw new OfflineError();
-      const saved = await requests.send<Doc>('PATCH', `/documents/${id}`, { reading_progress: place, furthest_progress: furthest, feed_text });
-      copy.progressSaved(id, feed_text, saved).catch(() => {});
+      const saved = await requests.send<Doc>('PATCH', `/documents/${id}`, { reading_progress: place, furthest_progress: furthest, ...text });
+      copy.progressSaved(id, text, saved).catch(() => {});
     } catch (e) {
       if (isAnswer(e)) throw e;
-      await copy.keepProgress(id, place, furthest, feed_text);
+      await copy.keepProgress(id, place, furthest, text);
     }
   },
   /** Makes this place the furthest one. It cannot wait: later it could undo what the user read on another device. */
-  async setFurthest(id: string, place: number, feed_text: boolean) {
-    const saved = await change<Doc>('PATCH', `/documents/${id}`, { reading_progress: place, furthest_here: true, feed_text });
+  async setFurthest(id: string, place: number, text: ShownText) {
+    const saved = await change<Doc>('PATCH', `/documents/${id}`, { reading_progress: place, furthest_here: true, ...text });
     await copy.furthestSet(saved).catch(() => {});
     return saved;
   },
   /** Sends the progress from the time without a connection. */
-  sendProgress: (id: string, progress: Partial<Pick<Doc, 'reading_progress' | 'furthest_progress'>>, feed_text: boolean) => requests.sendWhileThere<Doc>('PATCH', `/documents/${id}`, { ...progress, feed_text }),
+  sendProgress: (id: string, progress: Partial<Pick<Doc, 'reading_progress' | 'furthest_progress'>>, { feed_text, content_rev }: ShownText) => requests.sendWhileThere<Doc>('PATCH', `/documents/${id}`, { ...progress, feed_text, content_rev }),
   /** To the Trash. */
   /** Null while the change waits on this device. */
   trash: (id: string) => canWait<{ shared?: boolean } | null>({ kind: 'trash', target: id, trashed: true }, (signal) => change('DELETE', `/documents/${id}`, undefined, signal), () => null),
@@ -270,6 +271,24 @@ export const api = {
   remove: (id: string) => after({ ids: [id] }, () => change<unknown>('DELETE', `/documents/${id}?permanent=true`)),
   restore: (id: string) => canWait<Doc | null>({ kind: 'trash', target: id, trashed: false }, (signal) => change('POST', `/documents/${id}/restore`, undefined, signal), () => null),
   retry: (id: string) => change<Doc>('POST', `/documents/${id}/retry`),
+  /** Fetches the page of an article again. The new version waits on the server, and `refetch` of the document says how far it is. */
+  fetchAgain: (id: string) => change<Doc>('POST', `/documents/${id}/refetch`),
+  /** Only the server has it. */
+  newVersion: (id: string) => read<NewVersion>(`/documents/${id}/refetch`),
+  /**
+   * Puts the new version in the place of the text. `highlights` are all of the document, at their new places, so what waits of them goes
+   * first: the server compares the list.
+   */
+  keepVersion: async (id: string, version: string, highlights: NewPlace[]) => {
+    const doc = await after({ kinds: ['highlight', 'mark', 'unmark'], ids: [id] }, () => change<Doc>('POST', `/documents/${id}/refetch/keep`, { version, highlights }));
+    copy.loaded(doc);
+    return copy.holds ? copy.withChanges(doc) : doc;
+  },
+  /**
+   * Stays with the old text. `version` is the one that the user saw: the server refuses if there is another one now. Without it, a fetch
+   * that still runs or that failed goes away.
+   */
+  dropVersion: (id: string, version?: string) => change<Doc>('DELETE', `/documents/${id}/refetch` + qs({ version })),
   /** Asks for the full article of a feed item, if nobody did yet, and says how far that is. `retry` asks again after a failure. */
   fullText: async (id: string, retry = false) => {
     // The reader asks by itself, so there is nothing to tell the user.
@@ -345,12 +364,13 @@ export const api = {
       () => rowOfNew(id, docId, body, new Date().toISOString()),
     ),
   /** `h` is the highlight as the user saw it. */
-  updateHighlight: (h: Highlight, set: Parameters<typeof rowOfChanged>[1]) => {
+  updateHighlight: (h: Highlight, set: MarkChange) => {
     const { color, tags, range, review } = set;
+    const content_rev = range && set.content_rev;
     const { add, remove } = tags ? tagChange(h.tags, tags) : { add: [], remove: [] };
     return canWait<Highlight>(
-      { kind: 'mark', target: h.id, doc: h.doc_id, quote: h.text, color, from: h.color, add, remove, ...(range && { range, fromRange: markRange(h) }), ...(review && { review, fromReview: frequencyOf(h) }) },
-      (signal) => change('PATCH', `/highlights/${h.id}`, { color, add_tags: add, remove_tags: remove, review, ...range }, signal),
+      { kind: 'mark', target: h.id, doc: h.doc_id, quote: h.text, color, from: h.color, add, remove, ...(range && { range, fromRange: markRange(h), content_rev }), ...(review && { review, fromReview: frequencyOf(h) }) },
+      (signal) => change('PATCH', `/highlights/${h.id}`, { color, add_tags: add, remove_tags: remove, review, ...range, content_rev }, signal),
       () => rowOfChanged(h, set, new Date().toISOString()),
     );
   },

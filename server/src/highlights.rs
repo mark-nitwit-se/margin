@@ -4,7 +4,7 @@ use crate::auth::{Caller, User, UserId};
 use crate::documents::lock_doc;
 use crate::error::{found, ApiResult, AppError};
 use crate::lists::time_param;
-use crate::{db, parser, AppState};
+use crate::{db, parser, refetch, AppState};
 use axum::extract::{Path, Query, State};
 use axum::Json;
 use serde::{Deserialize, Serialize};
@@ -175,6 +175,13 @@ pub(crate) struct HighlightBody {
     /// The client shows the text of the feed. If the full page has replaced that text, the offsets are wrong.
     #[serde(default)]
     feed_text: bool,
+    /// The `content_rev` of the text that the client shows. If a new version has replaced that text (refetch.rs), the offsets are wrong.
+    content_rev: Option<i64>,
+}
+
+/// For offsets into a text that is not there any more.
+fn other_text() -> AppError {
+    AppError::conflict("A new version has replaced the text of this article. Select the text again.")
 }
 
 /// The longest address of an image that can be highlighted, in bytes.
@@ -252,6 +259,9 @@ pub(crate) async fn create_highlight(
             return Err(AppError::conflict("The full article has replaced this text. Select the text again."));
         }
     }
+    if refetch::is_replaced(&mut tx, &user.id, &doc_id, body.content_rev).await? {
+        return Err(other_text());
+    }
     if body.page.is_none() {
         let range = TextRange {
             start: body.start_offset,
@@ -299,7 +309,7 @@ pub(crate) async fn create_highlight(
 const NO_PDF_IMAGES: &str = "An image in a PDF cannot be highlighted.";
 
 /// What every highlight of text needs, before anything is looked up.
-fn check_range(start: i64, end: i64, text: &str) -> ApiResult<()> {
+pub fn check_range(start: i64, end: i64, text: &str) -> ApiResult<()> {
     if start < 0 {
         return Err(AppError::bad_request("start_offset must be 0 or more"));
     }
@@ -369,6 +379,8 @@ pub(crate) struct HighlightPatch {
     text: Option<String>,
     /// Goes with the range: the page where it begins now, for the text view of a PDF. Without it, that page is not known any more.
     text_page: Option<i64>,
+    /// Goes with the range too: as in `HighlightBody`.
+    content_rev: Option<i64>,
     /// How often the daily review shows it: often | normal | rarely | never.
     review: Option<String>,
 }
@@ -402,6 +414,9 @@ pub(crate) async fn update_highlight(
         }
         if highlight.image.is_some() {
             return Err(AppError::bad_request("a highlight of an image has no text"));
+        }
+        if refetch::is_replaced(&mut tx, &user.id, &highlight.doc_id, body.content_rev).await? {
+            return Err(other_text());
         }
         let range = TextRange { start: *start, end: *end, text, text_page: body.text_page, image: false };
         check_text_offsets(&mut tx, &user.id, &highlight.doc_id, range).await?;

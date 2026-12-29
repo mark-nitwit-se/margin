@@ -5,7 +5,7 @@ use crate::auth::{Caller, User, UserId};
 use crate::blobs::remove_files;
 use crate::db::time;
 use crate::error::{found, ApiResult, AppError};
-use crate::{blobs, db, full_text, import, jobs, organize, shares, AppState};
+use crate::{blobs, db, full_text, import, jobs, organize, refetch, shares, AppState};
 use axum::body::Body;
 use axum::extract::{Path, Query, State};
 use axum::http::header;
@@ -60,6 +60,8 @@ pub struct Doc {
     text_size: Option<i64>,
     /// When its public link was made, or null if it has none. See shares.rs.
     shared_at: Option<String>,
+    /// How far a new version of an article is that the user asked for: pending | ready | failed, or null if there is none. See refetch.rs.
+    refetch: Option<String>,
     /// These five are from a job outside the server, or from the user. See organize.rs. The summary is plain text, never HTML.
     summary: Option<String>,
     kind: Option<String>,
@@ -76,6 +78,10 @@ pub struct Doc {
     /// The number of the last change, and of the last change of the content. See sync.rs.
     rev: i64,
     content_rev: i64,
+    /// The `content_rev` that a new version of the article got when it took the place of the text (refetch.rs), or null. A client that has
+    /// something from before it, such as a highlight, has offsets into another text. `content_rev` alone does not say that: copies of
+    /// images raise it too.
+    replaced_rev: Option<i64>,
 }
 
 /// The copy of an image. `url` is the address in the `src` of the stored HTML.
@@ -95,8 +101,9 @@ pub const SELECT_DOC: &str = "SELECT d.id, d.url, d.read_from, d.title, d.author
     d.status, d.error, d.full_text, d.pdf_text,
     CASE WHEN d.category = 'pdf' THEN octet_length(d.content_html)::bigint END AS text_size,
     (SELECT s.created_at FROM shares s WHERE s.doc_id = d.id AND s.user_id = d.user_id) AS shared_at,
+    (SELECT r.state FROM refetches r WHERE r.doc_id = d.id AND r.user_id = d.user_id) AS refetch,
     d.summary, d.kind, d.language, d.problem, ARRAY(SELECT name FROM doc_topics t WHERE t.doc_id = d.id AND t.user_id = d.user_id ORDER BY name COLLATE \"C\") AS topics,
-    d.found_title, d.rev, d.content_rev
+    d.found_title, d.rev, d.content_rev, d.replaced_rev
     FROM documents d";
 
 pub fn row_to_doc(r: &PgRow) -> sqlx::Result<Doc> {
@@ -135,6 +142,7 @@ pub fn row_to_doc(r: &PgRow) -> sqlx::Result<Doc> {
         pdf_text: r.try_get("pdf_text")?,
         text_size: r.try_get("text_size")?,
         shared_at: time(r, "shared_at")?,
+        refetch: r.try_get("refetch")?,
         summary: r.try_get("summary")?,
         kind: r.try_get("kind")?,
         language: r.try_get("language")?,
@@ -145,6 +153,7 @@ pub fn row_to_doc(r: &PgRow) -> sqlx::Result<Doc> {
         images: None,
         rev: r.try_get("rev")?,
         content_rev: r.try_get("content_rev")?,
+        replaced_rev: r.try_get("replaced_rev")?,
     })
 }
 
@@ -355,6 +364,8 @@ pub(crate) struct UpdateBody {
     /// `furthest_progress` are about a different text, and are left out.
     #[serde(default)]
     feed_text: bool,
+    /// The `content_rev` of the text that the client shows. If a new version has replaced that text, the two places are left out too.
+    content_rev: Option<i64>,
 }
 
 /// A change of one metadata column. `value` is clean.
@@ -482,6 +493,7 @@ pub(crate) async fn update_document(
     let now = db::now();
     let mut tx = db::change(&state, &user.id).await?;
     lock_doc(&mut tx, &user.id, &id).await?;
+    let other_text = refetch::is_replaced(&mut tx, &user.id, &id, body.content_rev).await?;
     let before: String = sqlx::query_scalar("SELECT location FROM documents WHERE id = $1 AND user_id = $2")
         .bind(&id)
         .bind(&user.id)
@@ -491,8 +503,8 @@ pub(crate) async fn update_document(
         "UPDATE documents SET
             location = coalesce($2, location),
             seen = coalesce($3, seen OR $2 IS NOT NULL),
-            reading_progress = CASE WHEN $10 AND full_text = 'done' THEN reading_progress ELSE coalesce($4, reading_progress) END,
-            furthest_progress = CASE WHEN $10 AND full_text = 'done' THEN furthest_progress
+            reading_progress = CASE WHEN $13 OR ($10 AND full_text = 'done') THEN reading_progress ELSE coalesce($4, reading_progress) END,
+            furthest_progress = CASE WHEN $13 OR ($10 AND full_text = 'done') THEN furthest_progress
                 WHEN $12 THEN coalesce($4, reading_progress)
                 ELSE greatest(furthest_progress, coalesce($11, $4)) END,
             note = CASE WHEN $5 THEN $6 ELSE note END,
@@ -512,6 +524,7 @@ pub(crate) async fn update_document(
     .bind(body.feed_text)
     .bind(body.furthest_progress.map(|p| p.clamp(0.0, 1.0)))
     .bind(body.furthest_here)
+    .bind(other_text)
     .execute(&mut *tx)
     .await?;
     store_edits(&mut tx, &user.id, &id, &edits).await?;

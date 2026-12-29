@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { errorText, isNoAnswer } from '../src/lib/answers.ts';
 import { patchLibrary } from '../src/lib/lists.ts';
-import { afterSave, afterSync, applyPage, extendLease, furthestHere, furthestOf, keepReading, isNews, mayWrite, mergeDocument, mergeHighlights, needsAll, planContent, progressToSend, pull, sendProgress, showReading, Superseded, takeLease } from '../src/lib/syncrules.ts';
+import { afterSave, afterSync, applyPage, extendLease, furthestHere, furthestOf, isBeforeText, keepReading, isNews, mayWrite, mergeDocument, mergeHighlights, needsAll, planContent, progressToSend, pull, sendProgress, showReading, Superseded, takeLease } from '../src/lib/syncrules.ts';
 
 /** The store of `local.ts`, in memory. A `write` that throws changes nothing. */
 class Memory {
@@ -284,6 +284,11 @@ test('the furthest place from the time without a connection', () => {
   assert.equal(keepReading({ progress: 0.6, base: 0.3, feed_text: false }, now(0.1, 0), 0).furthest, 0.6);
   // The full article came between: a place in the text of the feed means nothing in it.
   assert.deepEqual(keepReading({ progress: 0.9, furthest: 1, base: 0.7, feed_text: true }, now(0.1, 0.1), 0), { progress: 0.1, furthest: 0.1, base: 0, feed_text: false });
+  // The same for a new version of an article. The number stays with the place, so that the server knows it too.
+  const old = keepReading(undefined, { ...now(0.9, 0.9), content_rev: 7 }, 0.3);
+  assert.equal(old.content_rev, 7);
+  assert.deepEqual(keepReading(old, { ...now(0.1, 0.1), content_rev: 9 }, 0), { progress: 0.1, furthest: 0.1, base: 0, feed_text: false, content_rev: 9 });
+  assert.equal(afterSave(old, false, at(0.1, 0.1)).content_rev, 7);
 });
 
 test('a save that gets through before the sync does not lose the furthest place', () => {
@@ -323,6 +328,22 @@ test('a progress that waits shows on the row', () => {
   assert.equal(furthestHere(row, null), 0);
   assert.equal(furthestHere(row, { progress: 0.2, furthest: 0.4, base: 0.3, feed_text: false }), 0.4);
   assert.equal(furthestHere({ ...item, full_text: 'done' }, waits), 0);
+  // A new version of the article took the place of the text at 9. Only that counts, and not a copy of an image, which moves `content_rev`.
+  const old = { progress: 0.9, furthest: 0.9, base: 0.3, feed_text: false, content_rev: 7 };
+  assert.deepEqual(shown(old, { ...row, content_rev: 9, replaced_rev: 9 }), [0.3, 0.5]);
+  assert.equal(furthestHere({ ...row, content_rev: 9, replaced_rev: 9 }, old), 0);
+  assert.deepEqual(shown(old, { ...row, content_rev: 9, replaced_rev: null }), [0.9, 0.9]);
+  assert.deepEqual(shown({ ...old, content_rev: 9 }, { ...row, content_rev: 11, replaced_rev: 9 }), [0.9, 0.9]);
+});
+
+test('what is from before a new version of an article', () => {
+  // A text on this device, and a row with highlights that a sync brought before or after it.
+  assert.equal(isBeforeText({ content_rev: 7 }, { replaced_rev: 9 }), true);
+  assert.equal(isBeforeText({ content_rev: 9 }, { replaced_rev: 9 }), false);
+  assert.equal(isBeforeText({ content_rev: 7 }, { replaced_rev: null }), false, 'only images came');
+  assert.equal(isBeforeText({ content_rev: 7 }, {}), false, 'stored before there were new versions');
+  assert.equal(isBeforeText({ content_rev: 7 }, null), false);
+  assert.equal(isBeforeText({}, { replaced_rev: 9 }), false, 'nobody knows');
 });
 
 test('highlights of an answer do not undo what the user just did', () => {
@@ -417,8 +438,8 @@ test('an old answer does not take back a change', () => {
   const shown = { rev: 5, content_rev: 1, tags: ['new'], content_html: 'x', status: 'ready' };
   assert.equal(mergeDocument(shown, { ...shown, rev: 4, tags: [] }), shown);
   assert.deepEqual(mergeDocument(shown, { ...shown, rev: 6, tags: ['theirs'] }).tags, ['theirs']);
-  const merged = mergeDocument(shown, { ...shown, rev: 4, tags: [], content_rev: 3, content_html: 'y' });
-  assert.deepEqual([merged.rev, merged.tags, merged.content_html, merged.content_rev], [5, ['new'], 'y', 3]);
+  const merged = mergeDocument(shown, { ...shown, rev: 4, tags: [], content_rev: 3, replaced_rev: 3, content_html: 'y' });
+  assert.deepEqual([merged.rev, merged.tags, merged.content_html, merged.content_rev, merged.replaced_rev], [5, ['new'], 'y', 3, 3]);
 });
 
 test('which changes of a sync the lists do not have yet', () => {

@@ -9,15 +9,17 @@ const page = (title, name) =>
 const FEED = (address) => `<rss version="2.0"><channel><title>Harbour news</title><link>${address}/</link><description>D</description>
   ${[1, 2, 3].map((n) => `<item><title>News ${n}</title><link>${address}/news/${n}</link><description>Short text of news ${n}.</description><pubDate>Thu, 0${n} Jan 2026 10:00:00 GMT</pubDate></item>`).join('')}</channel></rss>`;
 
-/** A site with two articles and a feed. */
+/** A site with two articles, one that has more text the second time, and a feed. */
 export async function startSite() {
+  let visits = 0;
   const site = createServer((req, res) => {
     const answer = {
       '/harbour': ['text/html', page('The quiet harbour', 'harbour')],
       '/lighthouse': ['text/html', page('The old lighthouse', 'lighthouse')],
+      '/longer': ['text/html', () => page(visits++ ? 'The longer story' : 'The story', 'harbour').replace('<p>', visits > 1 ? '<p>This was not there before, and the quiet harbour is in it too. It is one more paragraph at the beginning of the story.</p><p>' : '<p>')],
       '/feed.xml': ['application/rss+xml', FEED(`http://${req.headers.host}`)],
     }[req.url];
-    res.writeHead(answer ? 200 : 404, { 'Content-Type': `${answer?.[0] ?? 'text/plain'}; charset=utf-8` }).end(answer?.[1] ?? 'not found');
+    res.writeHead(answer ? 200 : 404, { 'Content-Type': `${answer?.[0] ?? 'text/plain'}; charset=utf-8` }).end(typeof answer?.[1] === 'function' ? answer[1]() : (answer?.[1] ?? 'not found'));
   });
   site.listen(0, '127.0.0.1');
   await once(site, 'listening');

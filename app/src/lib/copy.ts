@@ -3,8 +3,8 @@ import { carried, orphans, unsaved, type Draft } from './drafts.ts';
 import { fileKey, getFile, isCurrent, PDF, type Content } from './files.ts';
 import * as lists from './lists.ts';
 import { deleteLocal, deleteOthers, localName, LocalStore, noteKey, type LocalContent } from './local.ts';
-import { apply, atOnce, documentOf, enqueue, marksWith, newId, problemOf, record, sameDocument, waiting, without, type Change, type Problem, type Queued, type QueueStore, type Scope } from './queue.ts';
-import { afterSave, furthestHere, keepReading, showReading, type Changed } from './syncrules.ts';
+import { apply, atOnce, documentOf, enqueue, marksWith, newId, problemOf, record, sameDocument, waiting, without, type Change, type Problem, type Queued, type QueueStore, type Scope, type ShownText } from './queue.ts';
+import { afterSave, furthestHere, isBeforeText, keepReading, showReading, type Changed } from './syncrules.ts';
 import type { Doc, Highlight, ListParams, User } from './types';
 
 /**
@@ -30,6 +30,8 @@ const LATE = 4000;
 const MANY = 2000;
 
 const after = (ms: number) => new Promise<void>((go) => setTimeout(go, ms));
+
+const notHere = () => new NotHere('This document is not on this device', 'Open it when you are online again. Settings, Offline says which documents this device keeps.');
 
 class Copy {
   store: LocalStore | null = null;
@@ -495,18 +497,32 @@ class Copy {
   /** Fresh objects each time, because a screen changes its documents. */
   docs = async (p: ListParams) => lists.listDocs(await this.library(), p).map((d) => ({ ...d }));
 
-  highlights = async (docId: string): Promise<Highlight[]> => (await this.forReader(docId)).highlights;
+  /** Throws `NotHere` if the text is newer than they are, as `doc` does: a reader asks for both, and they must come from one place. */
+  highlights = async (docId: string): Promise<Highlight[]> => {
+    const { highlights, apart } = await this.forReader(docId);
+    if (apart) throw notHere();
+    return highlights;
+  };
 
-  /** The row of a document, its highlights, and its text if the copy has the current one. `read` is how far the user read that the server does not know yet. */
-  async forReader(id: string): Promise<{ row: Doc | null; kept: Doc | null; highlights: Highlight[]; read: number }> {
+  /**
+   * The row of a document, its highlights, and its text if the copy has the current one. `read` is how far the user read that the server
+   * does not know yet. `apart`: the highlights are in the text from before a new version, and the text here is that version.
+   */
+  async forReader(id: string): Promise<{ row: Doc | null; kept: Doc | null; highlights: Highlight[]; read: number; apart: boolean }> {
     const { row: stored, content, highlights: marks, progress } = await this.theStore.forReader(id);
+    // The user kept a new version of the article a moment ago, and a sync brings its row and the new places of the highlights. Until then
+    // only the server has all of it. The place of the reader is the beginning, as on the server.
+    const replaced = !!stored && isBeforeText(stored, content);
+    if (replaced) Object.assign(stored, { replaced_rev: content!.replaced_rev, reading_progress: 0, furthest_progress: 0 });
     if (stored) showReading(stored, progress);
     const read = stored ? furthestHere(stored, progress) : 0;
     const shown = apply({ documents: stored ? [stored] : [], highlights: marks, feeds: [], views: [] }, this.queue);
     const row = shown.documents[0] ?? null;
     const highlights = shown.highlights.filter((h) => h.doc_id === id);
-    const kept = row && content && content.content_rev >= row.content_rev ? { ...row, content_html: content.content_html, images: content.images } : null;
-    return { row, kept, highlights: lists.inTextOrder(highlights), read };
+    const apart = replaced && highlights.length > 0;
+    // The number is that of the text itself: the row can be from before it, and a highlight says which text it is in.
+    const kept = row && content && content.content_rev >= row.content_rev && !apart ? { ...row, content_html: content.content_html, images: content.images, content_rev: content.content_rev } : null;
+    return { row, kept, highlights: lists.inTextOrder(highlights), read, apart };
   }
 
   /** The stored copy of an image of a document, null if it has none, and undefined if this device does not know. */
@@ -529,7 +545,7 @@ class Copy {
       this.opened(kept);
       return kept;
     }
-    throw new NotHere('This document is not on this device', 'Open it when you are online again. Settings, Offline says which documents this device keeps.');
+    throw notHere();
   }
 
   /** The content of a file, from this device or from the server. See `getFile`. */
@@ -583,7 +599,7 @@ class Copy {
     // Its text can be there although its search text is not.
     if (pdf && !doc.content_html) return void this.store.markOpened(doc.id).catch(() => {});
     if ((!pdf && doc.status !== 'ready') || doc.content_html === undefined) return;
-    const content: LocalContent = { id: doc.id, content_rev: doc.content_rev, content_html: doc.content_html, images: doc.images ?? [] };
+    const content: LocalContent = { id: doc.id, content_rev: doc.content_rev, replaced_rev: doc.replaced_rev, content_html: doc.content_html, images: doc.images ?? [] };
     this.store.putContent([pdf ? { content, file: 'known' } : { content }], true).then((files) => files && this.onFilesDue(true), () => {});
   }
 
@@ -669,7 +685,7 @@ class Copy {
   }
 
   /** The server took the progress in this text, and gave `saved`. One from before is of no use, unless it was further than the server knows. */
-  async progressSaved(id: string, feed_text: boolean, saved: Doc) {
+  async progressSaved(id: string, { feed_text }: ShownText, saved: Doc) {
     this.known.set(id, saved.reading_progress);
     const { store } = this;
     const old = (await store?.get('progress'))?.[id];
@@ -701,13 +717,13 @@ class Copy {
   }
 
   /** Keeps a reading progress until the server is there again. */
-  async keepProgress(id: string, progress: number, furthest: number, feed_text: boolean) {
+  async keepProgress(id: string, progress: number, furthest: number, text: ShownText) {
     const store = this.store;
     const row = this.ready && (await store?.document(id));
     if (!store || !row) return;
-    await store.change('progress', (all) => ({ ...all, [id]: keepReading(all?.[id], { progress, furthest, feed_text }, this.known.get(id) ?? row.reading_progress) }));
+    await store.change('progress', (all) => ({ ...all, [id]: keepReading(all?.[id], { progress, furthest, ...text }, this.known.get(id) ?? row.reading_progress) }));
     const shown = this.rows && (await this.rows).documents.find((d) => d.id === id);
-    if (shown) showReading(shown, { progress, furthest, feed_text, base: 0 });
+    if (shown) showReading(shown, { progress, furthest, ...text, base: 0 });
     this.shown = null;
   }
 }

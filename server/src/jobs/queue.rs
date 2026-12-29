@@ -146,7 +146,8 @@ pub async fn enqueue_images(
 }
 
 /// The same for a document whose text was replaced. A job that is done was for the images of the old text, so it does not
-/// count. One that still waits reads the new text.
+/// count. One that still waits reads the new text. One that runs does not count either: it has read the old text already, which can
+/// happen when a request replaces the text beside the worker (refetch.rs).
 pub async fn enqueue_images_of_new_text(
     conn: &mut PgConnection,
     user: &UserId,
@@ -156,7 +157,7 @@ pub async fn enqueue_images_of_new_text(
 ) -> sqlx::Result<()> {
     let sql = format!(
         "{ADD_IMAGE_JOBS} WHERE d.id = $5 AND d.user_id = $2 AND d.location != 'feed' AND strpos(d.content_html, '<img ') > 0
-            AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.doc_id = d.id AND j.kind = $1 AND j.status IN ('queued', 'running'))"
+            AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.doc_id = d.id AND j.kind = $1 AND j.status = 'queued')"
     );
     sqlx::query(AssertSqlSafe(sql)).bind(JobKind::FetchImages.as_str()).bind(user).bind(priority).bind(now).bind(id).execute(conn).await?;
     Ok(())

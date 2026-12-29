@@ -80,7 +80,7 @@ test('a row is another one after each change that a list can show', () => {
   const old = Object.fromEntries(Object.keys(FIELDS.documents).map((f) => [f, null]));
   const without = Object.keys(old).filter((f) => rowKey({ ...old, [f]: 'other' }) === rowKey(old));
   // The server moves `rev` with each change of these, and no change that waits on this device has them.
-  assert.deepEqual(without.sort(), ['category', 'content_html', 'content_rev', 'feed_id', 'full_text', 'id', 'images', 'language', 'last_opened_at', 'pdf_text', 'read_from', 'text_size', 'url']);
+  assert.deepEqual(without.sort(), ['category', 'content_html', 'content_rev', 'feed_id', 'full_text', 'id', 'images', 'language', 'last_opened_at', 'pdf_text', 'read_from', 'refetch', 'replaced_rev', 'text_size', 'url']);
 });
 
 test('a refresh keeps the objects of the rows that did not change', () => {

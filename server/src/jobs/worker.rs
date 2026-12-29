@@ -7,7 +7,7 @@ use super::import_content::import_content;
 use super::pdf::{extract_pdf, not_tried, reflow_pdf, store_reflow};
 use super::queue::{claim_next, complete, fail, give_way, next_run_after, put_back_job, FailOutcome};
 use super::{change_with_result, lock_title, AfterStops, Job, JobError, JobKind, JobResult, OnFailure, MAX_ATTEMPTS, PATIENCE};
-use crate::{content, db, full_text, images, AppState};
+use crate::{content, db, full_text, images, refetch, AppState};
 use chrono::{DateTime, Duration, Utc};
 use sqlx::{Connection, PgConnection};
 use std::time::Duration as StdDuration;
@@ -232,6 +232,7 @@ pub(super) async fn give_up(conn: &mut PgConnection, job: &Job, msg: &str, now: 
     let unknown = if job.feed_id.is_some() { OnFailure::FeedGetsError } else { OnFailure::DocumentFails };
     match job.kind().map_or(unknown, JobKind::on_final_failure) {
         OnFailure::KeepsFeedText => full_text::give_up(conn, job, now).await,
+        OnFailure::NewVersionFails => refetch::give_up(conn, job, msg).await,
         OnFailure::PdfNotTried => not_tried(conn, &job.user_id, job.doc()).await,
         OnFailure::Nothing => Ok(()),
         // The error was set when the fetch failed, if the user was not busy then.
@@ -271,6 +272,7 @@ async fn run_job(state: &AppState, config: &Config, job: &Job) -> JobResult {
         JobKind::FetchImages => images::store_images(state, job).await.map(Some).map_err(|e| JobError::storing("the images", e)),
         JobKind::FetchFullText => full_text::run(state, job).await,
         JobKind::RefetchPdf => refetch_pdf(state, job).await,
+        JobKind::FetchAgain => refetch::run(state, job).await,
     }
 }
 
@@ -281,7 +283,8 @@ mod tests {
     use crate::jobs::queue::tests::{db, t0};
     use crate::jobs::queue::{enqueue, reset_running};
     use crate::jobs::{
-        content_payload, imported_pdf_payload, new_link_payload, supplied_payload, title_payload, ContentPayload, ReadPayload,
+        content_payload, imported_pdf_payload, new_link_payload, supplied_payload, title_payload, version_payload, ContentPayload,
+        ReadPayload,
     };
     use serde_json::json;
 
@@ -427,6 +430,7 @@ mod tests {
             ("fetch_images", None, JobKind::FetchImages, none()),
             ("fetch_full_text", None, JobKind::FetchFullText, none()),
             ("refetch_pdf", None, JobKind::RefetchPdf, none()),
+            ("fetch_again", Some(r#"{"version": "v"}"#), JobKind::FetchAgain, none()),
         ];
         for kind in JobKind::ALL {
             assert!(rows.iter().any(|row| row.2 == *kind), "no row for {kind:?}");
@@ -445,6 +449,9 @@ mod tests {
                 .unwrap();
             let job = claim_next(conn, t0(), &[]).await.unwrap().unwrap();
             assert_eq!((job.kind(), job.payload::<ReadPayload>()), (Some(kind), wanted), "{name} {payload:?}");
+            if kind == JobKind::FetchAgain {
+                assert_eq!(job.version(), "v");
+            }
             if kind == JobKind::ImportContent {
                 assert_eq!(job.payload::<ContentPayload>().entry.as_deref(), Some("Library/T (1).html"));
             }
@@ -457,6 +464,7 @@ mod tests {
             (supplied_payload(Some("T"), true, Some("inbox")), json!({ "title": "T", "from_token": true, "location": "inbox" })),
             (imported_pdf_payload("T", Some("u")), json!({ "title": "T", "keep_title": true })),
             (imported_pdf_payload("u", Some("u")), json!({ "title": "u", "keep_title": false })),
+            (version_payload("v"), json!({ "version": "v" })),
             (content_payload("E", None), json!({ "entry": "E", "title": null })),
         ] {
             assert_eq!(made, wanted);

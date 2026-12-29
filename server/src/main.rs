@@ -66,6 +66,9 @@ mod pdf;
 mod pdf_files_tests;
 #[cfg(test)]
 mod progress_tests;
+mod refetch;
+#[cfg(test)]
+mod refetch_tests;
 mod reflow;
 mod review;
 #[cfg(test)]
@@ -307,6 +310,10 @@ async fn serve() -> anyhow::Result<()> {
     let lost = full_text::settle_lost(&mut conn).await?;
     if lost > 0 {
         tracing::warn!("{lost} feed items waited for a full article without a job");
+    }
+    let lost = refetch::settle_lost(&mut conn).await?;
+    if lost > 0 {
+        tracing::warn!("{lost} articles waited for a new version without a job");
     }
     jobs::prune(&mut conn, 30, chrono::Utc::now()).await?;
     drop(conn);

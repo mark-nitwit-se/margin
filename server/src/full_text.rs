@@ -11,7 +11,7 @@ use crate::auth::UserId;
 use crate::jobs::{self, Job, JobError, JobResult};
 use crate::parser::Parsed;
 use crate::text::{self, Becomes, Found, Metadata, NewText, Progress, ReadFrom};
-use crate::{db, images, AppState};
+use crate::{images, AppState};
 use chrono::{DateTime, Utc};
 use sqlx::PgConnection;
 
@@ -29,7 +29,7 @@ fn is_better(page_words: i64, feed_words: i64) -> bool {
 
 /// The link of an item can go to a PDF or a sound file, and a page can have a wrong character set. Such text is full of
 /// replacement characters. It must not take the place of a good summary.
-fn is_text(page: &Parsed) -> bool {
+pub fn is_text(page: &Parsed) -> bool {
     page.content_text.matches('\u{FFFD}').count() as i64 * 100 <= page.word_count
 }
 
@@ -201,14 +201,8 @@ async fn replace(conn: &mut PgConnection, job: &Job, page: Page, now: DateTime<U
         },
     };
     text::replace(&mut *conn, &job.user_id, job.doc(), new).await?;
-    // The summary can have copies of its images already. Those that are not in the page are of no use any more.
-    let images: Vec<String> = images.into_iter().map(db::clean).collect();
-    sqlx::query("DELETE FROM document_images WHERE doc_id = $1 AND user_id = $2 AND url != ALL ($3)")
-        .bind(job.doc())
-        .bind(&job.user_id)
-        .bind(&images)
-        .execute(&mut *conn)
-        .await?;
+    // The summary can have copies of its images already.
+    images::forget_others(&mut *conn, &job.user_id, job.doc(), images).await?;
     jobs::enqueue_images_of_new_text(conn, &job.user_id, job.doc(), job.image_priority(), now).await
 }
 

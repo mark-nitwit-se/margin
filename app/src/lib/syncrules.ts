@@ -1,5 +1,6 @@
 import type { DocumentFile } from './files';
 import { isSummary, SAME_PLACE } from './place.ts';
+import type { ShownText } from './queue.ts';
 import type { Doc, Highlight, Settings, SyncAnswer, SyncPage } from './types';
 
 /**
@@ -224,6 +225,8 @@ export interface OfflineProgress {
   base: number;
   /** Both are about the text of the feed, and mean nothing in the full article. */
   feed_text: boolean;
+  /** The `content_rev` of the text that both are about. Missing if an app from before it stored this. */
+  content_rev?: number;
 }
 
 /** What the server and the copy know of the reading of a document. */
@@ -254,18 +257,21 @@ export function progressToSend(p: OfflineProgress, server: Reading): Partial<Rea
 }
 
 /** The progress that waits after the user read on without a connection. `known` is what the server had, if no place waits yet. */
-export function keepReading(old: OfflineProgress | undefined, now: { progress: number; furthest: number; feed_text: boolean }, known: number): OfflineProgress {
-  const same = old?.feed_text === now.feed_text ? old : undefined;
+export function keepReading(old: OfflineProgress | undefined, now: { progress: number; furthest: number } & ShownText, known: number): OfflineProgress {
+  const same = old?.feed_text === now.feed_text && old.content_rev === now.content_rev ? old : undefined;
   return { ...now, furthest: Math.max(same ? furthestWaiting(same) : 0, now.furthest), base: same && same.progress !== null ? same.base : known };
 }
 
 /** What still waits after the server took a newer place: only a furthest place in the same text that the server does not know. */
 export function afterSave(old: OfflineProgress, feed_text: boolean, server: Reading): OfflineProgress | null {
-  return old.feed_text === feed_text && furthestWaiting(old) > furthestOf(server) ? { progress: null, furthest: furthestWaiting(old), base: server.reading_progress, feed_text } : null;
+  return old.feed_text === feed_text && furthestWaiting(old) > furthestOf(server) ? { progress: null, furthest: furthestWaiting(old), base: server.reading_progress, feed_text, ...(old.content_rev !== undefined && { content_rev: old.content_rev }) } : null;
 }
 
+/** If this is from before a new version took the place of the text of `now`, so that offsets and places of it mean nothing there. */
+export const isBeforeText = (old: { content_rev?: number }, now: { replaced_rev?: number | null } | null | undefined) => old.content_rev !== undefined && old.content_rev < (now?.replaced_rev ?? 0);
+
 /** A progress that waits is about the text that the document has now. */
-const isAbout = (row: Doc, p: OfflineProgress) => !p.feed_text || isSummary(row);
+const isAbout = (row: Doc, p: OfflineProgress) => (!p.feed_text || isSummary(row)) && !isBeforeText(p, row);
 
 /** How far the user read here without the server knowing it, or 0. */
 export const furthestHere = (row: Doc, p: OfflineProgress | null | undefined) => (p && isAbout(row, p) ? furthestWaiting(p) : 0);
@@ -294,8 +300,8 @@ export function mergeHighlights(shown: Highlight[], answer: Highlight[], touched
 export function mergeDocument(shown: Doc, answer: Doc): Doc {
   if (answer.rev >= shown.rev) return answer;
   if (answer.content_rev <= shown.content_rev && shown.content_html !== undefined) return shown;
-  const { content_html, images, content_rev, status, full_text, pdf_text } = answer;
-  return { ...shown, content_html, images, content_rev, status, full_text, pdf_text };
+  const { content_html, images, content_rev, replaced_rev, status, full_text, pdf_text } = answer;
+  return { ...shown, content_html, images, content_rev, replaced_rev, status, full_text, pdf_text };
 }
 
 /**

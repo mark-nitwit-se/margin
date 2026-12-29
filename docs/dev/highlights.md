@@ -12,6 +12,7 @@ Covers how highlights change, their range, images and tags, notes, and the daily
 | `app/src/lib/highlight.ts` | Highlight offsets and painting, the article as text with the places of its blocks and images (`flatText`), which highlights a new one takes in (`textMarksIn`), and the colours to choose from (`COLORS`) |
 | `app/src/lib/marks.ts` | The highlights of the open document and every change of them: what shows at once, what goes back after an error, the merge, the undo of a range, and which answers are too old. No browser code. |
 | `app/src/lib/words.ts` | Where the ends of a highlight can go: words, characters, blocks, and the next highlight, also for an undo (`rangeBack`). Pure functions. |
+| `app/src/lib/movemarks.ts` | Finds the place of each highlight in another text by its words, for a new version of an article. A pure function. |
 | `app/src/lib/range.ts` | Shows a highlight while one of its ends moves, and finds the character at a point |
 | `app/src/lib/notes.ts` | Sends a note and keeps its draft until the server has it, for the reader and the daily review. `saveMarkNote` is for a highlight of the open document. |
 | `app/src/lib/review.ts` | The daily review on this device: a change shows at once and goes back if it fails, and an answer from before a change is not used. No browser code. |

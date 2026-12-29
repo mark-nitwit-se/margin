@@ -19,6 +19,14 @@ pub struct Article {
     original: Option<String>,
 }
 
+impl Article {
+    /// The title of the page. The parser gives the address as the title of a page that has none.
+    pub fn title(&self) -> Option<String> {
+        let title = self.parsed.title.trim();
+        (!title.is_empty() && title != self.page_url).then(|| title.to_string())
+    }
+}
+
 /// What was at an address.
 pub enum Read {
     Page(Article),

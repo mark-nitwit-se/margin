@@ -749,6 +749,8 @@ async fn every_column_is_decided() {
             "documents.pdf_text_version",
             // Only the lookups of the server use these two.
             "documents.read_from_key",
+            // In the row, but it is set only together with a new text, which gives the row a number.
+            "documents.replaced_rev",
             "documents.url_key",
             // Every feed is polled every 15 minutes.
             "feeds.last_fetched_at",
@@ -785,7 +787,7 @@ async fn every_column_is_decided() {
         .unwrap();
     assert_eq!(
         tables,
-        ["doc_tags", "doc_topics", "document_images", "documents", "feeds", "highlights", "shares", "user_settings", "views"]
+        ["doc_tags", "doc_topics", "document_images", "documents", "feeds", "highlights", "refetches", "shares", "user_settings", "views"]
     );
 }
 
@@ -1366,6 +1368,11 @@ async fn rows_that_hang_on_a_document() {
         ("UPDATE shares SET token_hash = '3' WHERE doc_id = 'd1'", d1()),
         ("DELETE FROM shares WHERE doc_id = 'none'", changes(&[], &[], &[])),
         ("DELETE FROM shares", both()),
+        ("INSERT INTO refetches (user_id, doc_id, id, state, asked_at) VALUES ('a', 'd1', '1', 'pending', now()), ('a', 'd2', '2', 'pending', now())", both()),
+        ("UPDATE refetches SET state = 'ready', html = '<p>x</p>' WHERE doc_id = 'd1'", d1()),
+        ("DELETE FROM refetches WHERE doc_id = 'none'", changes(&[], &[], &[])),
+        ("DELETE FROM refetches", both()),
+        ("UPDATE documents SET replaced_rev = content_rev", changes(&[], &[], &[])),
     ] {
         t.after_sql(sql, expected).await;
     }
@@ -1396,6 +1403,7 @@ async fn deleting_a_user_leaves_nothing() {
     call(&t.s, &b, "POST", "/api/documents/bd1/highlights", json!({ "text": "x", "start_offset": 0, "end_offset": 1 })).await;
     call(&t.s, &b, "PATCH", "/api/documents/bd1", json!({ "tags": ["x"] })).await;
     call(&t.s, &b, "POST", "/api/documents/bd1/share", json!(null)).await;
+    t.s.db.run("INSERT INTO refetches (user_id, doc_id, id, state, asked_at) VALUES ('b', 'bd1', '1', 'pending', now())").await;
     call(&t.s, &b, "PUT", "/api/settings", json!({ "x": 1 })).await;
     call(&t.s, &b, "POST", "/api/topics", json!({ "name": "ai" })).await;
     call(&t.s, &b, "PUT", "/api/documents/bd1/organize", json!({ "topics": ["ai"] })).await;
@@ -1408,6 +1416,7 @@ async fn deleting_a_user_leaves_nothing() {
         "SELECT count(*) FROM sync_deleted",
         "SELECT count(*) FROM documents WHERE user_id = 'b'",
         "SELECT count(*) FROM shares WHERE user_id = 'b'",
+        "SELECT count(*) FROM refetches",
         "SELECT count(*) FROM topics",
         "SELECT count(*) FROM doc_topics",
         "SELECT count(*) FROM organize_log",

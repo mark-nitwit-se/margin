@@ -110,6 +110,7 @@ async fn person(s: &TestServer, name: &str, role: &str) -> Person {
         ("INSERT INTO jobs (user_id, kind, feed_id, run_after, created_at, error) VALUES ($1, 'refresh_feed', $1 || '-feed', now(), now(), $2)", &name.to_string(), &mark),
         // Old enough for the daily review.
         ("UPDATE highlights SET created_at = now() - interval '3 days' WHERE doc_id = $1 AND $2 != ''", &ready, &mark),
+        ("INSERT INTO refetches (user_id, doc_id, id, state, html, title, asked_at) SELECT user_id, id, $2, 'ready', $2, $2, now() FROM documents WHERE id = $1", &ready, &mark),
         ("INSERT INTO document_images (user_id, doc_id, url, hash) SELECT user_id, id, 'https://' || $2 || '.example.com/1.gif', (SELECT hash FROM blobs WHERE media_type = 'image/gif') FROM documents WHERE id = $1", &ready, &mark),
     ] {
         sqlx::query(sql).bind(a).bind(b).execute(&s.db.pool).await.unwrap_or_else(|e| panic!("{sql}: {e}"));
@@ -172,6 +173,7 @@ async fn everything(s: &TestServer, user: &UserId) -> String {
         "SELECT to_jsonb(t) FROM document_search t JOIN documents d ON d.id = t.doc_id WHERE d.user_id = $1 ORDER BY t.doc_id",
         "SELECT to_jsonb(t) FROM document_images t WHERE user_id = $1 ORDER BY doc_id, url",
         "SELECT to_jsonb(t) FROM shares t WHERE user_id = $1 ORDER BY doc_id",
+        "SELECT to_jsonb(t) FROM refetches t WHERE user_id = $1 ORDER BY doc_id",
         "SELECT to_jsonb(t) FROM topics t WHERE user_id = $1 ORDER BY name",
         "SELECT to_jsonb(t) FROM doc_topics t WHERE user_id = $1 ORDER BY doc_id, name",
         "SELECT to_jsonb(t) FROM organize_log t WHERE user_id = $1 ORDER BY id",
@@ -368,6 +370,17 @@ fn case(route: &Route, target: &Person) -> Case {
         }
         ("POST", "/documents/{id}/restore") => Id(t.docs(), Send::Nothing),
         ("POST", "/documents/{id}/retry") => Id(of(&[&t.failed]), Send::Nothing),
+        ("POST", "/documents/{id}/refetch") | ("GET", "/documents/{id}/refetch") => Id(t.docs(), Send::Nothing),
+        ("DELETE", "/documents/{id}/refetch") => {
+            Id(t.docs().into_iter().flat_map(|d| [d.clone(), format!("{d}?version={}", t.mark)]).collect(), Send::Nothing)
+        }
+        // The version is the one that the document has, and it has one highlight, so only the user is wrong.
+        ("POST", "/documents/{id}/refetch/keep") => Id(
+            of(&[&t.ready]),
+            Send::Json(
+                json!({ "version": t.mark, "highlights": [{ "id": t.highlight, "from_start": 0, "from_end": 3, "start_offset": 1, "end_offset": 4, "text": "x" }] }),
+            ),
+        ),
         ("POST", "/documents/{id}/pdf-text") => Id(t.docs(), Send::Nothing),
         ("POST", "/documents/{id}/full-text") => {
             Id(t.docs().into_iter().flat_map(|d| [d.clone(), format!("{d}?retry=true")]).collect(), Send::Nothing)
@@ -686,6 +699,7 @@ fn routes_are_added_in_one_place() {
         ("highlights.rs", include_str!("highlights.rs")),
         ("imports.rs", include_str!("imports.rs")),
         ("lists.rs", include_str!("lists.rs")),
+        ("refetch.rs", include_str!("refetch.rs")),
         ("save.rs", include_str!("save.rs")),
         ("subscriptions.rs", include_str!("subscriptions.rs")),
         ("views.rs", include_str!("views.rs")),

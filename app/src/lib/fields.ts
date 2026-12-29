@@ -14,8 +14,8 @@ const documents = {
   id: 'always', url: 'always', read_from: 'always', title: 'always', author: 'always', site_name: 'always', excerpt: 'always', image_url: 'always',
   word_count: 'always', category: 'always', location: 'always', seen: 'always', reading_progress: 'always', furthest_progress: 'always', note: 'always',
   feed_id: 'always', published_at: 'always', edited_fields: 'always', saved_at: 'always', updated_at: 'always', last_opened_at: 'always', deleted_at: 'always',
-  tags: 'always', highlight_count: 'always', status: 'always', error: 'always', full_text: 'always', pdf_text: 'always', text_size: 'always', shared_at: 'always',
-  summary: 'always', kind: 'always', language: 'always', problem: 'always', topics: 'always', found_title: 'always', rev: 'always', content_rev: 'always',
+  tags: 'always', highlight_count: 'always', status: 'always', error: 'always', full_text: 'always', pdf_text: 'always', text_size: 'always', shared_at: 'always', refetch: 'always',
+  summary: 'always', kind: 'always', language: 'always', problem: 'always', topics: 'always', found_title: 'always', rev: 'always', content_rev: 'always', replaced_rev: 'always',
   content_html: 'sometimes', images: 'sometimes',
 } satisfies Fields<Doc>;
 

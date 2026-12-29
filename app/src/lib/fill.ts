@@ -195,7 +195,7 @@ export class Filler {
           }
           const batch = ids.slice(0, BATCH);
           const { documents, rest } = await needs.content(batch, batch.filter((id) => left.has(id)));
-          await store.putContent(documents.map(({ id, content_rev, content_html, images, file }) => ({ content: { id, content_rev, content_html: left.has(id) ? '' : content_html, images }, file, left: left.has(id) })), false);
+          await store.putContent(documents.map(({ id, content_rev, replaced_rev, content_html, images, file }) => ({ content: { id, content_rev, replaced_rev, content_html: left.has(id) ? '' : content_html, images }, file, left: left.has(id) })), false);
           if (turn !== this.turn) return;
           needs.stored();
           if (rest.length === batch.length) throw new Error('The server sent no text.');

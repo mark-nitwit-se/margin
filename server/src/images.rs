@@ -6,13 +6,15 @@
 //! The page is always the one that the text was read from: for a copy in a web archive that of the archive (`read_from`), where its
 //! images are, and not that of the original.
 
+use crate::auth::UserId;
 use crate::jobs::{self, Job};
 use crate::net::Fetcher;
-use crate::{blobs, AppState};
+use crate::{blobs, db, AppState};
 use anyhow::{anyhow, ensure};
 use chrono::Utc;
 use dom_smoothie::dom_query::Document;
 use futures_util::{stream, StreamExt};
+use sqlx::PgConnection;
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 use url::Url;
@@ -42,6 +44,19 @@ pub fn addresses(html: &str) -> Vec<String> {
     all.into_iter()
         .filter(|src| Url::parse(src).is_ok_and(|u| matches!(u.scheme(), "http" | "https")) && seen.insert(src.clone()))
         .collect()
+}
+
+/// Lets go of the copies that are not for one of these addresses, because the document has another text now (`addresses`). They are of no
+/// use any more, and would count for `MAX_TOTAL`.
+pub async fn forget_others(conn: &mut PgConnection, user: &UserId, doc: &str, addresses: Vec<String>) -> sqlx::Result<()> {
+    let addresses: Vec<String> = addresses.into_iter().map(db::clean).collect();
+    sqlx::query("DELETE FROM document_images WHERE doc_id = $1 AND user_id = $2 AND url != ALL ($3)")
+        .bind(doc)
+        .bind(user)
+        .bind(&addresses)
+        .execute(conn)
+        .await?;
+    Ok(())
 }
 
 /// The type of an image, from its first bytes. What the site says does not count. Nothing if it is not an image that
@@ -149,7 +164,7 @@ pub async fn store_images(state: &AppState, job: &Job) -> anyhow::Result<String>
     let Some((page, html)) = row else { return Ok(DELETED.into()) };
     let page = page.and_then(|page| Url::parse(&page).ok());
     // A page can be large. Parsing is CPU work, and it runs off the async threads.
-    let all = tokio::task::spawn_blocking(move || addresses(&html)).await?;
+    let (mut all, html) = tokio::task::spawn_blocking(move || (addresses(&html), html)).await?;
 
     let known: Vec<(String, i64)> = sqlx::query_as(
         "SELECT i.url, b.size FROM document_images i JOIN blobs b ON b.hash = i.hash WHERE i.doc_id = $1 AND i.user_id = $2",
@@ -160,7 +175,6 @@ pub async fn store_images(state: &AppState, job: &Job) -> anyhow::Result<String>
     .await?;
     let known: HashMap<String, i64> = known.into_iter().collect();
     let mut total = known.values().sum::<i64>() as usize;
-    let mut stored = all.iter().filter(|a| known.contains_key(*a)).count();
 
     let missing: Vec<String> = all.iter().take(MAX_IMAGES).filter(|a| !known.contains_key(*a)).cloned().collect();
     let mut fetches = stream::iter(missing)
@@ -198,6 +212,16 @@ pub async fn store_images(state: &AppState, job: &Job) -> anyhow::Result<String>
     if jobs::lock_title(&mut tx, job.doc()).await?.is_none() {
         return Ok(DELETED.into());
     }
+    // The user can have kept a new version of the article since this began. A copy for an address of the old text has no use.
+    let now: String = sqlx::query_scalar("SELECT content_html FROM documents WHERE id = $1 AND user_id = $2")
+        .bind(job.doc())
+        .bind(&job.user_id)
+        .fetch_one(&mut *tx)
+        .await?;
+    if now != html {
+        all = tokio::task::spawn_blocking(move || addresses(&now)).await?;
+        (urls, hashes) = urls.into_iter().zip(hashes).filter(|(url, _)| all.contains(url)).unzip();
+    }
     sqlx::query("INSERT INTO document_images (doc_id, user_id, url, hash) SELECT $1, $2, * FROM unnest($3::text[], $4::text[]) ON CONFLICT DO NOTHING")
         .bind(job.doc())
         .bind(&job.user_id)
@@ -205,7 +229,7 @@ pub async fn store_images(state: &AppState, job: &Job) -> anyhow::Result<String>
         .bind(&hashes)
         .execute(&mut *tx)
         .await?;
-    stored += urls.len();
+    let stored = all.iter().filter(|a| known.contains_key(*a) || urls.contains(a)).count();
     let note = format!("{stored} of {} images stored", all.len());
     jobs::complete(&mut tx, job.id, Some(&note), Utc::now()).await?;
     tx.commit().await?;

@@ -46,6 +46,7 @@ The product reference is `docs/readwise-reader-analysis.md`: an analysis of the 
 | The app is a client of the HTTP API only | The app, the web UI, a browser extension and mobile apps all use one API. No client talks to the database. | |
 | Heavy work runs on the server: page fetch, article extraction, PDF text | One result for all clients, and highlights need one stored copy of the text. | Extraction in each client. |
 | A saved document is never parsed again | A highlight is a pair of character offsets into the stored text. A second parse would move them. | |
+| The user can fetch the page of an article again. The new version waits beside the old one until the user keeps it, and the highlights move to it by their words. If one has no place there, the new version cannot be kept until the user deletes that highlight | A fourth exception to the row above, and the only one that the user asks for. A page can be better now, or Margin reads it better (the discussions on Hacker News). It can also be worse: a login page, or nothing. So the user looks first. Highlights are the work of the user, so nothing of them goes away without a word. | Replacing the text at once. Fetching again only without highlights. Dropping the highlights that have no place, or keeping them without one. |
 
 ### Getting content in
 

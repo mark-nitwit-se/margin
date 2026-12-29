@@ -3,8 +3,8 @@
     "always": [
       "id", "url", "read_from", "title", "author", "site_name", "excerpt", "image_url", "word_count", "category", "location", "seen",
       "reading_progress", "furthest_progress", "note", "feed_id", "published_at", "edited_fields", "saved_at", "updated_at", "last_opened_at",
-      "deleted_at", "tags", "highlight_count", "status", "error", "full_text", "pdf_text", "text_size", "shared_at", "summary", "kind",
-      "language", "problem", "topics", "found_title", "rev", "content_rev"
+      "deleted_at", "tags", "highlight_count", "status", "error", "full_text", "pdf_text", "text_size", "shared_at", "refetch", "summary", "kind",
+      "language", "problem", "topics", "found_title", "rev", "content_rev", "replaced_rev"
     ],
     "sometimes": ["content_html", "images"]
   },

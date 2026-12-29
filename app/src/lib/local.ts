@@ -36,6 +36,8 @@ export const localName = (server: string, user: string) => `${PREFIX}${server}:$
 export interface LocalContent {
   id: string;
   content_rev: number;
+  /** As in the document. Missing in a text from before there was this. */
+  replaced_rev?: number | null;
   content_html: string;
   images: StoredImage[];
 }

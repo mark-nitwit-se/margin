@@ -12,6 +12,7 @@ Covers the queue, its one worker, priorities, attempts, and what a new kind of j
 | `server/src/jobs/queue.rs` | The rows of the queue: what adds a job, takes one, and records how it ended |
 | `server/src/jobs/worker.rs` | The one worker, which job runs which code (`run_job`), and what a job that failed for good or stopped the server leaves behind |
 | `server/src/jobs/article.rs` | `fetch_article`, and `read_html` for a page that a client sent |
+| `server/src/refetch.rs` | `fetch_again`: the page of an article once more, as a version that waits for the user (see [documents.md](documents.md)) |
 | `server/src/jobs/import_content.rs`, `feed.rs` | `import_content` (a document from the ZIP of its import), and `refresh_feed` (the first fetch of an imported feed) |
 
 ## Rules

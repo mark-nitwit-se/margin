@@ -28,7 +28,7 @@ The files in `docs/dev/` are rules, not background. Each one has what the code o
 | `Reader.svelte`, `place.ts`, `pages.ts`, `find.ts`, `player.svelte.ts`, reading progress, scrolling, paged layouts, print, find, reading aloud | `docs/dev/reader.md`, and `highlights.md` or `pdf.md` there if the change touches one of them |
 | `highlights.rs`, `HighlightPopover.svelte`, `marks.ts`, `highlight.ts`, `words.ts`, `range.ts`, `review.rs`, highlights, their notes, tags and images, the daily review | `docs/dev/highlights.md` |
 | `pdf.rs`, `flatten.rs`, `reflow.rs`, `jobs/pdf.rs`, `textplace.ts`, the two views of a PDF, its search text | `docs/dev/pdf.md` |
-| `documents.rs`, `text.rs`, `types.ts`, `fields.ts`, `row_fields.json`, the text or the metadata of a document, a new field of any row | `docs/dev/documents.md` |
+| `documents.rs`, `text.rs`, `refetch.rs`, `movemarks.ts`, `VersionBar.svelte`, "Fetch again", `types.ts`, `fields.ts`, `row_fields.json`, the text or the metadata of a document, a new field of any row | `docs/dev/documents.md` |
 | `save.rs`, `fetch.rs`, `net.rs`, `address.rs`, `parser.rs`, `hackernews.rs`, `archive.rs`, `feeds.rs`, `full_text.rs`, `import*.rs`, `images.rs`, `blobs.rs`, `extension/`, anything that fetches or stores a page or a file | `docs/dev/capture.md` |
 | `server/src/jobs/`, a new kind of job, priorities, attempts | `docs/dev/jobs.md` |
 | `sync.rs`, `events.rs`, `db::change`, `rev`, a new column or table that clients need, push, `push.ts`, `schedule.ts` | `docs/dev/sync.md` |
@@ -123,7 +123,7 @@ A developer can have their own library and a real installation on the same machi
 - **Sync.** Triggers give each changed row the next number of its user (`rev`), so no code sets it. A transaction that changes the library of a user starts with `db::change(&state, &user)`, not `state.db.begin()`, and never while you hold a connection or another change. A job uses `jobs::change`. A new column or table that clients need has rules of its own: see `docs/dev/sync.md`.
 - **Slow work goes through the job queue.** A handler inserts a placeholder, calls `jobs::enqueue` in the same transaction, wakes the worker after the commit, and returns. It never fetches a page or parses a file. See `docs/dev/jobs.md`.
 - **Documents** have one `location` (`inbox`, `later`, `shortlist`, `archive`, `feed`) and a `category` (`article`, `pdf`, `rss`). Delete is soft (`deleted_at`) until the Trash is emptied.
-- **A saved document is never parsed again,** because a highlight is a pair of offsets into its stored text. The three exceptions, and the one way to store another text, are in `docs/dev/documents.md`.
+- **A saved document is never parsed again,** because a highlight is a pair of offsets into its stored text. The four exceptions, and the one way to store another text, are in `docs/dev/documents.md`.
 - **Every write of the app** goes through `change` in `requests.ts`, and each kind either waits without a connection or is refused. See `docs/dev/local-copy.md`.
 - **Never log** a password, a token, or a link with a token or a ticket in it.
 - **In the Tauri app**, requests go through `tauri-plugin-http` and external links through `tauri-plugin-opener`. `api.ts` and `util.ts` pick the right path; components must not call `fetch` or `window.open` themselves.

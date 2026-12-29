@@ -30,7 +30,7 @@ pub use article::{read_page, Read};
 pub use become_pdf::enqueue_pdfs_as_text;
 pub use become_pdf::enqueue_pdfs_as_text_and_log;
 pub use error::{JobError, JobResult, DATABASE};
-pub use kind::{content_payload, imported_pdf_payload, new_link_payload, supplied_payload, title_payload, JobKind};
+pub use kind::{content_payload, imported_pdf_payload, new_link_payload, supplied_payload, title_payload, version_payload, JobKind};
 use kind::{AfterStops, ContentPayload, OnFailure, ReadPayload};
 pub use pdf::{enqueue_old_pdfs_and_log, extract_pdf_cli, hurry_pdf_text, TextJob};
 #[cfg(test)]

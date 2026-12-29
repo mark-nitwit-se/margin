@@ -639,7 +639,7 @@ class Sync {
       const body = row && progressToSend(p, row);
       if (body) {
         try {
-          await api.sendProgress(id, body, p.feed_text);
+          await api.sendProgress(id, body, p);
         } catch (e) {
           // The server refuses it, for example because the document is gone. Later it would do so again.
           if (isSessionError(e)) throw e;

@@ -22,13 +22,14 @@
   import { withTimeout } from '../lib/requests';
   import { app, type OpenReader } from '../lib/state.svelte';
   import { noteKey } from '../lib/local';
-  import { afterSync, furthestOf, mergeDocument, type Changed } from '../lib/syncrules';
-  import type { Doc, Highlight, Layout, Location, PdfMode } from '../lib/types';
+  import { afterSync, furthestOf, isBeforeText, mergeDocument, type Changed } from '../lib/syncrules';
+  import type { Doc, Highlight, Layout, Location, NewVersion, PdfMode } from '../lib/types';
+  import type { ShownText } from '../lib/queue';
   import { roomFor, textOf, Words, type Side, type Span } from '../lib/words';
   import { closePdfPrint, printBegins, isTyping, MAC, openExternal, PRINT_KEY, printPage, printPdf, publishedInWords, readingTime, saveFile } from '../lib/util';
   import {
     ArrowDown, ArrowDownToLine, FileText, LetterText, ArrowLeft, ArrowUp, ChevronLeft, ChevronRight, ExternalLink, Globe, Headphones, Highlighter, Info, LoaderCircle, NotebookPen,
-    Printer, RotateCw, Search, Share2, Trash2, TriangleAlert, Heart, Undo2, X, ZoomIn, ZoomOut,
+    Printer, RefreshCw, RotateCw, Search, Share2, Trash2, TriangleAlert, Heart, Undo2, X, ZoomIn, ZoomOut,
   } from '@lucide/svelte';
   import AppearanceMenu from './AppearanceMenu.svelte';
   import FindBar from './FindBar.svelte';
@@ -36,6 +37,7 @@
   import ListenBar from './ListenBar.svelte';
   import PdfView from './PdfView.svelte';
   import ReaderPanel from './ReaderPanel.svelte';
+  import VersionBar from './VersionBar.svelte';
 
   let { id }: { id: string } = $props();
 
@@ -141,6 +143,61 @@
 
   /** The reader shows the text of the feed. The server can replace that text while the document is open. */
   const feedText = $derived(!!doc && isSummary(doc));
+  /** Which text that is, for what the server must not take for another one. */
+  const shownText = (): ShownText => ({ feed_text: feedText, content_rev: doc?.content_rev });
+
+  // ------------------------------------------------------------ a new version of the article
+
+  /** What the server fetched again. The text of the document stays as it is until the user keeps the new one. */
+  let version = $state.raw<NewVersion | null>(null);
+  let showNew = $state(false);
+  /**
+   * The new version is on the screen, over the text. That one stays where it is, hidden, so its place and its highlights are there again
+   * after it. The new one is only to look at: it always scrolls, and nothing of it is saved.
+   */
+  const newShown = $derived(showNew && isArticle && !doc?.deleted_at && doc?.refetch === 'ready' && version?.content_html ? version : null);
+  let newEl = $state<HTMLElement>();
+  let viewHeight = $state(0);
+  const canFetchAgain = $derived(
+    !!doc && doc.category === 'article' && doc.status === 'ready' && !doc.deleted_at && /^https?:/i.test(doc.url ?? '') && doc.refetch !== 'pending' && !connection.away,
+  );
+
+  async function fetchAgain() {
+    if (!canFetchAgain || !doc) return;
+    const updated = await app.fetchAgain(doc);
+    if (updated && !closed) takeFields(updated);
+  }
+
+  $effect(() => {
+    if (!newShown) return;
+    untrack(() => {
+      // The time that the hidden text is there is no reading.
+      stopListening();
+      if (unsaved || hasRead()) saveProgress();
+      clearTimeout(saveTimer);
+      clearTimeout(endTimer);
+      forgetVisits();
+      closeFind();
+      popover = pick = touchRange = null;
+      // The keys that scroll go to what has the focus.
+      tick().then(() => newEl?.focus({ preventScroll: true }));
+    });
+    return () => tick().then(() => !closed && scrollEl?.focus({ preventScroll: true }));
+  });
+
+  function onNewClick(e: MouseEvent) {
+    const a = (e.target as HTMLElement).closest('a');
+    if (!a) return;
+    e.preventDefault();
+    const href = a.getAttribute('href') ?? '';
+    if (href.startsWith('http')) openExternal(href);
+  }
+
+  /** What the keys do that are about the text. While the new version shows, there is nothing for them. */
+  const OF_THE_TEXT = new Set([
+    'reading.highlight', 'reading.note', 'reading.highlightTags', 'reading.find', 'reading.listen', 'reading.furthest', 'reading.setFurthest',
+    'reading.layout', 'reading.print', 'reading.nextPage', 'reading.previousPage', 'reading.firstPage', 'reading.lastPage',
+  ]);
 
   onMount(() => {
     const handle: OpenReader = {
@@ -163,7 +220,7 @@
       },
       setFurthest,
       get canPage() {
-        return isArticle;
+        return isArticle && !newShown;
       },
       setLayout,
       get otherPdfView() {
@@ -175,9 +232,13 @@
       },
       print,
       get canListen() {
-        return isArticle;
+        return isArticle && !newShown;
       },
       listen: pressListen,
+      get canFetchAgain() {
+        return canFetchAgain;
+      },
+      fetchAgain,
       synced,
       back,
       noteSent,
@@ -238,13 +299,25 @@
     try {
       const [d, hl] = await answer;
       if (closed) return;
-      marks.take(hl, start);
       const shown = doc;
-      const sameText = !!shown && shown.status === d.status && shown.content_html === d.content_html;
-      const place = placeAfterAnswer({ moved, summary, same: sameText && progress === d.reading_progress }, d);
-      if (summary && !isSummary(d)) forgetPlaces();
       // An answer from before a change that the user made in the meantime does not take it back.
       const now = shown ? mergeDocument(shown, d) : d;
+      // It can also be from before a new version that shows already. Its highlights and its place are then in the old text.
+      const late = !!shown && isBeforeText(d, shown);
+      if (!late) marks.take(hl, start);
+      const sameText = !!shown && shown.status === now.status && shown.content_html === now.content_html;
+      // The user kept a new version, here or on another device, and the places in the old text mean nothing in it.
+      const replaced = now.category === 'article' && !!shown?.content_html && !!now.content_html && shown.content_html !== now.content_html;
+      if (replaced) {
+        // An end that moves just now is one in the old text.
+        endRange(false);
+        forgetPlaces();
+        popover = touchRange = null;
+        focusIdx = -1;
+        moved = false;
+      }
+      const place = late ? 'keep' : placeAfterAnswer({ moved, summary, same: sameText && progress === d.reading_progress }, d);
+      if (summary && !isSummary(d)) forgetPlaces();
       // The text of a PDF can be made again while it is open. The place is that of the pages, so it is still right, but not its pixels.
       const again = restored && textView && !!shown?.content_html && !!now.content_html && now.content_html !== shown.content_html;
       if (again) {
@@ -256,7 +329,7 @@
         looking = true;
       }
       const at = place === 'server' ? d.reading_progress : progress;
-      if (glance !== null && !readHere) glance = d.reading_progress;
+      if (glance !== null && !readHere && !late) glance = d.reading_progress;
       if (shown && sameText) {
         // The same text stays as it is on the screen, with its selection and its images.
         const { content_html, images, ...fields } = now;
@@ -498,6 +571,8 @@
       const { reading_progress, full_text, pdf_text, ...fields } = row;
       Object.assign(doc, fields);
     }
+    // The user kept a new version while the sync ran, and these rows have the places in the old text. The next sync brings the others.
+    if (isBeforeText(row, doc)) return;
     // The copy can be from just before the last change here.
     marks.take(fresh, Date.now() - 10_000);
     settleDrafts();
@@ -514,7 +589,7 @@
   /** On a phone the panel covers all of the text. */
   const covered = $derived(phone.current && !!panel);
   $effect(() => {
-    if (scrollEl) scrollEl.inert = covered;
+    if (scrollEl) scrollEl.inert = covered || !!newShown;
   });
 
   /** For what the user does. The panel beside the text comes back with the next document. The one over the text does not. */
@@ -1183,7 +1258,7 @@
 
   // ------------------------------------------------------------ the furthest place
 
-  const canJump = $derived(pdfPages ? !!pdfView?.isOpen() : !!articleEl && !!doc?.content_html);
+  const canJump = $derived(newShown ? false : pdfPages ? !!pdfView?.isOpen() : !!articleEl && !!doc?.content_html);
   const percent = (p: number) => `${Math.round(p * 100)}%`;
   /** Where a jump goes now. The shortcut and the command palette also work without the button, and for a small distance. */
   const jumpTarget = $derived(!canJump ? null : offer === 'back' ? 'back' : Math.abs(furthest - progress) > SAME_PLACE ? 'furthest' : null);
@@ -1237,7 +1312,7 @@
   async function setFurthest() {
     if (!canSetFurthest) return;
     // The reader can close while this waits, and then `id` is another document or none.
-    const [of, place, summary] = [id, progress, feedText];
+    const [of, place, summary] = [id, progress, shownText()];
     clearTimeout(saveTimer);
     forgetVisits();
     let waits = false;
@@ -1403,7 +1478,7 @@
     if (sheet && (visits.length || stayedAt() !== null)) progress = placeNow();
     reached = Math.max(reached, read);
     readHere = true;
-    app.progressSave = api.saveProgress(id, placeToSave(glance, progress), read, feedText).catch(() => {});
+    app.progressSave = api.saveProgress(id, placeToSave(glance, progress), read, shownText()).catch(() => {});
     read = 0;
     unsaved = false;
     const last = visits.at(-1);
@@ -1424,7 +1499,7 @@
    */
   function keepText(updated: Doc, shown: Doc): Doc {
     const status = shown.status === 'processing' ? shown.status : updated.status;
-    return { ...updated, status, content_html: shown.content_html, images: shown.images, full_text: shown.full_text, pdf_text: shown.pdf_text, content_rev: shown.content_rev };
+    return { ...updated, status, content_html: shown.content_html, images: shown.images, full_text: shown.full_text, pdf_text: shown.pdf_text, content_rev: shown.content_rev, replaced_rev: shown.replaced_rev };
   }
 
   /**
@@ -1434,7 +1509,7 @@
   function takeFields(updated: Doc) {
     // The answer to a newer change can be here already.
     if (!doc || doc.id !== updated.id || updated.rev < doc.rev) return;
-    const { content_html, images, content_rev, full_text, pdf_text, status, ...fields } = updated;
+    const { content_html, images, content_rev, replaced_rev, full_text, pdf_text, status, ...fields } = updated;
     Object.assign(doc, fields);
   }
 
@@ -1444,7 +1519,7 @@
 
   // ------------------------------------------------------------ find in document
 
-  const canFind = $derived(pdfPages ? !!pdfView : !!articleEl && !!doc?.content_html);
+  const canFind = $derived(newShown ? false : pdfPages ? !!pdfView : !!articleEl && !!doc?.content_html);
 
   /** Opens the find bar, or goes back to its field. At once and not after a tick, because iOS opens the keyboard only then. */
   function openFind() {
@@ -1744,8 +1819,8 @@
     made: (hid) => (lastMade = hid),
     moved: () => tick().then(replacePopover),
     tagsChanged: () => app.loadHighlightTags(),
-    // The full article arrived in the meantime, or a new text of the PDF.
-    textIsOld: (what) => (what === 'range' || doc?.category === 'pdf' ? load() : showFullText()).catch(() => {}),
+    // The full article arrived in the meantime, a new text of the PDF, or the user kept a new version of the article on another device.
+    textIsOld: (what) => (what === 'range' || doc?.category !== 'rss' ? load() : showFullText()).catch(() => {}),
     rangeSet: (hid, range) => app.reader?.rangeSet(hid, range),
   });
 
@@ -1754,7 +1829,7 @@
     marks.add(o, {
       textOf: (span) => (o.page === undefined ? textOf(textNow(), span) : (pdfView?.pageText(o.page, span.start, span.end) ?? o.text ?? '')),
       pageOf: (start) => (textView && articleEl ? pageOfOffset(textNow(), start) : null),
-    }, feedText);
+    }, shownText());
 
   function removeHighlight(h: Highlight) {
     const removed = marks.remove(h);
@@ -1885,7 +1960,7 @@
     ranging = null;
     endMoving(articleEl);
     const h = marks.find(hid);
-    if (save && h && flat && (span.start !== h.start_offset || span.end !== h.end_offset)) marks.setRange(h, span, flat, textView);
+    if (save && h && flat && (span.start !== h.start_offset || span.end !== h.end_offset)) marks.setRange(h, span, flat, textView, doc?.content_rev);
     else placeGrips();
   }
 
@@ -1943,7 +2018,7 @@
     const image = addressOfImage(img);
     const at = textNow().images.find((i) => i.img === img)?.at;
     if (!image || at === undefined) return;
-    return marks.addImage(image, at, imageText(img), feedText);
+    return marks.addImage(image, at, imageText(img), shownText());
   }
 
   /** Opens the tags of a highlight in the Notebook. */
@@ -2090,7 +2165,7 @@
     const ofFind = isFindSelection(window.getSelection());
     if (onButton) return;
     const sel = window.getSelection();
-    const inText = byTouch && !ofFind && !!sel && !sel.isCollapsed && !!sel.anchorNode?.parentElement?.closest('.article, .textLayer');
+    const inText = byTouch && !newShown && !ofFind && !!sel && !sel.isCollapsed && !!sel.anchorNode?.parentElement?.closest('.article, .textLayer');
     touchRange = inText ? sel.getRangeAt(0).cloneRange() : null;
   }
 
@@ -2269,6 +2344,16 @@
       return;
     }
     if (!action || !doc) return;
+    if (newShown) {
+      // The browser scrolls it with its own keys.
+      if (OF_THE_TEXT.has(action)) return;
+      if (action === 'reading.next' || action === 'reading.previous') {
+        if (e.key.startsWith('Arrow')) return;
+        e.preventDefault();
+        return newEl?.scrollBy({ top: action === 'reading.next' ? 80 : -80 });
+      }
+      if (action === 'reading.back' && !printOpen && !typeOpen && !(narrow.current && panel)) return void (showNew = false);
+    }
     // A player has uses for the arrows and the space bar.
     if ((e.key === ' ' || e.key.startsWith('Arrow')) && (e.target as HTMLElement).closest?.('video, audio')) return;
     if (e.shiftKey && e.key.startsWith('Arrow') && userSelection()) return;
@@ -2372,6 +2457,10 @@
       case 'reading.retry':
         retry();
         break;
+      case 'reading.fetchAgain':
+        if (canFetchAgain) fetchAgain();
+        else app.toast(doc.refetch === 'pending' ? 'Margin is fetching this page already' : connection.away ? 'This needs a connection' : 'Only a saved article with a web address can be fetched again');
+        break;
       case 'reading.autoHighlight':
         {
           const on = !s.autoHighlight;
@@ -2413,7 +2502,7 @@
 
   // ------------------------------------------------------------ print
 
-  const canPrint = $derived(isArticle ? 'article' : pdfPages && pdfData ? 'file' : null);
+  const canPrint = $derived(newShown ? null : isArticle ? 'article' : pdfPages && pdfData ? 'file' : null);
   let printOpen = $state(false);
   /** A print waits for its images or its file. */
   let preparing = false;
@@ -2523,6 +2612,10 @@
   /** `atOnce`: the document opens here, so there is no way to show. */
   async function jumpTo(h: Highlight, atOnce = false) {
     if (narrow.current) setPanel(null);
+    if (newShown) {
+      showNew = false;
+      await tick();
+    }
     // Nothing was saved here yet, so the document has the stored place. After a jump of the search, `progress` is another one.
     const looks = glance ?? (readHere || unsaved || hasRead() ? null : (doc?.reading_progress ?? null));
     let marks: HTMLElement[] = [];
@@ -2595,7 +2688,8 @@
     {#if canFind}<button onclick={() => fromMenu(openFind)}><Search size={16} /> Find in document</button>{/if}
     <button onclick={() => fromMenu(favorite)}><Heart size={16} /> {doc.tags.includes('favorite') ? 'Remove from favorites' : 'Add to favorites'}</button>
     {#if doc.url}<button onclick={() => fromMenu(() => openExternal(doc.url!))}><ExternalLink size={16} /> Open the original</button>{/if}
-    {#if isArticle && player.supported}<button onclick={() => fromMenu(listen)}><Headphones size={16} /> {listenLabel}</button>{/if}
+    {#if canFetchAgain}<button onclick={() => fromMenu(fetchAgain)}><RefreshCw size={16} /> Fetch again</button>{/if}
+    {#if isArticle && !newShown && player.supported}<button onclick={() => fromMenu(listen)}><Headphones size={16} /> {listenLabel}</button>{/if}
     {#if canPrint}<button onclick={() => fromMenu(() => print())}><Printer size={16} /> Print</button>{/if}
     {#if canPrint === 'article' && textMarks.length}<button onclick={() => fromMenu(() => print(true))}><Printer size={16} /> Print without annotations</button>{/if}
     {#if !doc.deleted_at}<button onclick={() => fromMenu(() => app.openShare(doc))}><Share2 size={16} /> Share highlights…</button>{/if}
@@ -2642,7 +2736,10 @@
           {#if doc.url}
             <button class="icon-btn" title={app.withKey('Open the original', 'reading.original')} onclick={() => openExternal(doc!.url!)}><ExternalLink size={15} /></button>
           {/if}
-          {#if isArticle && player.supported}
+          {#if canFetchAgain}
+            <button class="icon-btn fetch-btn" title={app.withKey('Fetch again', 'reading.fetchAgain')} aria-label="Fetch again" onclick={fetchAgain}><RefreshCw size={15} /></button>
+          {/if}
+          {#if isArticle && !newShown && player.supported}
             <button class={['icon-btn listen-btn', listening && 'active']} title={app.withKey(listenLabel, 'reading.listen')} aria-label={listenLabel} onclick={pressListen}><Headphones size={15} /></button>
           {/if}
           {#if canPrint}
@@ -2678,6 +2775,46 @@
     </div>
     <div class="progress"><i style="width:{progress * 100}%"></i></div>
     {#if findOpen && finder}<FindBar bind:this={findBar} {finder} {found} onclose={closeFind} />{/if}
+    {#if doc && doc.refetch && isArticle && !doc.deleted_at}
+      <div class="version-place" inert={covered}>
+        <VersionBar
+          {doc}
+          highlights={textMarks}
+          bind:version
+          bind:showing={showNew}
+          onanswer={(d) => {
+            if (closed) return;
+            takeFields(d);
+            app.patchLocal(d);
+          }}
+          onreload={async () => {
+            if (!closed) await load();
+          }}
+          onjump={jumpTo}
+        />
+      </div>
+    {/if}
+    {#if newShown}
+      <!-- Over the text, and as high as it. It has no height of its own. -->
+      <div class="new-place" inert={covered}>
+        <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+        <div class="new-version" tabindex="-1" style:height="{viewHeight}px" bind:this={newEl} onclick={onNewClick} onerrorcapture={(e) => e.target instanceof HTMLImageElement && e.target.classList.add('missing')}>
+          <div class="page" style="max-width:{s.width}px; --rf:{fontFamily}; --rs:{s.fontSize}px; --rl:{s.lineHeight}">
+            <header>
+              <h1>{newShown.title ?? doc?.title}</h1>
+              <div class="by">
+                {#if newShown.author}<span>{newShown.author}</span>{/if}
+                {#if newShown.site_name}<span>{newShown.site_name}</span>{/if}
+                <span>{readingTime(newShown.word_count)}</span>
+                <span>New version</span>
+              </div>
+            </header>
+            <!-- The images come from the original site: the server copies them when the user keeps this version. -->
+            <div class="article" {@attach (el) => el.replaceChildren(prepareArticle(newShown.content_html ?? '', []))}></div>
+          </div>
+        </div>
+      </div>
+    {/if}
     {#if offer && jumpLabel && !covered}
       <div class="jump-place" role="status">
         <div class="jump">
@@ -2761,7 +2898,7 @@
       </div>
     {:else if doc}
       <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-      <div class={['scroll', paged && 'paged']} tabindex="-1" bind:this={scrollEl} onscroll={onScroll} onmousedown={onPageMouseDown} ontouchstart={onTouchStart} ontouchend={onTouchEnd} onclick={onPageClick}>
+      <div class={['scroll', paged && 'paged', newShown && 'under']} tabindex="-1" bind:this={scrollEl} bind:offsetHeight={viewHeight} onscroll={onScroll} onmousedown={onPageMouseDown} ontouchstart={onTouchStart} ontouchend={onTouchEnd} onclick={onPageClick}>
         <div class="page" bind:this={pageEl} style="max-width:{s.width}px; --rf:{fontFamily}; --rs:{s.fontSize}px; --rl:{s.lineHeight}">
           <header>
             <h1>{doc.title}</h1>
@@ -2836,7 +2973,7 @@
       </div>
       {#if listening}<div class="listen-place" inert={covered}><ListenBar {following} bind:menu={voiceMenu} onplay={pressListen} onback={backToVoice} /></div>{/if}
       {#if paged}
-        <div class="pager" inert={covered}>
+        <div class={['pager', newShown && 'under']} inert={covered || !!newShown}>
           <button class="icon-btn" title="Previous page (←)" aria-label="Previous page" disabled={page === 0} onclick={() => turnBy(-1)}><ChevronLeft size={18} /></button>
           <span role="status" aria-label="Page {page + 1} of {pages}">{page + 1} of {pages}</span>
           <button class="icon-btn" title="Next page (→)" aria-label="Next page" disabled={page >= pages - 1} onclick={() => turnBy(1)}><ChevronRight size={18} /></button>
@@ -3028,6 +3165,22 @@
     flex: 1;
     overflow-y: auto;
     scroll-padding: 90px 0;
+  }
+  .version-place {
+    flex: none;
+  }
+  .under {
+    visibility: hidden;
+  }
+  .new-place {
+    position: relative;
+    z-index: 4;
+    flex: none;
+    height: 0;
+  }
+  .new-version {
+    outline: none;
+    overflow-y: auto;
   }
   .page {
     margin: 0 auto;

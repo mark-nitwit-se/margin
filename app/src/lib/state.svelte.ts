@@ -161,6 +161,9 @@ export interface OpenReader {
   readonly canListen: boolean;
   /** Starts, pauses or goes on. */
   listen(): void;
+  /** The page of this article can be fetched again. */
+  readonly canFetchAgain: boolean;
+  fetchAgain(): void;
   /** Something of the library changed on another device, and the local copy has it now. */
   synced(changed: Changed): void;
   /** The connection is there again. */
@@ -1024,6 +1027,17 @@ class AppState {
       this.patchLocal(updated);
       this.toast('Trying again');
       this.refreshMeta();
+      return updated;
+    } catch (e) {
+      this.error(e);
+    }
+  }
+
+  /** Asks for a new version of an article. The document stays as it is until the user keeps the new one. */
+  async fetchAgain(doc: Doc) {
+    try {
+      const updated = await api.fetchAgain(doc.id);
+      this.patchLocal(updated);
       return updated;
     } catch (e) {
       this.error(e);

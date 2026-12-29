@@ -7,8 +7,8 @@
 use crate::auth::{self, Scope, User};
 use crate::error::{ApiResult, AppError};
 use crate::{
-    accounts, bulk, db, digest, documents, events, exports, highlights, import, imports, lists, notebooks, organize, review, save, shares,
-    subscriptions, sync, views, AppState,
+    accounts, bulk, db, digest, documents, events, exports, highlights, import, imports, lists, notebooks, organize, refetch, review, save,
+    shares, subscriptions, sync, views, AppState,
 };
 use axum::extract::{DefaultBodyLimit, State};
 use axum::handler::Handler;
@@ -149,6 +149,10 @@ pub fn routes(state: &AppState) -> (Router<AppState>, Vec<Route>) {
         .add(User, POST, "/documents/{id}/restore", documents::restore_document)
         .add(User, POST, "/documents/{id}/retry", documents::retry_document)
         .add(User, POST, "/documents/{id}/full-text", documents::ask_full_text)
+        .add(User, POST, "/documents/{id}/refetch", refetch::start)
+        .add(User, GET, "/documents/{id}/refetch", refetch::read)
+        .add(User, DELETE, "/documents/{id}/refetch", refetch::discard)
+        .add(User, POST, "/documents/{id}/refetch/keep", refetch::keep)
         .add(User, POST, "/documents/{id}/pdf-text", documents::hurry_pdf_text)
         .add(UserOrToken(Organize), PUT, "/documents/{id}/organize", organize::write)
         .add(User, GET, "/documents/{id}/organize-log", organize::log)
