@@ -13,7 +13,7 @@ RUN pnpm build
 
 # ---- the server
 # The same version as in rust-toolchain.toml. `app/tests/versions.test.mjs` compares them.
-FROM rust:1.99.1-slim-trixie AS server
+FROM rust:1.101.0-slim-trixie AS server
 WORKDIR /build
 # Each compiler process can need 1 GB. Two fit in the 4 GB that Docker Desktop has by default.
 ARG CARGO_BUILD_JOBS=2
